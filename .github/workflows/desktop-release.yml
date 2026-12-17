@@ -102,7 +102,7 @@ jobs:
           release-checksums: 'true'
           release-changelog: auto
           release-token: ${{ secrets.GITHUB_TOKEN }}
-          release-pantry: 'true'
+          release-pantry: ${{ steps.pantry.outputs.apple-signing-identity != '' && secrets.PANTRY_TOKEN != '' }}
           release-pantry-domain: infrahq.org
           release-pantry-artifact: ${{ steps.build.outputs.dmg }}
           release-pantry-version: ${{ steps.build.outputs.version }}
