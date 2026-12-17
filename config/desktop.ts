@@ -13,7 +13,7 @@ export default {
     appName: 'InfraHQ',
     bundleId: 'org.infrahq.app',
     teamId: envVars.APPLE_TEAM_ID || '3JJRNQW6B7',
-    version: envVars.MACOS_APP_VERSION || '1.0.0-rc.1',
+    version: (envVars.MACOS_APP_VERSION || '1.0.0').replace(/-.*$/, ''),
     buildNumber: envVars.APPLE_BUILD_NUMBER || '1',
     minimumSystemVersion: '13.0',
     category: 'public.app-category.developer-tools',

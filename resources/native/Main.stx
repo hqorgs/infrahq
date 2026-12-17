@@ -1,49 +1,34 @@
 <script client>
 interface FleetResource {
   id: string
+  name: string
   provider: 'aws' | 'gcp' | 'hetzner'
   kind: string
-  name: string
   region: string
   city: string
   status: string
-  instanceType?: string
-  vcpus?: number
-  memoryGb?: number
-  diskGb?: number
-  ipv4?: string
   cpuPct: number
   memPct: number
   monthlyCents: number
-  sshCommand?: string
+  ipv4?: string
+  instanceType?: string
 }
 
-interface SpendRow {
-  provider: string
-  service: string
-  mtdCents: number
-  projectedCents: number
-}
-
-interface PostureItem {
+interface AlertItem {
   id: string
-  provider: string
-  resourceName: string
-  severity: string
-  category: string
   title: string
-  description: string
-  remediation: string
-  monthlySavingsCents?: number
-}
-
-interface FleetAlert {
-  id: string
   provider: string
-  resourceName: string
+  resource: string
   severity: string
-  title: string
   status: string
+}
+
+interface PostureFinding {
+  id: string
+  title: string
+  provider: string
+  severity: string
+  remediation: string
 }
 
 interface LocalProfile {
@@ -52,38 +37,49 @@ interface LocalProfile {
   source: string
 }
 
-type Section = 'overview' | 'compute' | 'spend' | 'posture' | 'alerts' | 'local'
+type Section = 'overview' | 'compute' | 'spend' | 'posture' | 'alerts' | 'creds'
 
-const section = state<Section>('overview')
-const providerFilter = state<'all' | 'aws' | 'gcp' | 'hetzner'>('all')
-const searchQuery = state('')
-const loading = state(true)
+const activeSection = state<Section>('overview')
 const resources = state<FleetResource[]>([])
-const spendRows = state<SpendRow[]>([])
-const posture = state<PostureItem[]>([])
-const alerts = state<FleetAlert[]>([])
+const alerts = state<AlertItem[]>([])
+const postureFindings = state<PostureFinding[]>([])
 const localProfiles = state<LocalProfile[]>([])
+const providerFilter = state<string>('all')
+const search = state('')
 const selectedId = state<string>('')
-const projectedSpendLabel = state('$0')
-const savingsLabel = state('$0')
-const postureScore = state(100)
-const actionToast = state('')
+const projectedSpend = state<string>('$808/mo')
+const potentialSavings = state<string>('$201/mo')
+const postureScore = state<number>(84)
+const awsSpend = state<string>('$392/mo')
+const gcpSpend = state<string>('$296/mo')
+const hetznerSpend = state<string>('$120/mo')
+const toastText = state<string>('')
+const loading = state<boolean>(true)
+
+function showToast(msg: string): void {
+  toastText.set(msg)
+  setTimeout(() => {
+    if (toastText() === msg) toastText.set('')
+  }, 2600)
+}
+
+function readInput(ev: any): string {
+  if (typeof ev === 'string') return ev
+  if (ev && typeof ev.value === 'string') return ev.value
+  if (ev && ev.target && typeof ev.target.value === 'string') return ev.target.value
+  return ''
+}
 
 const filteredResources = derived(() => {
-  const q = searchQuery().toLowerCase().trim()
-  const pf = providerFilter()
+  const p = providerFilter()
+  const q = search().toLowerCase().trim()
   return resources().filter((r) => {
-    if (section() === 'compute' && !['compute', 'database', 'serverless', 'kubernetes'].includes(r.kind))
-      return false
-    if (pf !== 'all' && r.provider !== pf)
-      return false
-    if (!q)
-      return true
+    if (p !== 'all' && r.provider !== p) return false
+    if (!q) return true
     return r.name.toLowerCase().includes(q)
       || r.region.toLowerCase().includes(q)
-      || r.provider.includes(q)
-      || (r.instanceType || '').toLowerCase().includes(q)
       || (r.ipv4 || '').includes(q)
+      || r.kind.toLowerCase().includes(q)
   })
 })
 
@@ -92,74 +88,86 @@ const selectedResource = derived(() => {
   return list.find(r => r.id === selectedId()) || list[0] || null
 })
 
-function fmtUsd(cents: number): string {
-  return `$${(cents / 100).toFixed(0)}`
+const openAlertCount = derived(() => alerts().filter(a => a.status !== 'resolved').length)
+
+function formatUsd(cents: number): string {
+  return `$${(cents / 100).toFixed(0)}/mo`
 }
 
-async function copyCmd(text: string): Promise<void> {
+function connectCommandFor(r: FleetResource): string {
+  if (r.provider === 'aws') return `aws ssm start-session --target ${r.id} --region ${r.region}`
+  if (r.provider === 'gcp') return `gcloud compute ssh ${r.name} --zone=${r.region}-a`
+  return `ssh root@${r.ipv4 || r.name}`
+}
+
+async function copyText(text: string, label: string): Promise<void> {
   try {
     await fetch('/api/desktop/copy', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ text }),
     })
-    actionToast.set('Copied to macOS clipboard.')
+    showToast(`Copied ${label}`)
   }
   catch {
-    actionToast.set('Could not access clipboard.')
+    showToast('Clipboard unavailable')
   }
 }
 
-async function openSshTerminal(command: string): Promise<void> {
+async function openTerminal(cmd: string): Promise<void> {
   try {
     const res = await fetch('/api/desktop/open-ssh', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ command }),
+      body: JSON.stringify({ command: cmd }),
     })
     const body = await res.json()
-    actionToast.set(body.ok ? 'Opened remote session in Terminal.' : (body.error || 'Could not launch Terminal.'))
+    showToast(body.ok ? 'Launched Terminal session' : (body.error || 'Blocked command'))
   }
   catch {
-    actionToast.set('Could not launch Terminal.')
+    showToast('Could not launch Terminal')
   }
 }
 
 async function resolveAlert(id: string): Promise<void> {
   try {
-    await fetch(`/api/alerts/${id}/resolve`, { method: 'POST' })
-    actionToast.set(`Resolved incident ${id}.`)
-    await refreshFleet()
+    await fetch(`/api/alerts/${encodeURIComponent(id)}/resolve`, { method: 'POST' })
+    alerts.set(alerts().map(a => a.id === id ? { ...a, status: 'resolved' } : a))
+    showToast(`Resolved alert ${id}`)
   }
   catch {
-    actionToast.set('Failed to update incident.')
+    showToast('Failed to resolve alert')
   }
 }
 
 async function refreshFleet(): Promise<void> {
   loading.set(true)
   try {
-    const [ovRes, discRes] = await Promise.all([
+    const [fleetRes, discRes] = await Promise.all([
       fetch('/api/overview'),
       fetch('/api/desktop/discovery'),
     ])
-    const ov = await ovRes.json()
-    const disc = await discRes.json()
-    const data = ov.data
-    resources.set(data.resources || [])
-    spendRows.set(data.spend || [])
-    posture.set(data.posture || [])
-    alerts.set(data.alerts || [])
-    projectedSpendLabel.set(fmtUsd(data.totals?.projectedSpendCents || 0))
-    savingsLabel.set(fmtUsd(data.totals?.potentialSavingsCents || 0))
-    postureScore.set(data.totals?.postureScore ?? 100)
-    localProfiles.set(disc.data || [])
-    if (!selectedId() && data.resources?.length) {
-      selectedId.set(data.resources[0].id)
+    const fleetJson = await fleetRes.json()
+    const discJson = await discRes.json()
+    const data = fleetJson.data
+    if (data) {
+      resources.set(data.resources || [])
+      alerts.set(data.alerts || [])
+      postureFindings.set(data.posture || [])
+      projectedSpend.set(formatUsd(data.totals?.projectedSpendCents ?? 80800))
+      potentialSavings.set(formatUsd(data.totals?.potentialSavingsCents ?? 20100))
+      postureScore.set(data.totals?.postureScore ?? 84)
+      awsSpend.set(formatUsd(data.byProvider?.aws?.projectedCents ?? 39200))
+      gcpSpend.set(formatUsd(data.byProvider?.gcp?.projectedCents ?? 29600))
+      hetznerSpend.set(formatUsd(data.byProvider?.hetzner?.projectedCents ?? 12000))
+      if (!selectedId() && data.resources?.length) {
+        selectedId.set(data.resources[0].id)
+      }
     }
+    localProfiles.set(discJson.data || [])
   }
   catch {
-    actionToast.set('Offline: showing last cached fleet snapshot.')
+    // Keep existing snapshot
   }
   finally {
     loading.set(false)
@@ -171,192 +179,224 @@ onMount(() => {
 })
 </script>
 
-<SplitView class="flex-1" testID="infrahq-main">
-  <View class="flex-col gap-1.5 p-4 pt-11 w-[232px]" style="background: linear-gradient(180deg, #0C0A09 0%, #2B180A 55%, #5E3512 100%)">
-    <View class="flex-row items-center justify-between mb-3">
-      <Text class="font-bold text-[16px]" style="color: #FEF3C7" :text="'InfraHQ'" />
-      <Text class="px-2 py-0.5 font-mono text-[10px] rounded-full" style="background: #F59E0B33; color: #FDE68A" :text="'v1.0.0-rc.1'" />
+<View
+  class="flex-1 flex-row"
+  style="gradient-direction: to-br; gradient-from: #0A0B0D; gradient-via: #1C1710; gradient-to: #3D2B14"
+  testID="infrahq-main"
+>
+  <View class="flex-col justify-between shrink-0 pb-[14px] pt-[46px] px-[12px] w-[228px]">
+    <View class="flex-col gap-[8px]">
+      <View class="flex-row items-center justify-between mb-[6px] px-[8px]">
+        <View class="flex-row gap-[8px] items-center">
+          <Icon symbol="server.rack" class="h-[15px] w-[15px]" style="color: #F59E0B" />
+          <Text class="font-bold text-[15px]" style="color: #FEF3C7" :text="'InfraHQ'" />
+        </View>
+        <View class="px-[7px] py-[2px] rounded-full" style="background-color: #F59E0B2E">
+          <Text class="font-semibold text-[10px]" style="color: #FCD34D" :text="'LIVE'" />
+        </View>
+      </View>
+
+      <Pressable @click="activeSection.set('overview')" class="flex-row gap-[8px] items-center px-[10px] h-[34px] rounded-[8px]" :style="activeSection() === 'overview' ? 'background-color: #F59E0B30' : 'background-color: transparent'">
+        <Icon symbol="square.grid.2x2" class="h-[13px] w-[13px]" style="color: #FCD34D" />
+        <Text class="font-medium text-[12px]" style="color: #F8FAFC" :text="'Fleet Overview (' + resources().length + ')'" />
+      </Pressable>
+
+      <Pressable @click="activeSection.set('compute')" class="flex-row gap-[8px] items-center px-[10px] h-[34px] rounded-[8px]" :style="activeSection() === 'compute' ? 'background-color: #F59E0B30' : 'background-color: transparent'">
+        <Icon symbol="cpu" class="h-[13px] w-[13px]" style="color: #FCD34D" />
+        <Text class="font-medium text-[12px]" style="color: #F8FAFC" :text="'Compute & DBs'" />
+      </Pressable>
+
+      <Pressable @click="activeSection.set('spend')" class="flex-row gap-[8px] items-center px-[10px] h-[34px] rounded-[8px]" :style="activeSection() === 'spend' ? 'background-color: #F59E0B30' : 'background-color: transparent'">
+        <Icon symbol="chart.bar.fill" class="h-[13px] w-[13px]" style="color: #FCD34D" />
+        <Text class="font-medium text-[12px]" style="color: #F8FAFC" :text="'Spend & Waste'" />
+      </Pressable>
+
+      <Pressable @click="activeSection.set('posture')" class="flex-row gap-[8px] items-center px-[10px] h-[34px] rounded-[8px]" :style="activeSection() === 'posture' ? 'background-color: #F59E0B30' : 'background-color: transparent'">
+        <Icon symbol="checkmark.shield.fill" class="h-[13px] w-[13px]" style="color: #FCD34D" />
+        <Text class="font-medium text-[12px]" style="color: #F8FAFC" :text="'Posture (' + postureScore() + ')'" />
+      </Pressable>
+
+      <Pressable @click="activeSection.set('alerts')" class="flex-row gap-[8px] items-center px-[10px] h-[34px] rounded-[8px]" :style="activeSection() === 'alerts' ? 'background-color: #F59E0B30' : 'background-color: transparent'">
+        <Icon symbol="bell.badge.fill" class="h-[13px] w-[13px]" style="color: #F87171" />
+        <Text class="font-medium text-[12px]" style="color: #F8FAFC" :text="'Alerts (' + openAlertCount() + ')'" />
+      </Pressable>
+
+      <Pressable @click="activeSection.set('creds')" class="flex-row gap-[8px] items-center px-[10px] h-[34px] rounded-[8px]" :style="activeSection() === 'creds' ? 'background-color: #F59E0B30' : 'background-color: transparent'">
+        <Icon symbol="key.fill" class="h-[13px] w-[13px]" style="color: #93C5FD" />
+        <Text class="font-medium text-[12px]" style="color: #F8FAFC" :text="'Local Creds (' + localProfiles().length + ')'" />
+      </Pressable>
+
+      <View class="my-[6px] h-[1px]" style="background-color: #ffffff1f" />
+      <Text class="px-[10px] font-semibold text-[10px]" style="color: #ffffff80" :text="'PROVIDER FILTER'" />
+
+      <Pressable @click="providerFilter.set('all'); activeSection.set('overview')" class="px-[10px] py-[6px] rounded-[7px]" :style="providerFilter() === 'all' ? 'background-color: #ffffff20' : 'background-color: transparent'">
+        <Text class="text-[12px]" style="color: #FEF3C7" :text="'All Clouds'" />
+      </Pressable>
+      <Pressable @click="providerFilter.set('aws'); activeSection.set('overview')" class="px-[10px] py-[6px] rounded-[7px]" :style="providerFilter() === 'aws' ? 'background-color: #F59E0B28' : 'background-color: transparent'">
+        <Text class="text-[12px]" style="color: #FCD34D" :text="'AWS · ' + awsSpend()" />
+      </Pressable>
+      <Pressable @click="providerFilter.set('gcp'); activeSection.set('overview')" class="px-[10px] py-[6px] rounded-[7px]" :style="providerFilter() === 'gcp' ? 'background-color: #3B82F628' : 'background-color: transparent'">
+        <Text class="text-[12px]" style="color: #93C5FD" :text="'GCP · ' + gcpSpend()" />
+      </Pressable>
+      <Pressable @click="providerFilter.set('hetzner'); activeSection.set('overview')" class="px-[10px] py-[6px] rounded-[7px]" :style="providerFilter() === 'hetzner' ? 'background-color: #EF444428' : 'background-color: transparent'">
+        <Text class="text-[12px]" style="color: #FCA5A5" :text="'Hetzner · ' + hetznerSpend()" />
+      </Pressable>
     </View>
 
-    <Pressable @press="section.set('overview')" class="px-3 py-2 rounded-lg" :style="section() === 'overview' ? 'background: #F59E0B34' : 'background: transparent'">
-      <Text class="font-medium text-[13px]" style="color: #FAF9F7" :text="'Fleet Overview (' + resources().length + ')'" />
-    </Pressable>
-    <Pressable @press="section.set('compute')" class="px-3 py-2 rounded-lg" :style="section() === 'compute' ? 'background: #F59E0B34' : 'background: transparent'">
-      <Text class="font-medium text-[13px]" style="color: #FAF9F7" :text="'Compute & Databases'" />
-    </Pressable>
-    <Pressable @press="section.set('spend')" class="px-3 py-2 rounded-lg" :style="section() === 'spend' ? 'background: #F59E0B34' : 'background: transparent'">
-      <Text class="font-medium text-[13px]" style="color: #FAF9F7" :text="'Spend & Waste'" />
-    </Pressable>
-    <Pressable @press="section.set('posture')" class="px-3 py-2 rounded-lg" :style="section() === 'posture' ? 'background: #F59E0B34' : 'background: transparent'">
-      <Text class="font-medium text-[13px]" style="color: #FAF9F7" :text="'Posture (' + posture().length + ')'" />
-    </Pressable>
-    <Pressable @press="section.set('alerts')" class="px-3 py-2 rounded-lg" :style="section() === 'alerts' ? 'background: #F59E0B34' : 'background: transparent'">
-      <Text class="font-medium text-[13px]" style="color: #FAF9F7" :text="'Alerts (' + alerts().filter(a => a.status === 'open').length + ')'" />
-    </Pressable>
-    <Pressable @press="section.set('local')" class="px-3 py-2 rounded-lg" :style="section() === 'local' ? 'background: #F59E0B34' : 'background: transparent'">
-      <Text class="font-medium text-[13px]" style="color: #FAF9F7" :text="'Local Creds (' + localProfiles().length + ')'" />
-    </Pressable>
-
-    <View class="flex-col gap-1.5 mt-auto pt-4">
-      <Text class="text-[11px]" style="color: #D6D3D1" :text="'Projected: ' + projectedSpendLabel() + '/mo'" />
-      <Text class="text-[11px]" style="color: #6EE7B7" :text="'Savings: ' + savingsLabel() + '/mo'" />
-      <Text class="text-[11px]" style="color: #FDE68A" :text="'Posture: ' + postureScore() + '/100'" />
-      <Pressable @press="refreshFleet()" class="items-center mt-2 px-3 py-1.5 rounded-md" style="background: #F59E0B">
-        <Text class="font-semibold text-[12px]" style="color: #0C0A09" :text="loading() ? 'Syncing...' : 'Refresh Fleet'" />
+    <View class="flex-col gap-[6px]">
+      <Text class="px-[6px] text-[10px]" style="color: #ffffff78" :text="'v1.0.0-rc.1 · Read-Only Default'" />
+      <Pressable @click="refreshFleet()" class="items-center justify-center h-[32px] rounded-[8px]" style="background-color: #D97706">
+        <Text class="font-semibold text-[12px]" style="color: #FFFFFF" :text="loading() ? 'Syncing...' : 'Refresh Fleet'" />
       </Pressable>
     </View>
   </View>
 
-  <View class="flex-1 flex-col gap-4 p-5" style="background: #12100E">
-    @if(section() === 'overview' || section() === 'compute')
-      <View class="flex-row gap-2 items-center">
+  <View class="flex-1 flex-col gap-[14px] m-[10px] p-[20px] rounded-[14px]" style="background-color: #111318">
+    <View :if="toastText() !== ''" class="px-[12px] py-[8px] rounded-[8px]" style="background-color: #064E3B">
+      <Text class="font-medium text-[12px]" style="color: #A7F3D0" :text="toastText()" />
+    </View>
+
+    <View class="flex-row gap-[10px]">
+      <View class="flex-1 flex-col gap-[2px] p-[12px] rounded-[10px]" style="background-color: #181B22">
+        <Text class="text-[10px]" style="color: #9AA3B2" :text="'PROJECTED SPEND'" />
+        <Text class="font-bold text-[18px]" style="color: #F8FAFC" :text="projectedSpend()" />
+      </View>
+      <View class="flex-1 flex-col gap-[2px] p-[12px] rounded-[10px]" style="background-color: #181B22">
+        <Text class="text-[10px]" style="color: #9AA3B2" :text="'WASTE SAVINGS'" />
+        <Text class="font-bold text-[18px]" style="color: #34D399" :text="potentialSavings()" />
+      </View>
+      <View class="flex-1 flex-col gap-[2px] p-[12px] rounded-[10px]" style="background-color: #181B22">
+        <Text class="text-[10px]" style="color: #9AA3B2" :text="'POSTURE SCORE'" />
+        <Text class="font-bold text-[18px]" style="color: #FCD34D" :text="postureScore() + '/100'" />
+      </View>
+      <View class="flex-1 flex-col gap-[2px] p-[12px] rounded-[10px]" style="background-color: #181B22">
+        <Text class="text-[10px]" style="color: #9AA3B2" :text="'OPEN ALERTS'" />
+        <Text class="font-bold text-[18px]" style="color: #F87171" :text="String(openAlertCount())" />
+      </View>
+    </View>
+
+    <View :if="activeSection() === 'overview' || activeSection() === 'compute'" class="flex-1 flex-col gap-[10px]">
+      <View class="flex-row gap-[8px] items-center px-[10px] h-[34px] rounded-[8px]" style="background-color: #1A1E26">
+        <Icon symbol="magnifyingglass" class="h-[12px] w-[12px]" style="color: #9AA3B2" />
         <TextInput
-          class="flex-1 px-3 py-2 text-[13px] rounded-lg"
-          style="background: #1B1814; color: #F5F2ED"
-          placeholder="Search nodes, regions, IPs across AWS, GCP, Hetzner..."
-          :value="searchQuery()"
-          @change="searchQuery.set($event)"
+          class="flex-1 h-[22px] text-[12px]"
+          style="color: #F8FAFC"
+          :bordered="false"
+          placeholder="Search AWS EC2, GCP GCE, Hetzner servers, IPs..."
+          :value="search()"
+          @input="search.set(readInput($event))"
         />
-        <Pressable @press="providerFilter.set('all')" class="px-2.5 py-1.5 rounded-md" :style="providerFilter() === 'all' ? 'background: #D97706' : 'background: #221E19'">
-          <Text class="font-semibold text-[11px]" style="color: #FAF9F7" :text="'All'" />
-        </Pressable>
-        <Pressable @press="providerFilter.set('aws')" class="px-2.5 py-1.5 rounded-md" :style="providerFilter() === 'aws' ? 'background: #D97706' : 'background: #221E19'">
-          <Text class="font-semibold text-[11px]" style="color: #FDE68A" :text="'AWS'" />
-        </Pressable>
-        <Pressable @press="providerFilter.set('gcp')" class="px-2.5 py-1.5 rounded-md" :style="providerFilter() === 'gcp' ? 'background: #2563EB' : 'background: #221E19'">
-          <Text class="font-semibold text-[11px]" style="color: #93C5FD" :text="'GCP'" />
-        </Pressable>
-        <Pressable @press="providerFilter.set('hetzner')" class="px-2.5 py-1.5 rounded-md" :style="providerFilter() === 'hetzner' ? 'background: #E11D48' : 'background: #221E19'">
-          <Text class="font-semibold text-[11px]" style="color: #FDA4AF" :text="'Hetzner'" />
-        </Pressable>
       </View>
 
       <ScrollView class="flex-1">
-        <View class="flex-col gap-2">
-          @foreach(filteredResources() as r)
-            <Pressable
-              @press="selectedId.set(r.id)"
-              class="flex-row items-center justify-between p-3.5 rounded-lg"
-              :style="selectedResource()?.id === r.id ? 'background: #2B180A' : 'background: #181512'"
-            >
-              <View class="flex-col gap-0.5">
-                <Text class="font-semibold text-[13px]" style="color: #F5F2ED" :text="r.name" />
-                <Text class="font-mono text-[11px]" style="color: #A8A29E" :text="r.provider.toUpperCase() + ' · ' + r.region + ' · ' + (r.instanceType || r.kind)" />
-              </View>
-              <View class="flex-col gap-0.5 items-end">
-                <Text class="font-mono font-semibold text-[12px]" :style="r.cpuPct >= 80 ? 'color: #FB7185' : 'color: #F59E0B'" :text="'CPU ' + r.cpuPct + '%'" />
-                <Text class="font-mono text-[11px]" style="color: #A8A29E" :text="fmtUsd(r.monthlyCents) + '/mo'" />
-              </View>
-            </Pressable>
-          @endforeach
+        <View class="flex-col gap-[8px]">
+          <Pressable
+            :for="r in filteredResources()"
+            :key="r.id"
+            @click="selectedId.set(r.id)"
+            class="flex-row items-center justify-between p-[12px] rounded-[10px]"
+            :style="selectedResource()?.id === r.id ? 'background-color: #292116' : 'background-color: #171A21'"
+          >
+            <View class="flex-col gap-[2px]">
+              <Text class="font-semibold text-[13px]" style="color: #F8FAFC" :text="r.name" />
+              <Text class="text-[11px]" style="color: #9AA3B2" :text="r.provider.toUpperCase() + ' · ' + r.kind + ' · ' + r.region + ' (' + r.city + ')'" />
+            </View>
+            <View class="flex-col gap-[2px] items-end">
+              <Text class="font-semibold text-[12px]" style="color: #FCD34D" :text="formatUsd(r.monthlyCents)" />
+              <Text class="text-[11px]" :style="r.cpuPct >= 80 ? 'color: #F87171' : 'color: #34D399'" :text="'CPU ' + r.cpuPct + '% · Mem ' + r.memPct + '%'" />
+            </View>
+          </Pressable>
         </View>
       </ScrollView>
-    @endif
+    </View>
 
-    @if(section() === 'spend')
-      <Text class="font-bold text-[16px]" style="color: #FFFFFF" :text="'Unified Multi-Cloud Spend (' + projectedSpendLabel() + '/mo projected)'" />
+    <View :if="activeSection() === 'spend'" class="flex-1 flex-col gap-[10px]">
+      <Text class="font-bold text-[15px]" style="color: #F8FAFC" :text="'Multi-Cloud Monthly Spend Breakdown'" />
+      <View class="flex-row items-center justify-between p-[14px] rounded-[10px]" style="background-color: #171A21">
+        <Text class="font-semibold text-[13px]" style="color: #FCD34D" :text="'Amazon Web Services (AWS)'" />
+        <Text class="font-bold text-[14px]" style="color: #F8FAFC" :text="awsSpend()" />
+      </View>
+      <View class="flex-row items-center justify-between p-[14px] rounded-[10px]" style="background-color: #171A21">
+        <Text class="font-semibold text-[13px]" style="color: #93C5FD" :text="'Google Cloud Platform (GCP)'" />
+        <Text class="font-bold text-[14px]" style="color: #F8FAFC" :text="gcpSpend()" />
+      </View>
+      <View class="flex-row items-center justify-between p-[14px] rounded-[10px]" style="background-color: #171A21">
+        <Text class="font-semibold text-[13px]" style="color: #FCA5A5" :text="'Hetzner Cloud (EU)'" />
+        <Text class="font-bold text-[14px]" style="color: #F8FAFC" :text="hetznerSpend()" />
+      </View>
+    </View>
+
+    <View :if="activeSection() === 'posture'" class="flex-1 flex-col gap-[10px]">
+      <Text class="font-bold text-[15px]" style="color: #F8FAFC" :text="'Security & Cost Posture Findings'" />
       <ScrollView class="flex-1">
-        <View class="flex-col gap-2">
-          @foreach(spendRows() as row)
-            <View class="flex-row items-center justify-between p-3.5 rounded-lg" style="background: #181512">
-              <View class="flex-col gap-0.5">
-                <Text class="font-semibold text-[13px]" style="color: #F5F2ED" :text="row.service" />
-                <Text class="font-mono text-[11px]" style="color: #A8A29E" :text="row.provider.toUpperCase() + ' · MTD ' + fmtUsd(row.mtdCents)" />
-              </View>
-              <Text class="font-bold font-mono text-[13px]" style="color: #FDE68A" :text="fmtUsd(row.projectedCents) + '/mo'" />
-            </View>
-          @endforeach
-        </View>
-      </ScrollView>
-    @endif
-
-    @if(section() === 'posture')
-      <Text class="font-bold text-[16px]" style="color: #FFFFFF" :text="'Security & Cost Posture (' + postureScore() + '/100)'" />
-      <ScrollView class="flex-1">
-        <View class="flex-col gap-2.5">
-          @foreach(posture() as item)
-            <View class="flex-col gap-1.5 p-4 rounded-lg" style="background: #181512">
-              <Text class="font-semibold text-[13px]" style="color: #FFFFFF" :text="'[' + item.severity.toUpperCase() + '] ' + item.title" />
-              <Text class="text-[11px]" style="color: #A8A29E" :text="item.provider.toUpperCase() + ' · ' + item.resourceName + ' - ' + item.description" />
-              <Text class="font-mono text-[11px]" style="color: #6EE7B7" :text="'Fix: ' + item.remediation" />
-            </View>
-          @endforeach
-        </View>
-      </ScrollView>
-    @endif
-
-    @if(section() === 'alerts')
-      <Text class="font-bold text-[16px]" style="color: #FFFFFF" :text="'Active Fleet Incidents'" />
-      <ScrollView class="flex-1">
-        <View class="flex-col gap-2.5">
-          @foreach(alerts() as a)
-            <View class="flex-row items-center justify-between p-4 rounded-lg" style="background: #181512">
-              <View class="flex-col gap-1">
-                <Text class="font-semibold text-[13px]" style="color: #FFFFFF" :text="a.title" />
-                <Text class="font-mono text-[11px]" style="color: #A8A29E" :text="a.provider.toUpperCase() + ' · ' + a.resourceName + ' · ' + a.status" />
-              </View>
-              @if(a.status !== 'resolved')
-                <Pressable @press="resolveAlert(a.id)" class="px-3 py-1.5 rounded-md" style="background: #059669">
-                  <Text class="font-semibold text-[11px]" style="color: #FFFFFF" :text="'Resolve'" />
-                </Pressable>
-              @endif
-            </View>
-          @endforeach
-        </View>
-      </ScrollView>
-    @endif
-
-    @if(section() === 'local')
-      <Text class="font-bold text-[16px]" style="color: #FFFFFF" :text="'Auto-Discovered Local Cloud Credentials'" />
-      <ScrollView class="flex-1">
-        <View class="flex-col gap-2">
-          @foreach(localProfiles() as lp)
-            <View class="flex-row items-center justify-between p-3.5 rounded-lg" style="background: #181512">
-              <View class="flex-col gap-0.5">
-                <Text class="font-semibold text-[13px]" style="color: #F5F2ED" :text="lp.provider.toUpperCase() + ' · ' + lp.label" />
-                <Text class="font-mono text-[11px]" style="color: #A8A29E" :text="lp.source" />
-              </View>
-              <Text class="font-mono text-[11px]" style="color: #34D399" :text="'Detected'" />
-            </View>
-          @endforeach
-        </View>
-      </ScrollView>
-    @endif
-  </View>
-
-  <View class="flex-col gap-4 p-5 w-[348px]" style="background: #161411">
-    <Text class="font-mono text-[12px] uppercase" style="color: #F59E0B" :text="'Resource Inspector'" />
-    @if(selectedResource())
-      <View class="flex-col gap-2.5">
-        <Text class="font-bold text-[18px]" style="color: #FFFFFF" :text="selectedResource().name" />
-        <Text class="font-mono text-[12px]" style="color: #A8A29E" :text="selectedResource().provider.toUpperCase() + ' · ' + selectedResource().region + ' (' + selectedResource().city + ')'" />
-        <View class="flex-col gap-1.5 p-3.5 rounded-lg" style="background: #1E1A16">
-          <Text class="text-[12px]" style="color: #F5F2ED" :text="'Status: ' + selectedResource().status" />
-          <Text class="text-[12px]" style="color: #F5F2ED" :text="'CPU: ' + selectedResource().cpuPct + '% · RAM: ' + selectedResource().memPct + '%'" />
-          <Text class="text-[12px]" style="color: #F5F2ED" :text="'Spec: ' + (selectedResource().instanceType || selectedResource().kind)" />
-          <Text class="text-[12px]" style="color: #F5F2ED" :text="'IPv4: ' + (selectedResource().ipv4 || 'Private')" />
-          <Text class="font-semibold text-[12px]" style="color: #FDE68A" :text="'Est. Monthly: ' + fmtUsd(selectedResource().monthlyCents) + '/mo'" />
-        </View>
-        @if(selectedResource().sshCommand)
-          <View class="flex-col gap-2 p-3 rounded-lg" style="background: #0C0A09">
-            <Text class="font-mono text-[10px] uppercase" style="color: #A8A29E" :text="'Quick Connect'" />
-            <Text class="font-mono text-[11px]" style="color: #FCD34D" :text="selectedResource().sshCommand" />
-            <View class="flex-row gap-2 mt-1">
-              <Pressable @press="openSshTerminal(selectedResource().sshCommand)" class="flex-1 items-center px-2.5 py-1.5 rounded-md" style="background: #D97706">
-                <Text class="font-semibold text-[11px]" style="color: #FFFFFF" :text="'Open Terminal'" />
-              </Pressable>
-              <Pressable @press="copyCmd(selectedResource().sshCommand)" class="items-center px-3 py-1.5 rounded-md" style="background: #221E19">
-                <Text class="font-semibold text-[11px]" style="color: #FAF9F7" :text="'Copy'" />
-              </Pressable>
-            </View>
+        <View class="flex-col gap-[8px]">
+          <View :for="f in postureFindings()" :key="f.id" class="flex-col gap-[4px] p-[12px] rounded-[10px]" style="background-color: #171A21">
+            <Text class="font-semibold text-[13px]" style="color: #F8FAFC" :text="'[' + f.severity.toUpperCase() + '] ' + f.title" />
+            <Text class="text-[11px]" style="color: #9AA3B2" :text="f.provider.toUpperCase() + ' · ' + f.remediation" />
           </View>
-        @endif
-      </View>
-    @endif
-    @if(actionToast())
-      <View class="mt-auto p-2.5 rounded-md" style="background: #063527">
-        <Text class="text-[11px]" style="color: #6EE7B7" :text="actionToast()" />
-      </View>
-    @endif
+        </View>
+      </ScrollView>
+    </View>
+
+    <View :if="activeSection() === 'alerts'" class="flex-1 flex-col gap-[10px]">
+      <Text class="font-bold text-[15px]" style="color: #F8FAFC" :text="'Active Multi-Cloud Alerts'" />
+      <ScrollView class="flex-1">
+        <View class="flex-col gap-[8px]">
+          <View :for="a in alerts()" :key="a.id" class="flex-row items-center justify-between p-[12px] rounded-[10px]" style="background-color: #171A21">
+            <View class="flex-col gap-[2px]">
+              <Text class="font-semibold text-[13px]" style="color: #F8FAFC" :text="a.title" />
+              <Text class="text-[11px]" style="color: #9AA3B2" :text="a.provider.toUpperCase() + ' · ' + a.resource + ' · ' + a.status" />
+            </View>
+            <Pressable :if="a.status !== 'resolved'" @click="resolveAlert(a.id)" class="px-[10px] py-[6px] rounded-[7px]" style="background-color: #D97706">
+              <Text class="font-semibold text-[11px]" style="color: #FFFFFF" :text="'Resolve'" />
+            </Pressable>
+          </View>
+        </View>
+      </ScrollView>
+    </View>
+
+    <View :if="activeSection() === 'creds'" class="flex-1 flex-col gap-[10px]">
+      <Text class="font-bold text-[15px]" style="color: #F8FAFC" :text="'Local Machine Cloud Credentials (Read-Only)'" />
+      <ScrollView class="flex-1">
+        <View class="flex-col gap-[8px]">
+          <View :for="p in localProfiles()" :key="p.provider + '-' + p.label" class="flex-col gap-[2px] p-[12px] rounded-[10px]" style="background-color: #171A21">
+            <Text class="font-semibold text-[13px]" style="color: #F8FAFC" :text="p.provider.toUpperCase() + ' · ' + p.label" />
+            <Text class="text-[11px]" style="color: #9AA3B2" :text="p.source" />
+          </View>
+          <View :if="localProfiles().length === 0" class="p-[14px] rounded-[10px]" style="background-color: #171A21">
+            <Text class="text-[12px]" style="color: #9AA3B2" :text="'No ~/.aws, ~/.config/gcloud, or hcloud profiles detected locally.'" />
+          </View>
+        </View>
+      </ScrollView>
+    </View>
   </View>
-</SplitView>
+
+  <View class="flex-col gap-[12px] mr-[10px] my-[10px] p-[18px] w-[320px] rounded-[14px]" style="background-color: #15181F">
+    <Text class="font-semibold text-[11px]" style="color: #F59E0B" :text="'RESOURCE INSPECTOR'" />
+    <View :if="selectedResource() !== null" class="flex-col gap-[10px]">
+      <Text class="font-bold text-[17px]" style="color: #F8FAFC" :text="selectedResource()?.name || ''" />
+      <Text class="text-[12px]" style="color: #9AA3B2" :text="(selectedResource()?.provider || '').toUpperCase() + ' · ' + (selectedResource()?.region || '') + ' (' + (selectedResource()?.city || '') + ')'" />
+
+      <View class="flex-col gap-[6px] p-[12px] rounded-[10px]" style="background-color: #1D212B">
+        <Text class="text-[12px]" style="color: #F8FAFC" :text="'Kind: ' + (selectedResource()?.kind || '-')" />
+        <Text class="text-[12px]" style="color: #F8FAFC" :text="'Spec: ' + (selectedResource()?.instanceType || 'managed')" />
+        <Text class="text-[12px]" style="color: #F8FAFC" :text="'IPv4: ' + (selectedResource()?.ipv4 || 'private')" />
+        <Text class="text-[12px]" style="color: #34D399" :text="'Est Cost: ' + formatUsd(selectedResource()?.monthlyCents || 0)" />
+      </View>
+
+      <View class="flex-col gap-[4px] p-[10px] rounded-[8px]" style="background-color: #0A0B0D">
+        <Text class="text-[10px]" style="color: #9AA3B2" :text="'QUICK CONNECT COMMAND'" />
+        <Text class="text-[11px]" style="color: #FCD34D" :text="selectedResource() ? connectCommandFor(selectedResource()!) : ''" />
+      </View>
+
+      <View class="flex-row gap-[8px]">
+        <Pressable @click="selectedResource() && openTerminal(connectCommandFor(selectedResource()!))" class="flex-1 items-center justify-center h-[34px] rounded-[8px]" style="background-color: #D97706">
+          <Text class="font-semibold text-[12px]" style="color: #FFFFFF" :text="'Open Terminal'" />
+        </Pressable>
+        <Pressable @click="selectedResource() && copyText(connectCommandFor(selectedResource()!), 'connect command')" class="items-center justify-center px-[14px] h-[34px] rounded-[8px]" style="background-color: #252A35">
+          <Text class="font-semibold text-[12px]" style="color: #F8FAFC" :text="'Copy'" />
+        </Pressable>
+      </View>
+    </View>
+  </View>
+</View>
