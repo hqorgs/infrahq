@@ -1,0 +1,17 @@
+# InfraHQ (https://infrahq.org)
+> Open-source multi-cloud infrastructure monitoring for AWS, Google Cloud, and Hetzner.
+
+## Key Pages
+- Home: https://infrahq.org/
+- Live Fleet Cockpit: https://infrahq.org/dashboard
+- AWS vs GCP vs Hetzner Cost Calculator: https://infrahq.org/tools/cloud-cost-compare
+- InfraHQ vs Datadog: https://infrahq.org/compare/datadog
+- Pricing & Self-Hosting: https://infrahq.org/pricing
+- Native macOS App (Craft): https://infrahq.org/download
+
+## API & MCP
+- REST Fleet Overview: GET /api/overview
+- REST Resources: GET /api/resources
+- REST Spend & Waste: GET /api/spend
+- REST Security Posture: GET /api/posture
+- MCP Server: POST /api/mcp (tools: fleet_overview, spend_breakdown, posture_findings)

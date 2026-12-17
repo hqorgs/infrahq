@@ -1,37 +1,36 @@
-{{-- The head every page shares, included by layouts/default.stx.
-
-  Everything that names the site comes from the app's own config: the title
-  from APP_NAME and the canonical URL from APP_URL (via config/app.ts), so a
-  deploy of an untouched app describes itself rather than anyone else.
-
-  A page names itself by declaring `pageTitle`, `pageDescription` or
-  `canonicalPath` in its own server script. A page that declares none of
-  them describes the site. --}}
 <script server>
 import { config } from '@stacksjs/config'
+import { site, structuredDataJson } from '../../resources/data/site'
 
 interface InheritedContext {
   pageTitle?: string
   pageDescription?: string
   canonicalPath?: string
+  noindex?: boolean
 }
 
-const appName = config.app.name || 'My App'
-
-// APP_URL is often a bare host (`my-app.localhost`), which is not a valid
-// canonical href on its own.
-const rawUrl = String(config.app.url || '').replace(/\/+$/, '')
+const appName = config.app.name || site.name
+const rawUrl = String(config.app.url || site.url).replace(/\/+$/, '')
 const siteUrl = rawUrl && !/^https?:\/\//.test(rawUrl) ? `https://${rawUrl}` : rawUrl
-
-const headTitle = typeof pageTitle !== 'undefined' && pageTitle ? `${pageTitle} - ${appName}` : appName
-const headDescription = typeof pageDescription !== 'undefined' && pageDescription ? pageDescription : `${appName} is up and running.`
+const headTitle = typeof pageTitle !== 'undefined' && pageTitle ? `${pageTitle} - ${appName}` : `${appName} - Multi-Cloud Infrastructure Monitoring`
+const headDescription = typeof pageDescription !== 'undefined' && pageDescription ? pageDescription : site.description
 const headPath = typeof canonicalPath !== 'undefined' && canonicalPath ? canonicalPath : '/'
 const canonicalUrl = siteUrl ? `${siteUrl}${headPath}` : ''
+const robots = typeof noindex !== 'undefined' && noindex ? 'noindex, nofollow' : 'index, follow'
+const jsonLd = structuredDataJson()
 </script>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ headTitle }}</title>
 <meta name="description" content="{{ headDescription }}">
+<meta name="robots" content="{{ robots }}">
 @if(canonicalUrl)
   <link rel="canonical" href="{{ canonicalUrl }}">
+  <meta property="og:url" content="{{ canonicalUrl }}">
 @endif
+<meta property="og:site_name" content="{{ appName }}">
+<meta property="og:type" content="website">
+<meta property="og:title" content="{{ headTitle }}">
+<meta property="og:description" content="{{ headDescription }}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{{ headTitle }}">
+<meta name="twitter:description" content="{{ headDescription }}">
+<script type="application/ld+json">{!! jsonLd !!}</script>

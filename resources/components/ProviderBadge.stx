@@ -1,0 +1,19 @@
+<script server>
+const provider = String($props.provider ?? 'aws')
+const labels: Record<string, string> = {
+  aws: 'AWS',
+  gcp: 'Google Cloud',
+  hetzner: 'Hetzner',
+}
+const dots: Record<string, string> = {
+  aws: '#f59e0b',
+  gcp: '#3b82f6',
+  hetzner: '#ef4444',
+}
+const label = labels[provider] ?? provider.toUpperCase()
+const dotColor = dots[provider] ?? '#78716c'
+</script>
+<span class="inline-flex gap-1.5 items-center px-2 py-0.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-pill">
+  <span class="h-1.5 w-1.5 rounded-full" style="background: {{ dotColor }}"></span>
+  {{ label }}
+</span>

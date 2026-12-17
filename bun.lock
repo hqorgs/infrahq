@@ -9,7 +9,10 @@
         "@stacksjs/env": "^0.75.852",
         "@stacksjs/path": "^0.75.852",
         "@stacksjs/stx": "0.2.1030",
+        "@stacksjs/ts-cloud": "^0.16.188",
+        "@ts-charts/plot": "^0.2.9",
         "stacks": "^0.75.852",
+        "ts-maps": "^0.7.3",
       },
       "devDependencies": {
         "@actions/expressions": "0.3.61",
@@ -445,6 +448,8 @@
     "ts-images": ["ts-images@0.2.36", "https://registry.pantry.dev/npm/ts-images/-/ts-images-0.2.36.tgz", { "dependencies": { "@stacksjs/ts-avif": "^0.1.4", "@stacksjs/ts-bmp": "^0.1.0", "@stacksjs/ts-heic": "^0.0.3", "@stacksjs/ts-png": "^0.1.2", "@stacksjs/ts-svg": "0.1.8", "@stacksjs/ts-webp": "^0.1.7", "ts-gif": "^0.1.7", "ts-jpeg": "^0.3.1" }, "bin": { "imgx": "./dist/bin/cli.js" } }, "sha512-S2nFIA1KjJO5vrKBIXTURMQRWR4Mwgn8zkI7GQBteD1q5BLFU2P16n8tpP6e1aXTwzMEC7ose9SFbjrSPY4mqw=="],
 
     "ts-jpeg": ["ts-jpeg@0.3.6", "https://registry.pantry.dev/npm/ts-jpeg/-/ts-jpeg-0.3.6.tgz", {}, "sha512-BJB8NzbRx/vWH97iA17D065J/LaaJfdgoSvspV+EcpPHTN/aXvWhUf9LNhSclu0kd4SSoBecD9qIiFAnjwXT0g=="],
+
+    "ts-maps": ["ts-maps@0.7.3", "", {}, "sha512-+7n+vgCuo39jxWa5GLsf8BsC0IRD2C4hVquEu+xYNQZhfiHxUAwNB2PZYIM1HEpLjT7uvoYwjnfOcT6dMZk/Cg=="],
 
     "ts-medium-editor": ["ts-medium-editor@0.2.5", "https://registry.pantry.dev/npm/ts-medium-editor/-/ts-medium-editor-0.2.5.tgz", {}, "sha512-vhz4Wt69X+0bl7sU5v8kIsXwv8OPUtKpHtQ6vrl8CXcgDZo5eJS5NDyj4tE8ASVH5j4zlv17qVkf0Ou75Lr7oA=="],
 

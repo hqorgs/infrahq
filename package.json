@@ -1,9 +1,22 @@
 {
   "name": "infrahq",
   "type": "module",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "private": true,
-  "description": "Infrahq",
+  "description": "InfraHQ - Unified multi-cloud infrastructure monitoring across AWS, Google Cloud, and Hetzner.",
+  "author": "Chris Breuer <chris@stacksjs.com>",
+  "contributors": [
+    "Chris Breuer <chris@stacksjs.com>"
+  ],
+  "license": "MIT",
+  "homepage": "https://infrahq.org",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hqorgs/infrahq.git"
+  },
+  "bugs": {
+    "url": "https://github.com/hqorgs/infrahq/issues"
+  },
   "engines": {
     "bun": "1.4.4"
   },
@@ -60,11 +73,14 @@
     "build:desktop": "./buddy build:desktop"
   },
   "dependencies": {
-    "@stacksjs/stx": "0.2.1030",
-    "stacks": "^0.75.852",
+    "@stacksjs/actions": "^0.75.852",
     "@stacksjs/env": "^0.75.852",
     "@stacksjs/path": "^0.75.852",
-    "@stacksjs/actions": "^0.75.852"
+    "@stacksjs/stx": "0.2.1030",
+    "@stacksjs/ts-cloud": "^0.16.188",
+    "@ts-charts/plot": "^0.2.9",
+    "stacks": "^0.75.852",
+    "ts-maps": "^0.7.3"
   },
   "workspaces": [
     "storage/framework/libs/*",

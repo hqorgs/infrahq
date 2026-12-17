@@ -1,0 +1,43 @@
+<script server>
+import { site } from '../data/site'
+</script>
+<footer class="mt-20 bg-content border-line border-t">
+  <div class="grid gap-8 grid-cols-1 md:grid-cols-4 mx-auto px-4 py-12 sm:px-6 max-w-7xl text-sm">
+    <div class="flex flex-col gap-3 items-start">
+      <Logo href="/" />
+      <p class="leading-relaxed text-fg-muted">Open-source multi-cloud monitoring for AWS, Google Cloud, and Hetzner. Part of the HQ Orgs suite.</p>
+    </div>
+    <div class="space-y-2">
+      <p class="font-semibold text-fg-strong">Product</p>
+      <ul class="space-y-1.5 text-fg-muted">
+        <li><a href="/dashboard" class="hover:text-fg-strong">Fleet Cockpit</a></li>
+        <li><a href="/dashboard/spend" class="hover:text-fg-strong">Spend &amp; Waste</a></li>
+        <li><a href="/dashboard/posture" class="hover:text-fg-strong">Security Posture</a></li>
+        <li><a href="/download" class="hover:text-fg-strong">macOS App (Craft)</a></li>
+      </ul>
+    </div>
+    <div class="space-y-2">
+      <p class="font-semibold text-fg-strong">Tools &amp; Compare</p>
+      <ul class="space-y-1.5 text-fg-muted">
+        <li><a href="/tools/cloud-cost-compare" class="hover:text-fg-strong">AWS vs GCP vs Hetzner Calculator</a></li>
+        <li><a href="/compare/datadog" class="hover:text-fg-strong">InfraHQ vs Datadog</a></li>
+        <li><a href="/pricing" class="hover:text-fg-strong">Pricing &amp; Self-Host</a></li>
+        <li><a href="/llms.txt" class="hover:text-fg-strong">llms.txt</a></li>
+      </ul>
+    </div>
+    <div class="space-y-2">
+      <p class="font-semibold text-fg-strong">HQ Orgs Ecosystem</p>
+      <ul class="space-y-1.5 text-fg-muted">
+        <li><a href="https://storagehq.org" class="hover:text-fg-strong">StorageHQ</a></li>
+        <li><a href="https://bughq.org" class="hover:text-fg-strong">BugHQ</a></li>
+        <li><a href="https://loghq.org" class="hover:text-fg-strong">LogHQ</a></li>
+        <li><a href="https://statushq.org" class="hover:text-fg-strong">StatusHQ</a></li>
+        <li><a href="https://hqorgs.com" class="hover:text-fg-strong">hqorgs.com</a></li>
+      </ul>
+    </div>
+  </div>
+  <div class="flex flex-wrap gap-4 items-center justify-between mx-auto px-4 py-5 sm:px-6 max-w-7xl text-fg-subtle text-xs border-line border-t">
+    <span>MIT License. Built with Stacks, STX, ts-cloud, ts-charts, and ts-maps.</span>
+    <a href="{{ site.repo }}" class="hover:text-fg-strong">{{ site.repo }}</a>
+  </div>
+</footer>

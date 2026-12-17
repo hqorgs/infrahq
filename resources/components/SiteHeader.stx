@@ -1,0 +1,38 @@
+<script server>
+import { navLinks, site } from '../data/site'
+
+const active = String($props.active ?? '')
+</script>
+<script client>
+const { isDark, toggle } = useDark()
+</script>
+<header class="sticky top-0 z-30 bg-page/90 border-b border-line backdrop-blur">
+  <div class="flex gap-6 items-center justify-between mx-auto px-4 sm:px-6 h-16 max-w-7xl">
+    <Logo href="/" />
+    <nav class="hidden md:flex gap-1 items-center" aria-label="Primary">
+      @foreach(navLinks as item)
+        <a
+          href="{{ item.href }}"
+          class="px-3 py-1.5 text-sm font-medium rounded-control transition-colors {{ active === item.href ? 'bg-surface-raised text-fg-strong' : 'text-fg-muted hover:text-fg-strong hover:bg-surface' }}"
+        >{{ item.label }}</a>
+      @endforeach
+    </nav>
+    <div class="flex gap-2 items-center">
+      <button
+        type="button"
+        @click="toggle()"
+        aria-label="Toggle color theme"
+        class="inline-flex items-center justify-center h-9 w-9 text-fg-muted hover:text-fg-strong bg-panel border border-line rounded-control hover:border-line-strong transition-colors"
+      >
+        <i class="h-4 w-4 i-hugeicons-moon-02"></i>
+      </button>
+      <a href="{{ site.repo }}" target="_blank" rel="noopener" class="hidden sm:inline-flex gap-1.5 items-center px-3 py-1.5 font-medium text-fg-strong text-sm bg-panel hover:bg-surface border border-line rounded-control transition-colors">
+        <i class="h-4 w-4 i-hugeicons-github"></i>
+        GitHub
+      </a>
+      <a href="/dashboard" class="inline-flex gap-1.5 items-center px-3.5 py-1.5 font-semibold text-accent-ink text-sm bg-accent-solid hover:bg-accent-solid-hover rounded-control transition-colors">
+        Open Cockpit
+      </a>
+    </div>
+  </div>
+</header>

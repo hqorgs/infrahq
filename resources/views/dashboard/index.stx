@@ -1,0 +1,135 @@
+@extends('layouts/dashboard')
+
+<script server>
+import { formatUsdCents } from '../../../app/Billing/limits'
+import { renderDailySpendChart, renderFleetSparkline, renderFleetWorldMap } from '../../../app/Services/ChartsAndMapsService'
+import { getFleetSnapshot } from '../../../app/Services/InfraInventoryService'
+
+const pageTitle = 'Fleet Overview'
+const navActive = '/dashboard'
+const snap = await getFleetSnapshot()
+const worldMapSvg = renderFleetWorldMap(snap)
+const dailySpendSvg = renderDailySpendChart(snap)
+
+const providerColor: Record<string, string> = {
+  aws: '#f59e0b',
+  gcp: '#3b82f6',
+  hetzner: '#ef4444',
+}
+
+const rows = snap.resources.map(r => ({
+  ...r,
+  monthlyLabel: formatUsdCents(r.monthlyCents),
+  sparkSvg: renderFleetSparkline(r.cpuHistory, providerColor[r.provider] ?? '#f59e0b'),
+}))
+</script>
+
+@section('content')
+<div class="space-y-8">
+  <div class="flex flex-wrap gap-4 items-end justify-between">
+    <div>
+      <h1 class="font-bold text-2xl text-fg-strong tracking-tight">Multi-Cloud Fleet Overview</h1>
+      <p class="mt-1 text-fg-muted text-sm">Unified inventory, live CPU trends, security posture, and monthly spend across AWS, Google Cloud, and Hetzner.</p>
+    </div>
+    <span class="px-2.5 py-1 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">Source: {{ snap.source }}</span>
+  </div>
+
+  <div class="grid gap-4 grid-cols-2 lg:grid-cols-4">
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <p class="font-medium text-fg-muted text-xs tracking-wider uppercase">Active Fleet</p>
+      <p class="mt-1 font-bold tabular-nums text-2xl text-fg-strong">{{ snap.totals.resources }}</p>
+      <p class="mt-1 text-fg-muted text-xs">{{ snap.totals.running }} healthy · {{ snap.totals.degraded }} degraded</p>
+    </div>
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <p class="font-medium text-fg-muted text-xs tracking-wider uppercase">Projected Spend</p>
+      <p class="mt-1 font-bold tabular-nums text-2xl text-fg-strong">{{ formatUsdCents(snap.totals.projectedSpendCents) }}</p>
+      <p class="mt-1 text-fg-muted text-xs">{{ formatUsdCents(snap.totals.mtdSpendCents) }} MTD</p>
+    </div>
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <p class="font-medium text-fg-muted text-xs tracking-wider uppercase">Waste Detected</p>
+      <p class="mt-1 font-bold tabular-nums text-2xl text-success">{{ formatUsdCents(snap.totals.potentialSavingsCents) }}/mo</p>
+      <p class="mt-1 text-fg-muted text-xs"><a href="/dashboard/spend" class="hover:underline">Review savings &rarr;</a></p>
+    </div>
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <p class="font-medium text-fg-muted text-xs tracking-wider uppercase">Security Posture</p>
+      <p class="mt-1 font-bold tabular-nums text-2xl text-fg-strong">{{ snap.totals.postureScore }}/100</p>
+      <p class="mt-1 text-danger text-xs">{{ snap.totals.openAlerts }} open alerts</p>
+    </div>
+  </div>
+
+  <div class="grid gap-6 grid-cols-1 lg:grid-cols-12">
+    <div class="lg:col-span-7 p-5 bg-panel border border-line rounded-panel">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="font-semibold text-fg-strong text-sm">Global Datacenter Topology (ts-maps)</h2>
+        <div class="flex gap-2 items-center">
+          <ProviderBadge provider="aws" />
+          <ProviderBadge provider="gcp" />
+          <ProviderBadge provider="hetzner" />
+        </div>
+      </div>
+      <div class="p-3 bg-surface/60 border border-line rounded-control">
+        {!! worldMapSvg !!}
+      </div>
+    </div>
+    <div class="lg:col-span-5 p-5 bg-panel border border-line rounded-panel">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="font-semibold text-fg-strong text-sm">Daily Multi-Cloud Spend (ts-charts)</h2>
+        <a href="/dashboard/spend" class="font-medium text-accent text-xs hover:underline">Full breakdown &rarr;</a>
+      </div>
+      <div class="p-3 bg-surface/60 border border-line rounded-control">
+        {!! dailySpendSvg !!}
+      </div>
+      <div class="grid gap-2 grid-cols-3 mt-4 tabular-nums text-xs">
+        <div class="p-2.5 bg-surface border border-line rounded-control">
+          <p class="text-fg-muted">AWS</p>
+          <p class="mt-0.5 font-bold text-fg-strong">{{ formatUsdCents(snap.byProvider.aws.projectedCents) }}</p>
+        </div>
+        <div class="p-2.5 bg-surface border border-line rounded-control">
+          <p class="text-fg-muted">GCP</p>
+          <p class="mt-0.5 font-bold text-fg-strong">{{ formatUsdCents(snap.byProvider.gcp.projectedCents) }}</p>
+        </div>
+        <div class="p-2.5 bg-surface border border-line rounded-control">
+          <p class="text-fg-muted">Hetzner</p>
+          <p class="mt-0.5 font-bold text-fg-strong">{{ formatUsdCents(snap.byProvider.hetzner.projectedCents) }}</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="overflow-hidden bg-panel border border-line rounded-panel">
+    <div class="flex items-center justify-between px-5 py-4 border-b border-line">
+      <h2 class="font-semibold text-fg-strong text-sm">Live Resources</h2>
+      <a href="/dashboard/compute" class="font-medium text-accent text-xs hover:underline">View all compute &rarr;</a>
+    </div>
+    <div class="overflow-x-auto">
+      <table class="w-full text-left text-sm">
+        <thead class="text-fg-muted text-xs tracking-wider uppercase bg-surface border-b border-line">
+          <tr>
+            <th class="px-4 py-3">Resource</th>
+            <th class="px-4 py-3">Cloud</th>
+            <th class="px-4 py-3">Region</th>
+            <th class="px-4 py-3">Spec / IP</th>
+            <th class="px-4 py-3">CPU Trend</th>
+            <th class="px-4 py-3 text-right">Est / mo</th>
+          </tr>
+        </thead>
+        <tbody class="divide-line divide-y">
+          @foreach(rows as r)
+            <tr class="hover:bg-surface/60 transition-colors">
+              <td class="px-4 py-3">
+                <div class="font-medium text-fg-strong">{{ r.name }}</div>
+                <div class="font-mono text-fg-muted text-xs">{{ r.kind }} · {{ r.status }}</div>
+              </td>
+              <td class="px-4 py-3"><ProviderBadge :provider="r.provider" /></td>
+              <td class="px-4 py-3 font-mono text-fg-muted text-xs">{{ r.region }}</td>
+              <td class="px-4 py-3 font-mono text-fg-muted text-xs">{{ r.instanceType || (r.diskGb ? r.diskGb + ' GB' : '-') }} {{ r.ipv4 ? '· ' + r.ipv4 : '' }}</td>
+              <td class="px-4 py-3">{!! r.sparkSvg !!}</td>
+              <td class="px-4 py-3 font-medium font-mono tabular-nums text-fg-strong text-right">{{ r.monthlyLabel }}</td>
+            </tr>
+          @endforeach
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+@endsection

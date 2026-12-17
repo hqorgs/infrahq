@@ -1,0 +1,41 @@
+@extends('layouts/dashboard')
+
+<script server>
+import { getFleetSnapshot } from '../../../app/Services/InfraInventoryService'
+
+const pageTitle = 'Security Posture'
+const navActive = '/dashboard/posture'
+const snap = await getFleetSnapshot()
+</script>
+
+@section('content')
+<div class="space-y-6">
+  <div class="flex flex-wrap gap-4 items-center justify-between">
+    <div>
+      <h1 class="font-bold text-2xl text-fg-strong tracking-tight">Cross-Cloud Security Posture</h1>
+      <p class="mt-1 text-fg-muted text-sm">Continuous checks for public database ports, unencrypted disks, missing backups, and idle waste across AWS, GCP, and Hetzner.</p>
+    </div>
+    <div class="px-4 py-2 text-right bg-panel border border-line rounded-panel">
+      <span class="block text-fg-muted text-xs">Posture Score</span>
+      <span class="font-bold tabular-nums text-fg-strong text-xl">{{ snap.totals.postureScore }}/100</span>
+    </div>
+  </div>
+
+  <div class="space-y-3">
+    @foreach(snap.posture as f)
+      <article class="p-5 space-y-2 bg-panel border border-line rounded-panel">
+        <div class="flex flex-wrap gap-2 items-center justify-between">
+          <div class="flex gap-2 items-center">
+            <span class="px-2 py-0.5 text-[11px] font-mono uppercase rounded-pill {{ f.severity === 'critical' ? 'bg-danger-soft text-danger-soft-ink' : f.severity === 'high' ? 'bg-warning-soft text-warning-soft-ink' : 'bg-surface text-fg-muted' }}">{{ f.severity }}</span>
+            <ProviderBadge :provider="f.provider" />
+            <h2 class="font-semibold text-fg-strong text-sm">{{ f.title }}</h2>
+          </div>
+          <span class="font-mono text-fg-muted text-xs">{{ f.resourceName }}</span>
+        </div>
+        <p class="text-fg-muted text-sm">{{ f.description }}</p>
+        <p class="px-3 py-2 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control">Fix: {{ f.remediation }}</p>
+      </article>
+    @endforeach
+  </div>
+</div>
+@endsection

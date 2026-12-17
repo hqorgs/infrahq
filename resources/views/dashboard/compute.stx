@@ -1,0 +1,60 @@
+@extends('layouts/dashboard')
+
+<script server>
+import { formatUsdCents } from '../../../app/Billing/limits'
+import { renderFleetSparkline } from '../../../app/Services/ChartsAndMapsService'
+import { getFleetSnapshot } from '../../../app/Services/InfraInventoryService'
+
+const pageTitle = 'Compute & Nodes'
+const navActive = '/dashboard/compute'
+const snap = await getFleetSnapshot()
+const providerColor: Record<string, string> = { aws: '#f59e0b', gcp: '#3b82f6', hetzner: '#ef4444' }
+const computeNodes = snap.resources
+  .filter(r => ['compute', 'database', 'serverless', 'kubernetes'].includes(r.kind))
+  .map(r => ({
+    ...r,
+    monthlyLabel: formatUsdCents(r.monthlyCents),
+    sparkSvg: renderFleetSparkline(r.cpuHistory, providerColor[r.provider] ?? '#f59e0b'),
+  }))
+</script>
+
+@section('content')
+<div class="space-y-6">
+  <div>
+    <h1 class="font-bold text-2xl text-fg-strong tracking-tight">Compute, Databases &amp; Serverless</h1>
+    <p class="mt-1 text-fg-muted text-sm">Inspect EC2, RDS, Compute Engine, Cloud Run, and Hetzner servers with one-click SSH or AWS SSM commands.</p>
+  </div>
+
+  <div class="grid gap-4 grid-cols-1 md:grid-cols-2">
+    @foreach(computeNodes as node)
+      <article class="p-5 space-y-4 bg-panel border border-line rounded-panel">
+        <div class="flex gap-3 items-start justify-between">
+          <div>
+            <div class="flex gap-2 items-center">
+              <h2 class="font-semibold text-fg-strong">{{ node.name }}</h2>
+              <ProviderBadge :provider="node.provider" />
+            </div>
+            <p class="mt-1 font-mono text-fg-muted text-xs">{{ node.instanceType }} · {{ node.region }} ({{ node.city }})</p>
+          </div>
+          <span class="px-2 py-0.5 text-xs font-mono rounded-pill {{ node.status === 'degraded' ? 'bg-danger-soft text-danger-soft-ink' : 'bg-success-soft text-success-soft-ink' }}">{{ node.status }}</span>
+        </div>
+
+        <div class="flex gap-4 items-center justify-between py-2 border-line border-y">
+          <div class="flex gap-5 tabular-nums text-xs">
+            <div><span class="text-fg-muted">CPU</span> <strong class="ml-1 text-fg-strong">{{ node.cpuPct }}%</strong></div>
+            <div><span class="text-fg-muted">RAM</span> <strong class="ml-1 text-fg-strong">{{ node.memPct }}%</strong></div>
+            <div><span class="text-fg-muted">Est</span> <strong class="ml-1 text-fg-strong">{{ node.monthlyLabel }}/mo</strong></div>
+          </div>
+          <div>{!! node.sparkSvg !!}</div>
+        </div>
+
+        @if(node.sshCommand)
+          <div class="overflow-x-auto px-3 py-2 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">
+            {{ node.sshCommand }}
+          </div>
+        @endif
+      </article>
+    @endforeach
+  </div>
+</div>
+@endsection

@@ -1,0 +1,213 @@
+/*
+ * InfraHQ design tokens (Forged Copper / Amber accent on crisp neutral telemetry surfaces).
+ * Full dual-mode (light and dark) with WCAG AA+ contrast.
+ */
+
+@font-face {
+  font-family: 'Geist';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/assets/fonts/geist/geist-latin.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Geist Mono';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/assets/fonts/geist/geist-mono-latin.woff2') format('woff2');
+}
+
+:root {
+  color-scheme: light;
+
+  --ihq-font-sans: 'Geist', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --ihq-font-mono: 'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+
+  --ihq-text-xs: 0.75rem;
+  --ihq-leading-xs: 1rem;
+  --ihq-text-sm: 0.875rem;
+  --ihq-leading-sm: 1.25rem;
+  --ihq-text-base: 1rem;
+  --ihq-leading-base: 1.5rem;
+  --ihq-text-lg: 1.125rem;
+  --ihq-leading-lg: 1.75rem;
+  --ihq-text-xl: 1.25rem;
+  --ihq-leading-xl: 1.75rem;
+  --ihq-text-2xl: 1.5rem;
+  --ihq-leading-2xl: 2rem;
+  --ihq-text-3xl: 1.875rem;
+  --ihq-leading-3xl: 2.25rem;
+  --ihq-text-4xl: 2.25rem;
+  --ihq-leading-4xl: 2.5rem;
+  --ihq-text-5xl: 3rem;
+  --ihq-leading-5xl: 1.08;
+
+  --ihq-radius-control: 0.5rem;
+  --ihq-radius-panel: 0.75rem;
+  --ihq-radius-pill: 9999px;
+
+  --ihq-shadow-xs: 0 1px 2px 0 rgb(20 16 12 / 0.05);
+  --ihq-shadow-sm: 0 1px 3px 0 rgb(20 16 12 / 0.08), 0 1px 2px -1px rgb(20 16 12 / 0.08);
+  --ihq-shadow-md: 0 4px 10px -2px rgb(20 16 12 / 0.08), 0 2px 4px -2px rgb(20 16 12 / 0.05);
+  --ihq-shadow-lg: 0 12px 24px -6px rgb(20 16 12 / 0.12), 0 4px 8px -4px rgb(20 16 12 / 0.08);
+  --ihq-shadow-xl: 0 24px 48px -12px rgb(20 16 12 / 0.18);
+
+  --ihq-color-fg: #141210;
+  --ihq-color-fg-strong: #1c1917;
+  --ihq-color-fg-muted: #57534e;
+  --ihq-color-fg-soft: #68635e;
+  --ihq-color-fg-subtle: #a8a29e;
+
+  --ihq-color-page: #faf9f7;
+  --ihq-color-content: #ffffff;
+  --ihq-color-panel: #ffffff;
+  --ihq-color-field: #ffffff;
+  --ihq-color-surface: #f5f3ef;
+  --ihq-color-surface-raised: #ede9e3;
+  --ihq-color-surface-sunken: #e4dfd7;
+  --ihq-color-surface-hover: #efeae2;
+  --ihq-color-surface-raised-hover: #e5dfd6;
+  --ihq-color-surface-sunken-hover: #d8d1c6;
+  --ihq-color-field-hover: #faf8f5;
+  --ihq-color-inverse: #141210;
+  --ihq-color-inverse-ink: #faf9f7;
+
+  --ihq-color-line: #e7e3dc;
+  --ihq-color-line-strong: #cfc9bf;
+  --ihq-color-line-hover: #b8b0a4;
+  --ihq-color-link: #b45309;
+  --ihq-color-link-hover: #92400e;
+
+  --ihq-color-accent: #b45309;
+  --ihq-color-accent-solid: #c2590a;
+  --ihq-color-accent-solid-hover: #a64907;
+  --ihq-color-accent-ink: #ffffff;
+  --ihq-color-accent-soft: #fef3c7;
+  --ihq-color-accent-soft-ink: #92400e;
+
+  --ihq-color-info: #1d4ed8;
+  --ihq-color-info-solid: #2563eb;
+  --ihq-color-info-solid-hover: #1d4ed8;
+  --ihq-color-info-ink: #ffffff;
+  --ihq-color-info-soft: #dbeafe;
+  --ihq-color-info-soft-ink: #1e40af;
+
+  --ihq-color-success: #047857;
+  --ihq-color-success-solid: #059669;
+  --ihq-color-success-solid-hover: #047857;
+  --ihq-color-success-ink: #ffffff;
+  --ihq-color-success-soft: #d1fae5;
+  --ihq-color-success-soft-ink: #065f46;
+
+  --ihq-color-warning: #b45309;
+  --ihq-color-warning-solid: #d97706;
+  --ihq-color-warning-solid-hover: #b45309;
+  --ihq-color-warning-ink: #ffffff;
+  --ihq-color-warning-soft: #fef3c7;
+  --ihq-color-warning-soft-ink: #92400e;
+
+  --ihq-color-danger: #be123c;
+  --ihq-color-danger-solid: #e11d48;
+  --ihq-color-danger-solid-hover: #be123c;
+  --ihq-color-danger-ink: #ffffff;
+  --ihq-color-danger-soft: #ffe4e6;
+  --ihq-color-danger-soft-ink: #9f1239;
+  --ihq-color-danger-fg: #be123c;
+  --ihq-color-danger-line: #fda4af;
+
+  --ihq-color-secondary: #44403c;
+  --ihq-color-secondary-solid: #292524;
+  --ihq-color-secondary-solid-hover: #1c1917;
+  --ihq-color-secondary-ink: #faf9f7;
+  --ihq-color-secondary-soft: #ede9e3;
+  --ihq-color-secondary-soft-ink: #44403c;
+}
+
+.dark {
+  color-scheme: dark;
+
+  --ihq-color-fg: #f5f2ed;
+  --ihq-color-fg-strong: #ffffff;
+  --ihq-color-fg-muted: #a8a29e;
+  --ihq-color-fg-soft: #968f89;
+  --ihq-color-fg-subtle: #6b655f;
+
+  --ihq-color-page: #0c0b0a;
+  --ihq-color-content: #12100e;
+  --ihq-color-panel: #161411;
+  --ihq-color-field: #1b1814;
+  --ihq-color-surface: #181512;
+  --ihq-color-surface-raised: #221e19;
+  --ihq-color-surface-sunken: #0f0d0b;
+  --ihq-color-surface-hover: #25201b;
+  --ihq-color-surface-raised-hover: #2c2620;
+  --ihq-color-surface-sunken-hover: #171411;
+  --ihq-color-field-hover: #221e19;
+  --ihq-color-inverse: #f5f2ed;
+  --ihq-color-inverse-ink: #0c0b0a;
+
+  --ihq-color-line: #27221d;
+  --ihq-color-line-strong: #3a332b;
+  --ihq-color-line-hover: #52483d;
+  --ihq-color-link: #f59e0b;
+  --ihq-color-link-hover: #fbbf24;
+
+  --ihq-color-accent: #f59e0b;
+  --ihq-color-accent-solid: #d97706;
+  --ihq-color-accent-solid-hover: #f59e0b;
+  --ihq-color-accent-ink: #0c0b0a;
+  --ihq-color-accent-soft: #3b2208;
+  --ihq-color-accent-soft-ink: #fcd34d;
+
+  --ihq-color-info: #60a5fa;
+  --ihq-color-info-solid: #2563eb;
+  --ihq-color-info-solid-hover: #3b82f6;
+  --ihq-color-info-ink: #ffffff;
+  --ihq-color-info-soft: #172554;
+  --ihq-color-info-soft-ink: #93c5fd;
+
+  --ihq-color-success: #34d399;
+  --ihq-color-success-solid: #059669;
+  --ihq-color-success-solid-hover: #10b981;
+  --ihq-color-success-ink: #ffffff;
+  --ihq-color-success-soft: #063527;
+  --ihq-color-success-soft-ink: #6ee7b7;
+
+  --ihq-color-warning: #fbbf24;
+  --ihq-color-warning-solid: #d97706;
+  --ihq-color-warning-solid-hover: #f59e0b;
+  --ihq-color-warning-ink: #0c0b0a;
+  --ihq-color-warning-soft: #3a2308;
+  --ihq-color-warning-soft-ink: #fde68a;
+
+  --ihq-color-danger: #fb7185;
+  --ihq-color-danger-solid: #e11d48;
+  --ihq-color-danger-solid-hover: #f43f5e;
+  --ihq-color-danger-ink: #ffffff;
+  --ihq-color-danger-soft: #3b0d17;
+  --ihq-color-danger-soft-ink: #fda4af;
+  --ihq-color-danger-fg: #fb7185;
+  --ihq-color-danger-line: #881337;
+
+  --ihq-color-secondary: #d6d3d1;
+  --ihq-color-secondary-solid: #292524;
+  --ihq-color-secondary-solid-hover: #3b3532;
+  --ihq-color-secondary-ink: #f5f2ed;
+  --ihq-color-secondary-soft: #221e19;
+  --ihq-color-secondary-soft-ink: #d6d3d1;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

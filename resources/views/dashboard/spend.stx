@@ -1,0 +1,55 @@
+@extends('layouts/dashboard')
+
+<script server>
+import { formatUsdCents } from '../../../app/Billing/limits'
+import { renderDailySpendChart, renderSpendSankey } from '../../../app/Services/ChartsAndMapsService'
+import { getFleetSnapshot } from '../../../app/Services/InfraInventoryService'
+
+const pageTitle = 'Spend & Waste'
+const navActive = '/dashboard/spend'
+const snap = await getFleetSnapshot()
+const dailyChartSvg = renderDailySpendChart(snap)
+const sankeySvg = renderSpendSankey(snap)
+const wasteItems = snap.posture.filter(p => (p.monthlySavingsCents ?? 0) > 0)
+</script>
+
+@section('content')
+<div class="space-y-8">
+  <div>
+    <h1 class="font-bold text-2xl text-fg-strong tracking-tight">Unified Cloud Spend &amp; Waste Optimizer</h1>
+    <p class="mt-1 text-fg-muted text-sm">Track AWS Cost Explorer, Google Cloud Billing, and Hetzner invoices in one USD timeline.</p>
+  </div>
+
+  <div class="grid gap-6 grid-cols-1 lg:grid-cols-2">
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <h2 class="mb-3 font-semibold text-fg-strong text-sm">Daily Spend by Provider (ts-charts Stacked Bar)</h2>
+      <div class="p-3 bg-surface/60 border border-line rounded-control">{!! dailyChartSvg !!}</div>
+    </div>
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <h2 class="mb-3 font-semibold text-fg-strong text-sm">Monthly Cost Flow (ts-charts Sankey)</h2>
+      <div class="p-3 bg-surface/60 border border-line rounded-control">{!! sankeySvg !!}</div>
+    </div>
+  </div>
+
+  <div class="overflow-hidden bg-panel border border-line rounded-panel">
+    <div class="flex items-center justify-between px-5 py-4 border-b border-line">
+      <h2 class="font-semibold text-fg-strong text-sm">Detected Savings Opportunities</h2>
+      <span class="font-bold tabular-nums text-sm text-success">{{ formatUsdCents(snap.totals.potentialSavingsCents) }} / month recoverable</span>
+    </div>
+    <div class="divide-line divide-y">
+      @foreach(wasteItems as item)
+        <div class="flex flex-wrap gap-4 items-center justify-between p-5">
+          <div class="space-y-1">
+            <div class="flex gap-2 items-center">
+              <ProviderBadge :provider="item.provider" />
+              <span class="font-semibold text-fg-strong text-sm">{{ item.title }}</span>
+            </div>
+            <p class="text-fg-muted text-xs">{{ item.description }} Recommended: {{ item.remediation }}</p>
+          </div>
+          <span class="font-bold font-mono tabular-nums text-sm text-success">Save {{ formatUsdCents(item.monthlySavingsCents || 0) }}/mo</span>
+        </div>
+      @endforeach
+    </div>
+  </div>
+</div>
+@endsection

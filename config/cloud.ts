@@ -3,15 +3,15 @@ import type { CloudConfig as TsCloudConfig } from '@stacksjs/ts-cloud'
 import { env } from '@stacksjs/env'
 
 const APP_SLUG = 'infrahq'
-const APP_DOMAIN = env.APP_DOMAIN || undefined
+const APP_DOMAIN = env.APP_DOMAIN || 'infrahq.org'
+const DATA_DIR = `/var/lib/${APP_SLUG}`
 
-/**
- * Safe application cloud defaults.
- *
- * Set APP_DOMAIN and provider credentials before the first deploy. Use
- * `cloud.attachTo` only when this app is intentionally joining a server owned
- * by another ts-cloud project.
- */
+// Shared HQ host loopback ports (`hq-production-app`):
+// MapsHQ 3000/3008, StatusHQ 3050/3058, PredictHQ 3070/3078,
+// SearchHQ 3080/3088, HQOrgs 3560/3568, InfraHQ 3570/3578.
+const WEB_PORT = 3570
+const API_PORT = 3578
+
 export const tsCloud: TsCloudConfig = {
   project: {
     name: APP_SLUG,
@@ -21,22 +21,15 @@ export const tsCloud: TsCloudConfig = {
 
   stateDir: 'storage/cloud',
 
-  // Deploy to a Linux box you already own over SSH (a Raspberry Pi, a NUC, a
-  // VPS, an old laptop). Nothing is provisioned through a provider API: the
-  // host is checked, bootstrapped and deployed to like any other box.
-  //
-  // Host, user, port and key can also come from TS_CLOUD_SSH_HOST,
-  // TS_CLOUD_SSH_USER, TS_CLOUD_SSH_PORT and TS_CLOUD_SSH_KEY. See
-  // `buddy server:flash`, `server:first-boot`, `server:doctor` and
-  // `server:setup` for getting a fresh board to that point.
   cloud: {
     provider: 'ssh',
+    attachTo: 'hq',
   },
 
   ssh: {
-    hosts: [{ host: 'replace-me.local', user: 'root' }],
-    // 'raspberry-pi' for a small single-board computer.
-    profile: 'generic',
+    hosts: [{ host: env.TS_CLOUD_SSH_HOST || '184.197.11.148', user: 'ubuntu' }],
+    hostKey: 'accept-new',
+    sudo: true,
   },
 
   mode: 'server',
@@ -50,13 +43,25 @@ export const tsCloud: TsCloudConfig = {
         APP_ENV: 'production',
         NODE_ENV: 'production',
         LOG_LEVEL: 'info',
+        DB_CONNECTION: 'postgres',
       },
     },
   },
 
   infrastructure: {
+    dns: {
+      provider: 'cloudflare',
+      domain: 'infrahq.org',
+    },
+
     compute: {
       instances: 1,
+      size: 'small',
+      disk: {
+        size: 20,
+        type: 'ssd',
+        encrypted: true,
+      },
       webServer: 'rpx',
       proxy: {
         engine: 'rpx',
@@ -70,29 +75,60 @@ export const tsCloud: TsCloudConfig = {
       root: '.',
       path: '/',
       domain: APP_DOMAIN,
-      start: 'bun node_modules/@stacksjs/buddy/dist/serve-entry.js',
-      port: 3000,
+      start: 'bun --smol node_modules/@stacksjs/buddy/dist/serve-entry.js',
+      port: WEB_PORT,
+      scheduler: true,
+      memoryHigh: '256M',
+      memoryMax: '512M',
       preStart: [
         'bun install --frozen-lockfile',
+        `mkdir -p ${DATA_DIR}/db-snapshot`,
         'bun node_modules/@stacksjs/buddy/dist/cli.js migrate',
       ],
       env: {
+        HOST: '127.0.0.1',
         APP_ENV: 'production',
         NODE_ENV: 'production',
-        PORT_API: '3008',
-        API_URL: 'http://127.0.0.1:3008',
+        APP_NAME: 'InfraHQ',
+        APP_URL: APP_DOMAIN,
+        APP_KEY: env.APP_KEY || '',
+        PORT_API: String(API_PORT),
+        API_URL: `http://127.0.0.1:${API_PORT}`,
+        STACKS_DEFAULT_ROUTES: 'auth',
+        DB_CONNECTION: 'postgres',
+        DB_HOST: '127.0.0.1',
+        DB_PORT: '5432',
+        DB_DATABASE: APP_SLUG,
+        DB_USERNAME: APP_SLUG,
+        DB_SNAPSHOT_PATH: `${DATA_DIR}/db-snapshot`,
       },
+    },
+
+    wwwMain: {
+      domain: `www.${APP_DOMAIN}`,
+      redirect: `https://${APP_DOMAIN}`,
     },
 
     api: {
       root: '.',
-      start: 'bun node_modules/@stacksjs/actions/dist/serve/api.js',
-      port: 3008,
+      start: 'bun --smol node_modules/@stacksjs/actions/dist/serve/api.js',
+      port: API_PORT,
+      memoryHigh: '192M',
+      memoryMax: '384M',
       preStart: ['bun install --frozen-lockfile'],
       env: {
         HOST: '127.0.0.1',
         APP_ENV: 'production',
         NODE_ENV: 'production',
+        APP_NAME: 'InfraHQ',
+        APP_URL: APP_DOMAIN,
+        APP_KEY: env.APP_KEY || '',
+        STACKS_DEFAULT_ROUTES: 'auth',
+        DB_CONNECTION: 'postgres',
+        DB_HOST: '127.0.0.1',
+        DB_PORT: '5432',
+        DB_DATABASE: APP_SLUG,
+        DB_USERNAME: APP_SLUG,
       },
     },
   },

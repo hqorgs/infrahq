@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="ihqBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#14100C"/>
+      <stop offset="52%" stop-color="#45210A"/>
+      <stop offset="100%" stop-color="#C2590A"/>
+    </linearGradient>
+    <linearGradient id="ihqBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FEF3C7"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#ihqBg)"/>
+  <rect x="14" y="16" width="36" height="8" rx="3" fill="url(#ihqBar)"/>
+  <rect x="14" y="28" width="36" height="8" rx="3" fill="#FDE68A" fill-opacity="0.82"/>
+  <rect x="14" y="40" width="24" height="8" rx="3" fill="#F59E0B" fill-opacity="0.72"/>
+  <circle cx="46" cy="44" r="4" fill="#34D399"/>
+</svg>

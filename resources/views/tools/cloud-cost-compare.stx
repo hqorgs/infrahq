@@ -1,0 +1,107 @@
+@extends('layouts/default')
+
+<script server>
+import { formatUsdCents } from '../../app/Billing/limits'
+import { compareMultiCloudCost } from '../../app/Services/InfraInventoryService'
+
+const pageTitle = 'AWS vs Google Cloud vs Hetzner Cost Calculator'
+const pageDescription = 'Interactive monthly compute, SSD, and egress cost comparison across AWS, Google Cloud, and Hetzner Cloud.'
+const canonicalPath = '/tools/cloud-cost-compare'
+const navActive = '/tools/cloud-cost-compare'
+
+const initialEstimates = compareMultiCloudCost({ vcpus: 8, memoryGb: 32, diskGb: 250, egressTb: 5 })
+</script>
+
+<script client>
+const vcpus = state(8)
+const memoryGb = state(32)
+const diskGb = state(250)
+const egressTb = state(5)
+
+const estimates = derived(() => {
+  const v = vcpus()
+  const m = memoryGb()
+  const d = diskGb()
+  const e = egressTb()
+  const hetzCompute = Math.round(v * 3.4 + m * 0.95)
+  const hetzStorage = Math.round(d * 0.052)
+  const hetzEgress = Math.round(Math.max(0, e - 20) * 1.1)
+
+  const gcpCompute = Math.round(v * 22.8 + m * 3.1)
+  const gcpStorage = Math.round(d * 0.1)
+  const gcpEgress = Math.round(e * 85)
+
+  const awsCompute = Math.round(v * 23.5 + m * 3.2)
+  const awsStorage = Math.round(d * 0.08)
+  const awsEgress = Math.round(e * 90)
+
+  return [
+    { name: 'Hetzner Cloud', color: '#ef4444', compute: hetzCompute, storage: hetzStorage, egress: hetzEgress, total: hetzCompute + hetzStorage + hetzEgress },
+    { name: 'Google Cloud', color: '#3b82f6', compute: gcpCompute, storage: gcpStorage, egress: gcpEgress, total: gcpCompute + gcpStorage + gcpEgress },
+    { name: 'AWS', color: '#f59e0b', compute: awsCompute, storage: awsStorage, egress: awsEgress, total: awsCompute + awsStorage + awsEgress },
+  ]
+})
+</script>
+
+@section('content')
+<section class="mx-auto px-4 py-16 space-y-10 sm:px-6 max-w-5xl">
+  <div class="space-y-3 max-w-2xl">
+    <p class="font-mono text-accent text-xs tracking-wider uppercase">Free Developer Tool</p>
+    <h1 class="font-bold text-4xl text-fg-strong tracking-tight">AWS vs Google Cloud vs Hetzner Cost Calculator</h1>
+    <p class="text-base text-fg-muted">Estimate monthly compute, block storage, and outbound egress side by side. Outbound bandwidth is often the hidden multiplier between hyperscalers and Hetzner.</p>
+  </div>
+
+  <div class="grid gap-6 grid-cols-1 lg:grid-cols-12">
+    <div class="lg:col-span-5 p-6 space-y-5 bg-panel border border-line rounded-panel">
+      <div>
+        <div class="flex justify-between text-sm"><label class="font-medium text-fg-strong">vCPUs</label><span class="font-mono tabular-nums text-accent" x-text="vcpus()">8</span></div>
+        <input type="range" min="2" max="64" step="2" :value="vcpus()" @input="vcpus.set(Number($event.target.value))" class="mt-2 w-full accent-amber-600" />
+      </div>
+      <div>
+        <div class="flex justify-between text-sm"><label class="font-medium text-fg-strong">RAM (GB)</label><span class="font-mono tabular-nums text-accent" x-text="memoryGb()">32</span></div>
+        <input type="range" min="4" max="256" step="4" :value="memoryGb()" @input="memoryGb.set(Number($event.target.value))" class="mt-2 w-full accent-amber-600" />
+      </div>
+      <div>
+        <div class="flex justify-between text-sm"><label class="font-medium text-fg-strong">SSD Storage (GB)</label><span class="font-mono tabular-nums text-accent" x-text="diskGb()">250</span></div>
+        <input type="range" min="40" max="4000" step="40" :value="diskGb()" @input="diskGb.set(Number($event.target.value))" class="mt-2 w-full accent-amber-600" />
+      </div>
+      <div>
+        <div class="flex justify-between text-sm"><label class="font-medium text-fg-strong">Monthly Egress (TB)</label><span class="font-mono tabular-nums text-accent" x-text="egressTb()">5</span></div>
+        <input type="range" min="0" max="50" step="1" :value="egressTb()" @input="egressTb.set(Number($event.target.value))" class="mt-2 w-full accent-amber-600" />
+      </div>
+    </div>
+
+    <div class="lg:col-span-7 space-y-4">
+      @foreach(initialEstimates as est)
+        <div class="flex gap-4 items-center justify-between p-5 bg-panel border border-line rounded-panel">
+          <div class="space-y-1">
+            <div class="flex gap-2 items-center">
+              <ProviderBadge :provider="est.provider" />
+              <span class="font-mono text-fg-muted text-xs">{{ est.recommendedTier }}</span>
+            </div>
+            <p class="tabular-nums text-fg-muted text-xs">
+              Compute {{ formatUsdCents(est.computeMonthlyCents) }} · Disk {{ formatUsdCents(est.storageMonthlyCents) }} · Egress {{ formatUsdCents(est.egressMonthlyCents) }}
+            </p>
+          </div>
+          <div class="text-right">
+            <p class="font-bold tabular-nums text-2xl text-fg-strong">{{ formatUsdCents(est.totalMonthlyCents) }}</p>
+            <p class="text-fg-muted text-xs">est. / month</p>
+          </div>
+        </div>
+      @endforeach
+      <div class="p-4 text-fg-muted text-xs bg-surface border border-line rounded-panel">
+        Live reactive breakdown updates as you drag sliders:
+        <div class="grid gap-2 grid-cols-3 mt-2 font-mono tabular-nums">
+          <template x-for="item in estimates()">
+            <div class="p-2.5 bg-panel border border-line rounded-control">
+              <div class="font-semibold text-fg-strong" x-text="item.name"></div>
+              <div class="mt-0.5 font-bold text-accent text-base" x-text="'$' + item.total + '/mo'"></div>
+              <div class="text-[11px] text-fg-muted" x-text="'Egress $' + item.egress"></div>
+            </div>
+          </template>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+@endsection

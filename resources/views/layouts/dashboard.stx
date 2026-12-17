@@ -1,0 +1,81 @@
+<script server>
+import { dashboardNav } from '../../../resources/data/site'
+
+interface InheritedContext {
+  navActive?: string
+}
+const activePath = typeof navActive !== 'undefined' ? navActive : '/dashboard'
+</script>
+<script client>
+const { toggle } = useDark()
+</script>
+<!DOCTYPE html>
+<html lang="en" data-area="dashboard">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    @include('head', { noindex: true })
+  </head>
+  <body class="min-h-[100dvh] antialiased font-sans text-fg bg-page">
+    <aside class="hidden lg:flex fixed inset-y-0 left-0 z-20 flex-col w-64 bg-content border-line border-r">
+      <div class="flex items-center justify-between px-4 h-16 border-b border-line">
+        <Logo href="/dashboard" />
+        <span class="px-2 py-0.5 font-mono text-[11px] text-accent-soft-ink bg-accent-soft rounded-pill">LIVE</span>
+      </div>
+      <nav class="overflow-y-auto flex-1 p-3 space-y-1" aria-label="Dashboard">
+        @foreach(dashboardNav as item)
+          <a
+            href="{{ item.href }}"
+            class="flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-control transition-colors {{ activePath === item.href ? 'bg-accent-soft text-accent-soft-ink' : 'text-fg-muted hover:text-fg-strong hover:bg-surface' }}"
+          >
+            <i class="{{ item.icon }} w-4 h-4"></i>
+            <span>{{ item.label }}</span>
+          </a>
+        @endforeach
+        <div class="mt-5 pt-5 border-line border-t">
+          <p class="mb-2 px-3 font-semibold text-[11px] text-fg-subtle tracking-wider uppercase">Connected HQ Tools</p>
+          <a href="https://storagehq.org" target="_blank" class="flex gap-2.5 items-center px-3 py-1.5 text-fg-muted text-xs hover:text-fg-strong hover:bg-surface rounded-control">
+            <i class="h-3.5 w-3.5 i-hugeicons-folder-02"></i> StorageHQ Buckets
+          </a>
+          <a href="https://loghq.org" target="_blank" class="flex gap-2.5 items-center px-3 py-1.5 text-fg-muted text-xs hover:text-fg-strong hover:bg-surface rounded-control">
+            <i class="h-3.5 w-3.5 i-hugeicons-file-search"></i> LogHQ Stream
+          </a>
+          <a href="https://bughq.org" target="_blank" class="flex gap-2.5 items-center px-3 py-1.5 text-fg-muted text-xs hover:text-fg-strong hover:bg-surface rounded-control">
+            <i class="h-3.5 w-3.5 i-hugeicons-bug-01"></i> BugHQ Issues
+          </a>
+          <a href="https://statushq.org" target="_blank" class="flex gap-2.5 items-center px-3 py-1.5 text-fg-muted text-xs hover:text-fg-strong hover:bg-surface rounded-control">
+            <i class="h-3.5 w-3.5 i-hugeicons-activity-01"></i> StatusHQ Uptime
+          </a>
+        </div>
+      </nav>
+      <div class="flex items-center justify-between p-3 text-fg-muted text-xs border-line border-t">
+        <a href="/download" class="inline-flex gap-1.5 items-center hover:text-fg-strong">
+          <i class="h-3.5 w-3.5 i-hugeicons-apple"></i> macOS App
+        </a>
+        <button type="button" @click="toggle()" class="p-1.5 text-fg-muted hover:text-fg-strong hover:bg-surface rounded-control" aria-label="Toggle theme">
+          <i class="h-4 w-4 i-hugeicons-moon-02"></i>
+        </button>
+      </div>
+    </aside>
+    <div class="flex flex-col lg:pl-64 min-h-[100dvh]">
+      <header class="flex sticky top-0 z-10 gap-4 items-center justify-between px-4 sm:px-6 h-16 bg-page/90 border-b border-line backdrop-blur">
+        <div class="flex gap-3 items-center">
+          <span class="lg:hidden"><Logo href="/dashboard" compact="true" /></span>
+          <span class="px-2.5 py-1 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">AWS + GCP + Hetzner</span>
+        </div>
+        <div class="flex gap-2 items-center">
+          <a href="/tools/cloud-cost-compare" class="hidden sm:inline-flex gap-1.5 items-center px-3 py-1.5 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control">
+            <i class="h-3.5 w-3.5 i-hugeicons-calculator"></i> Cost Compare
+          </a>
+          <a href="/dashboard/accounts" class="inline-flex gap-1.5 items-center px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">
+            <i class="h-3.5 w-3.5 i-hugeicons-add-01"></i> Connect Cloud
+          </a>
+        </div>
+      </header>
+      <main id="main" class="flex-1 mx-auto px-4 py-8 sm:px-6 max-w-7xl w-full">
+        @yield('content')
+      </main>
+    </div>
+    @stack('scripts')
+  </body>
+</html>
