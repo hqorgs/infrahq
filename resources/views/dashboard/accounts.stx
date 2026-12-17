@@ -17,19 +17,19 @@ const navActive = '/dashboard/accounts'
       <ProviderBadge provider="aws" />
       <h2 class="font-semibold text-base text-fg-strong">Amazon Web Services</h2>
       <p class="text-fg-muted text-sm">Connect via IAM Role ARN (STS AssumeRole + External ID) or read-only access keys. Discovers EC2, RDS, S3, CloudFront, Lambda, Route53, and Cost Explorer.</p>
-      <code class="block w-full p-2.5 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">AWS_PROFILE / IAM Role ARN</code>
+      <code class="block p-2.5 w-full font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">AWS_PROFILE / IAM Role ARN</code>
     </div>
     <div class="flex flex-col gap-3 items-start p-6 bg-panel border border-line rounded-panel">
       <ProviderBadge provider="gcp" />
       <h2 class="font-semibold text-base text-fg-strong">Google Cloud Platform</h2>
       <p class="text-fg-muted text-sm">Drop a read-only Service Account JSON (`roles/viewer`, `roles/monitoring.viewer`). Discovers Compute Engine, Cloud SQL, Cloud Run, GKE, GCS, Firewalls, and Cloud DNS.</p>
-      <code class="block w-full p-2.5 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">GCP_SERVICE_ACCOUNT_JSON</code>
+      <code class="block p-2.5 w-full font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">GCP_SERVICE_ACCOUNT_JSON</code>
     </div>
     <div class="flex flex-col gap-3 items-start p-6 bg-panel border border-line rounded-panel">
       <ProviderBadge provider="hetzner" />
       <h2 class="font-semibold text-base text-fg-strong">Hetzner Cloud</h2>
       <p class="text-fg-muted text-sm">Paste a read-only Hetzner Cloud project API token. Discovers Servers, Volumes, Load Balancers, Firewalls, Networks, Floating IPs, and live CPU/Network metrics.</p>
-      <code class="block w-full p-2.5 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">HETZNER_API_TOKEN</code>
+      <code class="block p-2.5 w-full font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">HETZNER_API_TOKEN</code>
     </div>
   </div>
 </div>

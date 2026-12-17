@@ -1,21 +1,202 @@
 <script client>
-// A native screen: AppKit views, not HTML. `fetch` with a relative URL goes
-// to the app's agent, which answers from app/Desktop/Agent.ts and routes/.
-const status = state('Starting...')
+interface FleetResource {
+  id: string
+  provider: 'aws' | 'gcp' | 'hetzner'
+  kind: string
+  name: string
+  region: string
+  city: string
+  status: string
+  instanceType?: string
+  ipv4?: string
+  cpuPct: number
+  memPct: number
+  monthlyCents: number
+  sshCommand?: string
+}
 
-onMount(async () => {
+interface PostureItem {
+  id: string
+  provider: string
+  severity: string
+  title: string
+  description: string
+  remediation: string
+  monthlySavingsCents?: number
+}
+
+interface LocalProfile {
+  provider: string
+  label: string
+  source: string
+}
+
+type Section = 'overview' | 'compute' | 'spend' | 'posture' | 'local'
+
+const section = state<Section>('overview')
+const providerFilter = state<'all' | 'aws' | 'gcp' | 'hetzner'>('all')
+const searchQuery = state('')
+const loading = state(true)
+const resources = state<FleetResource[]>([])
+const posture = state<PostureItem[]>([])
+const localProfiles = state<LocalProfile[]>([])
+const selectedId = state<string>('')
+const projectedSpendLabel = state('$0')
+const savingsLabel = state('$0')
+const postureScore = state(100)
+
+const filteredResources = derived(() => {
+  const q = searchQuery().toLowerCase().trim()
+  const pf = providerFilter()
+  return resources().filter((r) => {
+    if (pf !== 'all' && r.provider !== pf) return false
+    if (!q) return true
+    return r.name.toLowerCase().includes(q)
+      || r.region.toLowerCase().includes(q)
+      || r.provider.includes(q)
+      || (r.instanceType || '').toLowerCase().includes(q)
+  })
+})
+
+const selectedResource = derived(() => {
+  const list = filteredResources()
+  return list.find(r => r.id === selectedId()) || list[0] || null
+})
+
+function fmtUsd(cents: number): string {
+  return `$${(cents / 100).toFixed(0)}`
+}
+
+async function refreshFleet(): Promise<void> {
+  loading.set(true)
   try {
-    const response = await fetch('/api/desktop/status')
-    const body = await response.json()
-    status.set(`${body.app} is running its own API on this Mac.`)
+    const [ovRes, discRes] = await Promise.all([
+      fetch('/api/overview'),
+      fetch('/api/desktop/discovery'),
+    ])
+    const ov = await ovRes.json()
+    const disc = await discRes.json()
+    const data = ov.data
+    resources.set(data.resources || [])
+    posture.set(data.posture || [])
+    projectedSpendLabel.set(fmtUsd(data.totals?.projectedSpendCents || 0))
+    savingsLabel.set(fmtUsd(data.totals?.potentialSavingsCents || 0))
+    postureScore.set(data.totals?.postureScore ?? 100)
+    localProfiles.set(disc.data || [])
+    if (!selectedId() && data.resources?.length) {
+      selectedId.set(data.resources[0].id)
+    }
   }
   catch {
-    status.set('The agent did not answer. Is the app running from buddy dev:desktop?')
+    // Keep prior state on offline error
   }
+  finally {
+    loading.set(false)
+  }
+}
+
+onMount(() => {
+  refreshFleet()
 })
 </script>
 
-<View class="flex-1 flex-col gap-3 items-center justify-center p-8" testID="main">
-  <Text class="font-semibold text-[22px]" :text="'Infrahq'" />
-  <Text class="text-[13px]" style="color: secondaryLabel" :text="status()" testID="main-status" />
-</View>
+<SplitView class="flex-1" testID="infrahq-main">
+  <View class="flex-col gap-2 p-4 pt-11 w-[228px]" style="background: linear-gradient(180deg, #0C0A09 0%, #2B180A 55%, #5E3512 100%)">
+    <View class="flex-row items-center justify-between mb-3">
+      <Text class="font-bold text-[16px]" style="color: #FEF3C7" :text="'InfraHQ'" />
+      <Text class="px-2 py-0.5 font-mono text-[10px] rounded-full" style="background: #F59E0B33; color: #FDE68A" :text="'LIVE'" />
+    </View>
+
+    <Pressable @press="section.set('overview')" class="px-3 py-2 rounded-lg" :style="section() === 'overview' ? 'background: #F59E0B30' : 'background: transparent'">
+      <Text class="font-medium text-[13px]" style="color: #FAF9F7" :text="'Fleet Overview'" />
+    </Pressable>
+    <Pressable @press="section.set('compute')" class="px-3 py-2 rounded-lg" :style="section() === 'compute' ? 'background: #F59E0B30' : 'background: transparent'">
+      <Text class="font-medium text-[13px]" style="color: #FAF9F7" :text="'Compute & Nodes'" />
+    </Pressable>
+    <Pressable @press="section.set('spend')" class="px-3 py-2 rounded-lg" :style="section() === 'spend' ? 'background: #F59E0B30' : 'background: transparent'">
+      <Text class="font-medium text-[13px]" style="color: #FAF9F7" :text="'Spend & Waste'" />
+    </Pressable>
+    <Pressable @press="section.set('posture')" class="px-3 py-2 rounded-lg" :style="section() === 'posture' ? 'background: #F59E0B30' : 'background: transparent'">
+      <Text class="font-medium text-[13px]" style="color: #FAF9F7" :text="'Security Posture'" />
+    </Pressable>
+    <Pressable @press="section.set('local')" class="px-3 py-2 rounded-lg" :style="section() === 'local' ? 'background: #F59E0B30' : 'background: transparent'">
+      <Text class="font-medium text-[13px]" style="color: #FAF9F7" :text="'Local Credentials (' + localProfiles().length + ')'" />
+    </Pressable>
+
+    <View class="flex-col gap-1.5 mt-auto pt-4">
+      <Text class="text-[11px]" style="color: #D6D3D1" :text="'Projected: ' + projectedSpendLabel() + '/mo'" />
+      <Text class="text-[11px]" style="color: #6EE7B7" :text="'Savings: ' + savingsLabel() + '/mo'" />
+      <Text class="text-[11px]" style="color: #FDE68A" :text="'Posture: ' + postureScore() + '/100'" />
+      <Pressable @press="refreshFleet()" class="items-center mt-2 px-3 py-1.5 rounded-md" style="background: #F59E0B">
+        <Text class="font-semibold text-[12px]" style="color: #0C0A09" :text="loading() ? 'Syncing...' : 'Refresh Fleet'" />
+      </Pressable>
+    </View>
+  </View>
+
+  <View class="flex-1 flex-col gap-4 p-5" style="background: #12100E">
+    <View class="flex-row gap-2 items-center">
+      <TextInput
+        class="flex-1 px-3 py-2 text-[13px] rounded-lg"
+        style="background: #1B1814; color: #F5F2ED"
+        placeholder="Filter nodes, regions, IPs across AWS, GCP, Hetzner..."
+        :value="searchQuery()"
+        @change="searchQuery.set($event)"
+      />
+      <Pressable @press="providerFilter.set('all')" class="px-2.5 py-1.5 rounded-md" :style="providerFilter() === 'all' ? 'background: #D97706' : 'background: #221E19'">
+        <Text class="font-semibold text-[11px]" style="color: #FAF9F7" :text="'All'" />
+      </Pressable>
+      <Pressable @press="providerFilter.set('aws')" class="px-2.5 py-1.5 rounded-md" :style="providerFilter() === 'aws' ? 'background: #D97706' : 'background: #221E19'">
+        <Text class="font-semibold text-[11px]" style="color: #FDE68A" :text="'AWS'" />
+      </Pressable>
+      <Pressable @press="providerFilter.set('gcp')" class="px-2.5 py-1.5 rounded-md" :style="providerFilter() === 'gcp' ? 'background: #2563EB' : 'background: #221E19'">
+        <Text class="font-semibold text-[11px]" style="color: #93C5FD" :text="'GCP'" />
+      </Pressable>
+      <Pressable @press="providerFilter.set('hetzner')" class="px-2.5 py-1.5 rounded-md" :style="providerFilter() === 'hetzner' ? 'background: #E11D48' : 'background: #221E19'">
+        <Text class="font-semibold text-[11px]" style="color: #FDA4AF" :text="'Hetzner'" />
+      </Pressable>
+    </View>
+
+    <ScrollView class="flex-1">
+      <View class="flex-col gap-2">
+        @foreach(filteredResources() as r)
+          <Pressable
+            @press="selectedId.set(r.id)"
+            class="flex-row items-center justify-between p-3.5 rounded-lg"
+            :style="selectedResource()?.id === r.id ? 'background: #2B180A' : 'background: #181512'"
+          >
+            <View class="flex-col gap-0.5">
+              <Text class="font-semibold text-[13px]" style="color: #F5F2ED" :text="r.name" />
+              <Text class="font-mono text-[11px]" style="color: #A8A29E" :text="r.provider.toUpperCase() + ' · ' + r.region + ' · ' + (r.instanceType || r.kind)" />
+            </View>
+            <View class="flex-col gap-0.5 items-end">
+              <Text class="font-mono font-semibold text-[12px]" style="color: #F59E0B" :text="'CPU ' + r.cpuPct + '%'" />
+              <Text class="font-mono text-[11px]" style="color: #A8A29E" :text="fmtUsd(r.monthlyCents) + '/mo'" />
+            </View>
+          </Pressable>
+        @endforeach
+      </View>
+    </ScrollView>
+  </View>
+
+  <View class="flex-col gap-4 p-5 w-[340px]" style="background: #161411">
+    <Text class="font-mono text-[12px] uppercase" style="color: #F59E0B" :text="'Resource Inspector'" />
+    @if(selectedResource())
+      <View class="flex-col gap-2">
+        <Text class="font-bold text-[18px]" style="color: #FFFFFF" :text="selectedResource().name" />
+        <Text class="font-mono text-[12px]" style="color: #A8A29E" :text="selectedResource().provider.toUpperCase() + ' · ' + selectedResource().region + ' (' + selectedResource().city + ')'" />
+        <View class="flex-col gap-1.5 p-3 rounded-lg" style="background: #1E1A16">
+          <Text class="text-[12px]" style="color: #F5F2ED" :text="'Status: ' + selectedResource().status" />
+          <Text class="text-[12px]" style="color: #F5F2ED" :text="'CPU: ' + selectedResource().cpuPct + '% · RAM: ' + selectedResource().memPct + '%'" />
+          <Text class="text-[12px]" style="color: #F5F2ED" :text="'IPv4: ' + (selectedResource().ipv4 || 'Private')" />
+          <Text class="text-[12px]" style="color: #FDE68A" :text="'Est. Monthly: ' + fmtUsd(selectedResource().monthlyCents) + '/mo'" />
+        </View>
+        @if(selectedResource().sshCommand)
+          <View class="flex-col gap-1 p-3 rounded-lg" style="background: #0C0A09">
+            <Text class="font-mono text-[10px] uppercase" style="color: #A8A29E" :text="'Quick Connect'" />
+            <Text class="font-mono text-[11px]" style="color: #FCD34D" :text="selectedResource().sshCommand" />
+          </View>
+        @endif
+      </View>
+    @endif
+  </View>
+</SplitView>

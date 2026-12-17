@@ -1,10 +1,16 @@
 import { response, route } from '@stacksjs/router'
+import { discoverLocalCloudProfiles } from './local-discovery'
 
 /**
- * Routes only the desktop app serves. They run inside the app, on 127.0.0.1,
- * next to everything in routes/ - which is mounted as `app/Routes.ts` says
- * (`routes/api.ts` under /api). These are not prefixed: write the full path.
- *
- * Whatever this file imports is compiled into the built app.
+ * Embedded local routes served inside InfraHQ.app on 127.0.0.1.
  */
-route.get('/api/desktop/status', () => response.json({ app: "Infrahq", ok: true }))
+route.get('/api/desktop/status', () => response.json({
+  app: 'InfraHQ',
+  ok: true,
+  host: 'craft-native-appkit',
+  profiles: discoverLocalCloudProfiles().length,
+}))
+
+route.get('/api/desktop/discovery', () => response.json({
+  data: discoverLocalCloudProfiles(),
+}))
