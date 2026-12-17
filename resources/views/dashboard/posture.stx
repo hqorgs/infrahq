@@ -6,36 +6,115 @@ import { getFleetSnapshot } from '../../../app/Services/InfraInventoryService'
 const pageTitle = 'Security Posture'
 const navActive = '/dashboard/posture'
 const snap = await getFleetSnapshot()
+const initialFindingsJson = JSON.stringify(snap.posture.map(f => ({ ...f, status: 'open' })))
+</script>
+
+<script client>
+const findings = state<any[]>([])
+const score = state(78)
+const severityFilter = state('all')
+const providerFilter = state('all')
+const notice = state('')
+
+onMount(() => {
+  try {
+    const el = useRef('postureData')
+    if (el && el.textContent) findings.set(JSON.parse(el.textContent))
+  }
+  catch {
+    // fallback
+  }
+})
+
+async function setStatus(id: string, status: 'open' | 'fixed' | 'muted') {
+  const res = await fetch(`/api/posture/${encodeURIComponent(id)}/status`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ status }),
+  })
+  const data = await res.json()
+  if (data.ok) {
+    findings.set(findings().map(f => f.id === id ? { ...f, status } : f))
+    score.set(data.score)
+    notice.set(`Marked finding ${id} as ${status} -> Posture Score ${data.score}/100`)
+    setTimeout(() => notice.set(''), 2800)
+  }
+}
+
+async function copyCli(cmd: string) {
+  try {
+    await navigator.clipboard.writeText(cmd)
+    notice.set('Copied remediation CLI command to clipboard')
+    setTimeout(() => notice.set(''), 2200)
+  }
+  catch {
+    notice.set(cmd)
+  }
+}
 </script>
 
 @section('content')
-<div class="space-y-6">
+<div class="flex flex-col gap-6">
+  <script type="application/json" ref="postureData">{!! initialFindingsJson !!}</script>
+
   <div class="flex flex-wrap gap-4 items-center justify-between">
     <div>
       <h1 class="font-bold text-2xl text-fg-strong tracking-tight">Cross-Cloud Security Posture</h1>
       <p class="mt-1 text-fg-muted text-sm">Continuous checks for public database ports, unencrypted disks, missing backups, and idle waste across AWS, GCP, and Hetzner.</p>
     </div>
-    <div class="px-4 py-2 text-right bg-panel border border-line rounded-panel">
-      <span class="block text-fg-muted text-xs">Posture Score</span>
-      <span class="font-bold tabular-nums text-fg-strong text-xl">{{ snap.totals.postureScore }}/100</span>
+    <div class="flex gap-3 items-center">
+      <a href="/api/export/posture.json" download="infrahq-posture-audit.json" class="px-3.5 py-2 font-semibold text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control">Export SOC 2 JSON</a>
+      <div class="px-4 py-2 text-right bg-panel border border-line rounded-panel">
+        <span class="block text-fg-muted text-xs">Live Posture Score</span>
+        <span class="font-bold font-mono tabular-nums text-fg-strong text-xl" :text="`${score()}/100`">{{ snap.totals.postureScore }}/100</span>
+      </div>
     </div>
   </div>
 
-  <div class="space-y-3">
-    @foreach(snap.posture as f)
-      <article class="p-5 space-y-2 bg-panel border border-line rounded-panel">
+  <div class="flex flex-wrap gap-2 items-center justify-between p-4 bg-panel border border-line rounded-panel">
+    <div class="flex flex-wrap gap-1.5">
+      <button type="button" @click="severityFilter.set('all')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="severityFilter() === 'all' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">All Severities</button>
+      <button type="button" @click="severityFilter.set('critical')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="severityFilter() === 'critical' ? 'bg-danger/15 text-danger border-danger/40' : 'bg-surface text-fg-muted border-line'">Critical</button>
+      <button type="button" @click="severityFilter.set('medium')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="severityFilter() === 'medium' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">Medium</button>
+      <button type="button" @click="severityFilter.set('low')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="severityFilter() === 'low' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">Low / Cost</button>
+    </div>
+    <div class="flex gap-1.5">
+      <button type="button" @click="providerFilter.set('all')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="providerFilter() === 'all' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">All</button>
+      <button type="button" @click="providerFilter.set('aws')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="providerFilter() === 'aws' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">AWS</button>
+      <button type="button" @click="providerFilter.set('gcp')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="providerFilter() === 'gcp' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">GCP</button>
+      <button type="button" @click="providerFilter.set('hetzner')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="providerFilter() === 'hetzner' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">Hetzner</button>
+    </div>
+  </div>
+
+  <div :show="notice() !== ''" class="px-4 py-2 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
+
+  <div class="flex flex-col gap-3">
+    <template :for="f in findings()">
+      <article
+        :show="(severityFilter() === 'all' || severityFilter() === f.severity) && (providerFilter() === 'all' || providerFilter() === f.provider)"
+        class="flex flex-col gap-3 p-5 bg-panel border border-line rounded-panel"
+        :class="f.status !== 'open' ? 'opacity-65' : ''"
+      >
         <div class="flex flex-wrap gap-2 items-center justify-between">
-          <div class="flex gap-2 items-center">
-            <span class="px-2 py-0.5 text-[11px] font-mono uppercase rounded-pill {{ f.severity === 'critical' ? 'bg-danger-soft text-danger-soft-ink' : f.severity === 'high' ? 'bg-warning-soft text-warning-soft-ink' : 'bg-surface text-fg-muted' }}">{{ f.severity }}</span>
-            <ProviderBadge :provider="f.provider" />
-            <h2 class="font-semibold text-fg-strong text-sm">{{ f.title }}</h2>
+          <div class="flex flex-wrap gap-2 items-center">
+            <span class="px-2 py-0.5 font-mono text-[11px] uppercase rounded-pill" :class="f.severity === 'critical' ? 'bg-danger/15 text-danger' : 'bg-accent-soft text-accent-soft-ink'" :text="f.severity"></span>
+            <span class="px-2 py-0.5 font-mono text-[11px] uppercase bg-surface border border-line rounded-pill" :text="f.provider"></span>
+            <h2 class="font-semibold text-fg-strong text-sm" :text="f.title"></h2>
+            <span :show="f.status !== 'open'" class="px-2 py-0.5 font-mono text-[11px] text-success uppercase bg-success/10 rounded-pill" :text="f.status"></span>
           </div>
-          <span class="font-mono text-fg-muted text-xs">{{ f.resourceName }}</span>
+          <div class="flex gap-1.5 items-center">
+            <button type="button" :show="f.status === 'open'" @click="setStatus(f.id, 'fixed')" class="px-2.5 py-1 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Mark Fixed</button>
+            <button type="button" :show="f.status === 'open'" @click="setStatus(f.id, 'muted')" class="px-2.5 py-1 font-medium text-fg-muted text-xs bg-surface border border-line rounded-control">Mute</button>
+            <button type="button" :show="f.status !== 'open'" @click="setStatus(f.id, 'open')" class="px-2.5 py-1 font-medium text-fg-muted text-xs bg-surface border border-line rounded-control">Reopen</button>
+          </div>
         </div>
-        <p class="text-fg-muted text-sm">{{ f.description }}</p>
-        <p class="px-3 py-2 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control">Fix: {{ f.remediation }}</p>
+        <p class="text-fg-muted text-sm" :text="f.description"></p>
+        <div class="flex flex-wrap gap-2 items-center justify-between p-3 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control">
+          <span class="break-all" :text="f.remediationCli || f.remediation"></span>
+          <button type="button" @click="copyCli(f.remediationCli || f.remediation)" class="shrink-0 px-2.5 py-1 font-semibold text-accent text-xs bg-panel border border-line rounded">Copy CLI</button>
+        </div>
       </article>
-    @endforeach
+    </template>
   </div>
 </div>
 @endsection

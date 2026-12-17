@@ -11,13 +11,98 @@ const snap = await getFleetSnapshot()
 const dailyChartSvg = renderDailySpendChart(snap)
 const sankeySvg = renderSpendSankey(snap)
 const wasteItems = snap.posture.filter(p => (p.monthlySavingsCents ?? 0) > 0)
+const projectedUsd = Math.round(snap.totals.projectedSpendCents / 100)
+const wasteJson = JSON.stringify(wasteItems.map(w => ({ id: w.id, cents: w.monthlySavingsCents || 0 })))
+</script>
+
+<script client>
+const budgetUsd = state(1000)
+const alertPct = state(80)
+const savedBudgetNotice = state('')
+const selectedSavings = state<string[]>([])
+const wasteLookup = state<Array<{ id: string, cents: number }>>([])
+const baseProjectedUsd = 808
+
+onMount(() => {
+  try {
+    const el = useRef('wasteData')
+    if (el && el.textContent) {
+      const parsed = JSON.parse(el.textContent)
+      wasteLookup.set(parsed)
+      selectedSavings.set(parsed.map((i: any) => i.id))
+    }
+  }
+  catch {
+    // ignore
+  }
+})
+
+function toggleSaving(id: string) {
+  const cur = selectedSavings()
+  selectedSavings.set(cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id])
+}
+
+const simulatedMonthlySavingsUsd = derived(() => {
+  const sel = new Set(selectedSavings())
+  const cents = wasteLookup().filter(w => sel.has(w.id)).reduce((s, w) => s + w.cents, 0)
+  return Math.round(cents / 100)
+})
+
+const newProjectedUsd = derived(() => Math.max(0, baseProjectedUsd - simulatedMonthlySavingsUsd()))
+const budgetUsagePct = derived(() => Math.min(150, Math.round((newProjectedUsd() / Math.max(1, budgetUsd())) * 100)))
+
+async function saveBudget() {
+  const res = await fetch('/api/budgets', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ monthlyBudgetUsd: budgetUsd(), budgetAlertPct: alertPct() }),
+  })
+  if (res.ok) {
+    savedBudgetNotice.set(`Saved $${budgetUsd()}/mo budget alert at ${alertPct()}% threshold`)
+    setTimeout(() => savedBudgetNotice.set(''), 2600)
+  }
+}
 </script>
 
 @section('content')
-<div class="space-y-8">
-  <div>
-    <h1 class="font-bold text-2xl text-fg-strong tracking-tight">Unified Cloud Spend &amp; Waste Optimizer</h1>
-    <p class="mt-1 text-fg-muted text-sm">Track AWS Cost Explorer, Google Cloud Billing, and Hetzner invoices in one USD timeline.</p>
+<div class="flex flex-col gap-8">
+  <script type="application/json" ref="wasteData">{!! wasteJson !!}</script>
+
+  <div class="flex flex-wrap gap-4 items-end justify-between">
+    <div>
+      <h1 class="font-bold text-2xl text-fg-strong tracking-tight">Unified Cloud Spend &amp; Waste Optimizer</h1>
+      <p class="mt-1 text-fg-muted text-sm">Track AWS Cost Explorer, Google Cloud Billing, and Hetzner invoices in one USD timeline.</p>
+    </div>
+    <a href="/api/export/spend.csv" download="infrahq-monthly-spend.csv" class="inline-flex gap-1.5 items-center px-3.5 py-2 font-semibold text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control">
+      <i class="h-3.5 w-3.5 i-hugeicons-download-01"></i> Export Monthly CSV
+    </a>
+  </div>
+
+  <div class="p-5 bg-panel border border-line rounded-panel">
+    <div class="flex flex-wrap gap-6 items-center justify-between">
+      <div class="flex-1 min-w-[260px]">
+        <div class="flex items-center justify-between mb-1.5">
+          <h2 class="font-semibold text-fg-strong text-sm">Monthly Budget Guardrail</h2>
+          <span class="font-mono text-xs" :class="budgetUsagePct() >= alertPct() ? 'text-danger' : 'text-success'" :text="`${budgetUsagePct()}% of $${budgetUsd()}/mo`"></span>
+        </div>
+        <div class="overflow-hidden h-2.5 w-full bg-surface border border-line rounded-pill">
+          <div class="h-full transition-all" :class="budgetUsagePct() >= alertPct() ? 'bg-danger' : 'bg-accent-solid'" :style="`width: ${Math.min(100, budgetUsagePct())}%`"></div>
+        </div>
+        <p class="mt-2 text-fg-muted text-xs">Projected after selected optimizations: <strong class="font-mono text-fg-strong" :text="`$${newProjectedUsd()}/mo`">${{ projectedUsd }}/mo</strong> (Annualized savings: <strong class="font-mono text-success" :text="`$${simulatedMonthlySavingsUsd() * 12}/yr`"></strong>)</p>
+      </div>
+      <div class="flex flex-wrap gap-3 items-end">
+        <div>
+          <label class="block mb-1 text-fg-muted text-xs">Monthly Cap ($)</label>
+          <input type="number" min="100" max="100000" step="50" :value="budgetUsd()" @input="budgetUsd.set(Number($event.target.value) || 500)" class="px-3 py-1.5 w-28 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        </div>
+        <div>
+          <label class="block mb-1 text-fg-muted text-xs">Alert at (%)</label>
+          <input type="number" min="25" max="100" step="5" :value="alertPct()" @input="alertPct.set(Number($event.target.value) || 80)" class="px-3 py-1.5 w-20 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        </div>
+        <button type="button" @click="saveBudget()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Save Budget</button>
+      </div>
+    </div>
+    <p :show="savedBudgetNotice() !== ''" class="mt-2 font-mono text-success text-xs" :text="savedBudgetNotice()"></p>
   </div>
 
   <div class="grid gap-6 grid-cols-1 lg:grid-cols-2">
@@ -32,22 +117,25 @@ const wasteItems = snap.posture.filter(p => (p.monthlySavingsCents ?? 0) > 0)
   </div>
 
   <div class="overflow-hidden bg-panel border border-line rounded-panel">
-    <div class="flex items-center justify-between px-5 py-4 border-b border-line">
-      <h2 class="font-semibold text-fg-strong text-sm">Detected Savings Opportunities</h2>
-      <span class="font-bold tabular-nums text-sm text-success">{{ formatUsdCents(snap.totals.potentialSavingsCents) }} / month recoverable</span>
+    <div class="flex flex-wrap gap-2 items-center justify-between px-5 py-4 border-b border-line">
+      <h2 class="font-semibold text-fg-strong text-sm">Interactive Waste Savings Simulator</h2>
+      <span class="font-bold font-mono tabular-nums text-sm text-success" :text="`Selected: $${simulatedMonthlySavingsUsd()}/mo ($${simulatedMonthlySavingsUsd() * 12}/yr)`">{{ formatUsdCents(snap.totals.potentialSavingsCents) }} / month recoverable</span>
     </div>
     <div class="divide-line divide-y">
       @foreach(wasteItems as item)
-        <div class="flex flex-wrap gap-4 items-center justify-between p-5">
-          <div class="space-y-1">
-            <div class="flex gap-2 items-center">
-              <ProviderBadge :provider="item.provider" />
-              <span class="font-semibold text-fg-strong text-sm">{{ item.title }}</span>
+        <label class="flex flex-wrap gap-4 items-center justify-between p-5 hover:bg-surface/40 transition-colors cursor-pointer">
+          <div class="flex gap-3 items-start">
+            <input type="checkbox" class="mt-1" :checked="selectedSavings().includes('{{ item.id }}')" @change="toggleSaving('{{ item.id }}')" />
+            <div class="flex flex-col gap-1">
+              <div class="flex gap-2 items-center">
+                <ProviderBadge :provider="item.provider" />
+                <span class="font-semibold text-fg-strong text-sm">{{ item.title }}</span>
+              </div>
+              <p class="text-fg-muted text-xs">{{ item.description }} Recommended: {{ item.remediation }}</p>
             </div>
-            <p class="text-fg-muted text-xs">{{ item.description }} Recommended: {{ item.remediation }}</p>
           </div>
           <span class="font-bold font-mono tabular-nums text-sm text-success">Save {{ formatUsdCents(item.monthlySavingsCents || 0) }}/mo</span>
-        </div>
+        </label>
       @endforeach
     </div>
   </div>

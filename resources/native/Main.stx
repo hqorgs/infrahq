@@ -29,6 +29,7 @@ interface PostureFinding {
   provider: string
   severity: string
   remediation: string
+  status?: string
 }
 
 interface LocalProfile {
@@ -45,6 +46,7 @@ const alerts = state<AlertItem[]>([])
 const postureFindings = state<PostureFinding[]>([])
 const localProfiles = state<LocalProfile[]>([])
 const providerFilter = state<string>('all')
+const sortBy = state<'cpu' | 'spend'>('cpu')
 const search = state('')
 const selectedId = state<string>('')
 const projectedSpend = state<string>('$808/mo')
@@ -73,7 +75,7 @@ function readInput(ev: any): string {
 const filteredResources = derived(() => {
   const p = providerFilter()
   const q = search().toLowerCase().trim()
-  return resources().filter((r) => {
+  const list = resources().filter((r) => {
     if (p !== 'all' && r.provider !== p) return false
     if (!q) return true
     return r.name.toLowerCase().includes(q)
@@ -81,6 +83,7 @@ const filteredResources = derived(() => {
       || (r.ipv4 || '').includes(q)
       || r.kind.toLowerCase().includes(q)
   })
+  return [...list].sort((a, b) => sortBy() === 'cpu' ? b.cpuPct - a.cpuPct : b.monthlyCents - a.monthlyCents)
 })
 
 const selectedResource = derived(() => {
@@ -137,6 +140,40 @@ async function resolveAlert(id: string): Promise<void> {
   }
   catch {
     showToast('Failed to resolve alert')
+  }
+}
+
+async function markPostureFixed(id: string): Promise<void> {
+  try {
+    const res = await fetch(`/api/posture/${encodeURIComponent(id)}/status`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'fixed' }),
+    })
+    const body = await res.json()
+    if (body.ok) {
+      postureFindings.set(postureFindings().map(f => f.id === id ? { ...f, status: 'fixed' } : f))
+      postureScore.set(body.score)
+      showToast(`Marked fixed -> Posture Score ${body.score}/100`)
+    }
+  }
+  catch {
+    showToast('Could not update finding')
+  }
+}
+
+async function probeSelectedResource(r: FleetResource): Promise<void> {
+  try {
+    const res = await fetch(`/api/resources/${encodeURIComponent(r.id)}/action`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'healthcheck' }),
+    })
+    const body = await res.json()
+    if (body.ok) showToast(`${r.name}: ${body.receipt.status} (${body.receipt.latencyMs}ms)`)
+  }
+  catch {
+    showToast('Health probe failed')
   }
 }
 
@@ -244,7 +281,7 @@ onMount(() => {
     </View>
 
     <View class="flex-col gap-[6px]">
-      <Text class="px-[6px] text-[10px]" style="color: #ffffff78" :text="'v1.0.0-rc.1 · Read-Only Default'" />
+      <Text class="px-[6px] text-[10px]" style="color: #ffffff78" :text="'v1.0.0-rc.2 · Read-Only Default'" />
       <Pressable @click="refreshFleet()" class="items-center justify-center h-[32px] rounded-[8px]" style="background-color: #D97706">
         <Text class="font-semibold text-[12px]" style="color: #FFFFFF" :text="loading() ? 'Syncing...' : 'Refresh Fleet'" />
       </Pressable>
@@ -276,16 +313,21 @@ onMount(() => {
     </View>
 
     <View :if="activeSection() === 'overview' || activeSection() === 'compute'" class="flex-1 flex-col gap-[10px]">
-      <View class="flex-row gap-[8px] items-center px-[10px] h-[34px] rounded-[8px]" style="background-color: #1A1E26">
-        <Icon symbol="magnifyingglass" class="h-[12px] w-[12px]" style="color: #9AA3B2" />
-        <TextInput
-          class="flex-1 h-[22px] text-[12px]"
-          style="color: #F8FAFC"
-          :bordered="false"
-          placeholder="Search AWS EC2, GCP GCE, Hetzner servers, IPs..."
-          :value="search()"
-          @input="search.set(readInput($event))"
-        />
+      <View class="flex-row gap-[8px] items-center">
+        <View class="flex-1 flex-row gap-[8px] items-center px-[10px] h-[34px] rounded-[8px]" style="background-color: #1A1E26">
+          <Icon symbol="magnifyingglass" class="h-[12px] w-[12px]" style="color: #9AA3B2" />
+          <TextInput
+            class="flex-1 h-[22px] text-[12px]"
+            style="color: #F8FAFC"
+            :bordered="false"
+            placeholder="Search AWS EC2, GCP GCE, Hetzner servers, IPs..."
+            :value="search()"
+            @input="search.set(readInput($event))"
+          />
+        </View>
+        <Pressable @click="sortBy.set(sortBy() === 'cpu' ? 'spend' : 'cpu')" class="items-center justify-center px-[10px] h-[34px] rounded-[8px]" style="background-color: #252A35">
+          <Text class="font-semibold text-[11px]" style="color: #FCD34D" :text="sortBy() === 'cpu' ? 'Sort: CPU' : 'Sort: Spend'" />
+        </Pressable>
       </View>
 
       <ScrollView class="flex-1">
@@ -330,9 +372,14 @@ onMount(() => {
       <Text class="font-bold text-[15px]" style="color: #F8FAFC" :text="'Security & Cost Posture Findings'" />
       <ScrollView class="flex-1">
         <View class="flex-col gap-[8px]">
-          <View :for="f in postureFindings()" :key="f.id" class="flex-col gap-[4px] p-[12px] rounded-[10px]" style="background-color: #171A21">
-            <Text class="font-semibold text-[13px]" style="color: #F8FAFC" :text="'[' + f.severity.toUpperCase() + '] ' + f.title" />
-            <Text class="text-[11px]" style="color: #9AA3B2" :text="f.provider.toUpperCase() + ' · ' + f.remediation" />
+          <View :for="f in postureFindings()" :key="f.id" class="flex-row gap-[8px] items-center justify-between p-[12px] rounded-[10px]" style="background-color: #171A21">
+            <View class="flex-1 flex-col gap-[4px]">
+              <Text class="font-semibold text-[13px]" style="color: #F8FAFC" :text="'[' + f.severity.toUpperCase() + '] ' + f.title" />
+              <Text class="text-[11px]" style="color: #9AA3B2" :text="f.provider.toUpperCase() + ' · ' + f.remediation" />
+            </View>
+            <Pressable :if="f.status !== 'fixed'" @click="markPostureFixed(f.id)" class="px-[10px] py-[6px] rounded-[7px]" style="background-color: #D97706">
+              <Text class="font-semibold text-[11px]" style="color: #FFFFFF" :text="'Mark Fixed'" />
+            </Pressable>
           </View>
         </View>
       </ScrollView>
@@ -397,6 +444,10 @@ onMount(() => {
           <Text class="font-semibold text-[12px]" style="color: #F8FAFC" :text="'Copy'" />
         </Pressable>
       </View>
+
+      <Pressable @click="selectedResource() && probeSelectedResource(selectedResource()!)" class="items-center justify-center h-[32px] rounded-[8px]" style="background-color: #1D212B">
+        <Text class="font-semibold text-[11px]" style="color: #34D399" :text="'Run Live Health Probe'" />
+      </Pressable>
     </View>
   </View>
 </View>

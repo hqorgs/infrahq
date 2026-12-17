@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import { formatUsdCents, INFRA_PLAN_LIST } from '../app/Billing/limits'
 import { renderDailySpendChart, renderFleetSparkline, renderFleetTelemetryChart, renderFleetWorldMap, renderSpendSankey } from '../app/Services/ChartsAndMapsService'
 import { discoverLocalCloudProfiles } from '../app/Desktop/local-discovery'
-import { compareMultiCloudCost, getFleetSnapshot } from '../app/Services/InfraInventoryService'
+import { compareDatadogMonthlyBill, compareMultiCloudCost, exportSpendCsv, getFleetSnapshot } from '../app/Services/InfraInventoryService'
 import { decryptSecretJson, encryptSecretJson } from '../app/Support/crypto'
 import { roleCan, teamCan } from '../app/Support/team-permissions'
 
@@ -53,6 +53,14 @@ describe('InfraHQ core services, RBAC, crypto, charts, and maps', () => {
 
     const localCreds = discoverLocalCloudProfiles()
     expect(Array.isArray(localCreds)).toBe(true)
+
+    const csv = exportSpendCsv(snap)
+    expect(csv).toContain('provider,service,mtd_usd,projected_usd')
+    expect(csv).toContain('TOTAL,All Providers')
+
+    const dd = compareDatadogMonthlyBill({ hosts: 20, containers: 120, logGb: 150 })
+    expect(dd.datadogMonthlyUsd).toBeGreaterThan(dd.infrahqMonthlyUsd)
+    expect(dd.annualSavingsUsd).toBeGreaterThan(0)
   })
 
   it('calculates multi-cloud cost estimates accurately for AWS, GCP, and Hetzner', () => {

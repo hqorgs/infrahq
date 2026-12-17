@@ -4,17 +4,69 @@
 import { datadogComparison } from '../../data/site'
 
 const pageTitle = 'InfraHQ vs Datadog'
-const pageDescription = 'An honest comparison between InfraHQ and Datadog for teams running AWS, Google Cloud, and Hetzner.'
+const pageDescription = 'An honest comparison and monthly bill calculator between InfraHQ and Datadog for teams running AWS, Google Cloud, and Hetzner.'
 const canonicalPath = '/compare/datadog'
 const navActive = '/compare/datadog'
 </script>
 
+<script client>
+const hosts = state(18)
+const containers = state(120)
+const logGb = state(150)
+
+const calc = derived(() => {
+  const h = hosts()
+  const c = containers()
+  const g = logGb()
+  const extraC = Math.max(0, c - h * 5)
+  const dd = Math.round(h * 23 + extraC * 1 + g * 1.7)
+  const plan = h <= 10 ? 'Starter' : h <= 50 ? 'Pro' : 'Scale'
+  const ihq = h <= 10 ? 0 : h <= 50 ? 29 : 79
+  return { dd, plan, ihq, annualSavings: Math.max(0, (dd - ihq) * 12) }
+})
+</script>
+
 @section('content')
-<section class="mx-auto px-4 py-16 space-y-10 sm:px-6 max-w-5xl">
-  <div class="space-y-3 max-w-2xl">
+<section class="flex flex-col gap-10 mx-auto px-4 py-16 sm:px-6 max-w-5xl">
+  <div class="flex flex-col gap-3 max-w-2xl">
     <p class="font-mono text-accent text-xs tracking-wider uppercase">Honest Comparison</p>
     <h1 class="font-bold text-4xl text-fg-strong tracking-tight">InfraHQ vs Datadog</h1>
     <p class="text-base text-fg-muted">Datadog is a huge enterprise observability platform with deep APM. InfraHQ is built for leaner engineering teams who want fast, predictable visibility across AWS, Google Cloud, and Hetzner without per-host billing surprises.</p>
+  </div>
+
+  <div class="p-6 bg-panel border border-line rounded-panel">
+    <h2 class="mb-4 font-semibold text-base text-fg-strong">Interactive Monthly Bill Estimator</h2>
+    <div class="grid gap-6 grid-cols-1 md:grid-cols-3 mb-6">
+      <div>
+        <label class="block mb-1 text-fg-muted text-xs">Hosts (EC2 / GCE / Hetzner): <strong class="font-mono text-fg-strong" :text="hosts()">18</strong></label>
+        <input type="range" min="2" max="120" step="1" :value="hosts()" @input="hosts.set(Number($event.target.value))" class="w-full" />
+      </div>
+      <div>
+        <label class="block mb-1 text-fg-muted text-xs">Active Containers: <strong class="font-mono text-fg-strong" :text="containers()">120</strong></label>
+        <input type="range" min="0" max="600" step="10" :value="containers()" @input="containers.set(Number($event.target.value))" class="w-full" />
+      </div>
+      <div>
+        <label class="block mb-1 text-fg-muted text-xs">Monthly Log Ingestion (GB): <strong class="font-mono text-fg-strong" :text="`${logGb()} GB`">150 GB</strong></label>
+        <input type="range" min="10" max="1000" step="10" :value="logGb()" @input="logGb.set(Number($event.target.value))" class="w-full" />
+      </div>
+    </div>
+    <div class="grid gap-4 grid-cols-1 md:grid-cols-3 tabular-nums">
+      <div class="p-4 bg-surface border border-line rounded-control">
+        <p class="text-fg-muted text-xs uppercase">Datadog Estimate</p>
+        <p class="mt-1 font-bold text-2xl text-fg-strong" :text="`$${calc().dd}/mo`">$699/mo</p>
+        <p class="mt-1 text-fg-muted text-xs">Per-host + extra containers + log GB</p>
+      </div>
+      <div class="p-4 bg-surface border border-accent/40 rounded-control">
+        <p class="text-accent text-xs uppercase" :text="`InfraHQ ${calc().plan}`">InfraHQ Pro</p>
+        <p class="mt-1 font-bold text-2xl text-fg-strong" :text="`$${calc().ihq}/mo`">$29/mo</p>
+        <p class="mt-1 text-fg-muted text-xs">Or $0/mo self-hosted (MIT)</p>
+      </div>
+      <div class="p-4 bg-success/10 border border-success/30 rounded-control">
+        <p class="text-success text-xs uppercase">Annualized Savings</p>
+        <p class="mt-1 font-bold text-2xl text-success" :text="`$${calc().annualSavings.toLocaleString()}/yr`">$8,040/yr</p>
+        <p class="mt-1 text-fg-muted text-xs">Zero agent overhead</p>
+      </div>
+    </div>
   </div>
 
   <div class="overflow-hidden bg-panel border border-line rounded-panel">

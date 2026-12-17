@@ -52,6 +52,7 @@ export interface PostureItem {
   title: string
   description: string
   remediation: string
+  remediationCli?: string
   monthlySavingsCents?: number
 }
 
@@ -318,6 +319,7 @@ const BASELINE_POSTURE: PostureItem[] = [
     title: 'GCP firewall exposes TCP/5432 to 0.0.0.0/0',
     description: 'Ingress rule allow-analytics-pg allows public traffic to Postgres port 5432.',
     remediation: 'Restrict sourceRanges to your private VPC CIDR or connect via Identity-Aware Proxy.',
+    remediationCli: 'gcloud compute firewall-rules update allow-analytics-pg --source-ranges=10.0.0.0/8 --project=stacks-ai',
   },
   {
     id: 'posture-aws-ebs-unattached',
@@ -329,6 +331,7 @@ const BASELINE_POSTURE: PostureItem[] = [
     title: 'Unattached EBS volume idle for 19 days',
     description: 'Volume vol-0f129ab in us-east-1 is not mounted on any EC2 instance.',
     remediation: 'Take a final snapshot if needed and delete the unattached EBS volume.',
+    remediationCli: 'aws ec2 create-snapshot --volume-id vol-0f129ab --region us-east-1 && aws ec2 delete-volume --volume-id vol-0f129ab --region us-east-1',
     monthlySavingsCents: 1600,
   },
   {
@@ -341,6 +344,7 @@ const BASELINE_POSTURE: PostureItem[] = [
     title: 'Compute node averaging 4% CPU over 7 days',
     description: 'staging-runner-ash (cpx31) can downsize to cpx11 or run on-demand.',
     remediation: 'Resize to cpx11 in Hetzner Cloud or schedule auto-stop outside work hours.',
+    remediationCli: 'hcloud server poweroff staging-runner-ash && hcloud server change-type staging-runner-ash cpx11',
     monthlySavingsCents: 1120,
   },
   {
@@ -353,6 +357,7 @@ const BASELINE_POSTURE: PostureItem[] = [
     title: 'Incomplete multipart uploads never expire',
     description: 'Bucket stacks-media-origin has no lifecycle rule aborting stale multipart uploads.',
     remediation: 'Add an S3 AbortIncompleteMultipartUpload rule after 7 days.',
+    remediationCli: 'aws s3api put-bucket-lifecycle-configuration --bucket stacks-media-origin --lifecycle-configuration \'{"Rules":[{"ID":"abort-mpu-7d","Status":"Enabled","Filter":{},"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":7}}]}\'',
     monthlySavingsCents: 900,
   },
 ]
@@ -580,4 +585,40 @@ export function compareMultiCloudCost(input: CloudCostCompareInput): CloudCostEs
       totalMonthlyCents: awsCompute + awsStorage + awsEgress,
     },
   ]
+}
+
+export function exportSpendCsv(snapshot: FleetSnapshot): string {
+  const escapeCsv = (val: string | number) => {
+    const str = String(val)
+    return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str
+  }
+  const lines = ['provider,service,mtd_usd,projected_usd']
+  for (const row of snapshot.spend) {
+    lines.push([
+      escapeCsv(row.provider.toUpperCase()),
+      escapeCsv(row.service),
+      (row.mtdCents / 100).toFixed(2),
+      (row.projectedCents / 100).toFixed(2),
+    ].join(','))
+  }
+  lines.push(['TOTAL', 'All Providers', (snapshot.totals.mtdSpendCents / 100).toFixed(2), (snapshot.totals.projectedSpendCents / 100).toFixed(2)].join(','))
+  return `${lines.join('\n')}\n`
+}
+
+export function compareDatadogMonthlyBill(input: { hosts: number, containers: number, logGb: number }): {
+  datadogMonthlyUsd: number
+  infrahqPlan: string
+  infrahqMonthlyUsd: number
+  annualSavingsUsd: number
+} {
+  const hosts = Math.max(1, Math.min(500, Math.round(input.hosts || 15)))
+  const containers = Math.max(0, Math.min(5000, Math.round(input.containers || 80)))
+  const logGb = Math.max(0, Math.min(2000, Math.round(input.logGb || 100)))
+  // Datadog Pro Infra ($15/host) + APM/Logs baseline ($1/extra container above 5/host + $1.70/GB logs)
+  const extraContainers = Math.max(0, containers - hosts * 5)
+  const datadogMonthlyUsd = Math.round(hosts * 23 + extraContainers * 1 + logGb * 1.7)
+  const infrahqPlan = hosts <= 10 ? 'Starter' : hosts <= 50 ? 'Pro' : 'Scale'
+  const infrahqMonthlyUsd = hosts <= 10 ? 0 : hosts <= 50 ? 29 : 79
+  const annualSavingsUsd = Math.max(0, (datadogMonthlyUsd - infrahqMonthlyUsd) * 12)
+  return { datadogMonthlyUsd, infrahqPlan, infrahqMonthlyUsd, annualSavingsUsd }
 }

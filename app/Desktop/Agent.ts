@@ -7,7 +7,7 @@ import { discoverLocalCloudProfiles } from './local-discovery'
  */
 route.get('/api/desktop/status', () => response.json({
   app: 'InfraHQ',
-  version: '1.0.0-rc.1',
+  version: '1.0.0-rc.2',
   ok: true,
   host: 'craft-native-appkit',
   profiles: discoverLocalCloudProfiles().length,

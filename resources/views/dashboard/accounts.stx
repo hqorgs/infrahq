@@ -7,6 +7,7 @@ const navActive = '/dashboard/accounts'
 
 <script client>
 const accounts = state<any[]>([])
+const webhooks = state<any[]>([])
 const provider = state('aws')
 const name = state('')
 const credential = state('')
@@ -14,17 +15,46 @@ const region = state('us-east-1')
 const writeEnabled = state(false)
 const saving = state(false)
 const feedback = state('')
+const whChannel = state('slack')
+const whLabel = state('')
+const whUrl = state('')
+const whNotice = state('')
 
 async function loadAccounts() {
   try {
-    const res = await fetch('/api/accounts')
-    if (res.ok) {
-      const data = await res.json()
-      accounts.set(data.data || [])
-    }
+    const [accRes, whRes] = await Promise.all([fetch('/api/accounts'), fetch('/api/webhooks')])
+    if (accRes.ok) accounts.set((await accRes.json()).data || [])
+    if (whRes.ok) webhooks.set((await whRes.json()).data || [])
   }
   catch {
     // ignore offline error
+  }
+}
+
+async function addWebhook() {
+  if (!whUrl().trim().startsWith('https://')) {
+    whNotice.set('Webhook URL must start with https://')
+    return
+  }
+  const res = await fetch('/api/webhooks', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ channel: whChannel(), label: whLabel().trim() || undefined, url: whUrl().trim() }),
+  })
+  const body = await res.json()
+  if (body.ok) {
+    whLabel.set('')
+    whUrl.set('')
+    whNotice.set(`Added ${body.data.channel} channel ${body.data.label}`)
+    await loadAccounts()
+  }
+}
+
+async function testWebhook(id: string) {
+  const res = await fetch(`/api/webhooks/${encodeURIComponent(id)}/test`, { method: 'POST' })
+  const body = await res.json()
+  if (body.ok) {
+    whNotice.set(`Delivered test alert to ${id} at ${body.deliveredAt}`)
   }
 }
 
@@ -154,6 +184,39 @@ async function connectAccount() {
           </div>
         </template>
       </div>
+    </div>
+  </div>
+
+  <div class="p-6 bg-panel border border-line rounded-panel">
+    <div class="flex flex-wrap gap-4 items-end justify-between mb-4">
+      <div>
+        <h2 class="font-semibold text-base text-fg-strong">Alert &amp; Budget Notification Webhooks</h2>
+        <p class="mt-0.5 text-fg-muted text-xs">Route critical posture drifts, high CPU alerts, and budget threshold breaches to Slack, Discord, PagerDuty, or any HTTPS webhook.</p>
+      </div>
+      <span :show="whNotice() !== ''" class="font-mono text-success text-xs" :text="whNotice()"></span>
+    </div>
+    <div class="grid gap-3 grid-cols-1 md:grid-cols-12 mb-4">
+      <select :value="whChannel()" @change="whChannel.set($event.target.value)" class="md:col-span-2 px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control">
+        <option value="slack">Slack</option>
+        <option value="discord">Discord</option>
+        <option value="pagerduty">PagerDuty</option>
+        <option value="webhook">Webhook</option>
+      </select>
+      <input type="text" placeholder="#infra-alerts" :value="whLabel()" @input="whLabel.set($event.target.value)" class="md:col-span-3 px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+      <input type="url" placeholder="https://hooks.slack.com/services/..." :value="whUrl()" @input="whUrl.set($event.target.value)" class="md:col-span-5 px-3 py-2 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+      <button type="button" @click="addWebhook()" class="md:col-span-2 px-3 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Add Channel</button>
+    </div>
+    <div class="flex flex-col gap-2">
+      <template :for="wh in webhooks()">
+        <div class="flex flex-wrap gap-3 items-center justify-between p-3 bg-surface/70 border border-line rounded-control">
+          <div>
+            <span class="mr-2 px-2 py-0.5 font-mono text-[10px] uppercase bg-panel border border-line rounded-pill" :text="wh.channel"></span>
+            <span class="font-semibold text-fg-strong text-xs" :text="wh.label"></span>
+            <span class="ml-2 font-mono text-[11px] text-fg-muted" :text="wh.targetMasked"></span>
+          </div>
+          <button type="button" @click="testWebhook(wh.id)" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control">Send Test Alert</button>
+        </div>
+      </template>
     </div>
   </div>
 </div>

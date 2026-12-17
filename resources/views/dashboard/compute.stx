@@ -15,26 +15,86 @@ const computeNodes = snap.resources
     ...r,
     monthlyLabel: formatUsdCents(r.monthlyCents),
     sparkSvg: renderFleetSparkline(r.cpuHistory, providerColor[r.provider] ?? '#f59e0b'),
+    connectCmd: r.sshCommand || (r.provider === 'aws' ? `aws ssm start-session --target ${r.externalId} --region ${r.region}` : `ssh root@${r.ipv4 || r.name}`),
   }))
 </script>
 
+<script client>
+const providerFilter = state('all')
+const kindFilter = state('all')
+const query = state('')
+const actionNotice = state('')
+const busyNodeId = state('')
+
+async function copyCmd(cmd: string) {
+  try {
+    await navigator.clipboard.writeText(cmd)
+    actionNotice.set(`Copied: ${cmd}`)
+    setTimeout(() => actionNotice.set(''), 2600)
+  }
+  catch {
+    actionNotice.set(cmd)
+  }
+}
+
+async function runNodeAction(id: string, name: string, action: 'healthcheck' | 'snapshot' | 'reboot') {
+  busyNodeId.set(id)
+  try {
+    const res = await fetch(`/api/resources/${encodeURIComponent(id)}/action`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action }),
+    })
+    const body = await res.json()
+    if (body.ok) {
+      actionNotice.set(`${name}: ${action} -> ${body.receipt.status} (${body.receipt.latencyMs}ms · ${body.receipt.rbacScope} · ${body.receipt.id})`)
+    }
+  }
+  finally {
+    busyNodeId.set('')
+  }
+}
+</script>
+
 @section('content')
-<div class="space-y-6">
-  <div>
-    <h1 class="font-bold text-2xl text-fg-strong tracking-tight">Compute, Databases &amp; Serverless</h1>
-    <p class="mt-1 text-fg-muted text-sm">Inspect EC2, RDS, Compute Engine, Cloud Run, and Hetzner servers with one-click SSH or AWS SSM commands.</p>
+<div class="flex flex-col gap-6">
+  <div class="flex flex-wrap gap-4 items-end justify-between">
+    <div>
+      <h1 class="font-bold text-2xl text-fg-strong tracking-tight">Compute, Databases &amp; Serverless</h1>
+      <p class="mt-1 text-fg-muted text-sm">Inspect EC2, RDS, Compute Engine, Cloud Run, and Hetzner servers with one-click SSH/SSM and RBAC-gated operator probes.</p>
+    </div>
+    <span class="px-2.5 py-1 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">RBAC write gate: team:owner,admin,operator</span>
   </div>
+
+  <div class="flex flex-wrap gap-3 items-center justify-between p-4 bg-panel border border-line rounded-panel">
+    <div class="flex flex-wrap gap-1.5 items-center">
+      <button type="button" @click="providerFilter.set('all')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="providerFilter() === 'all' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">All Clouds</button>
+      <button type="button" @click="providerFilter.set('aws')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="providerFilter() === 'aws' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">AWS</button>
+      <button type="button" @click="providerFilter.set('gcp')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="providerFilter() === 'gcp' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">GCP</button>
+      <button type="button" @click="providerFilter.set('hetzner')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="providerFilter() === 'hetzner' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">Hetzner</button>
+      <span class="mx-1 text-line">|</span>
+      <button type="button" @click="kindFilter.set(kindFilter() === 'compute' ? 'all' : 'compute')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="kindFilter() === 'compute' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">Compute</button>
+      <button type="button" @click="kindFilter.set(kindFilter() === 'database' ? 'all' : 'database')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="kindFilter() === 'database' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">Databases</button>
+      <button type="button" @click="kindFilter.set(kindFilter() === 'serverless' ? 'all' : 'serverless')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="kindFilter() === 'serverless' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">Serverless</button>
+    </div>
+    <input type="search" placeholder="Search host, IP, spec, region..." :value="query()" @input="query.set($event.target.value)" class="px-3 py-1.5 w-60 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+  </div>
+
+  <div :show="actionNotice() !== ''" class="px-4 py-2.5 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="actionNotice()"></div>
 
   <div class="grid gap-4 grid-cols-1 md:grid-cols-2">
     @foreach(computeNodes as node)
-      <article class="p-5 space-y-4 bg-panel border border-line rounded-panel">
+      <article
+        :show="(providerFilter() === 'all' || providerFilter() === '{{ node.provider }}') && (kindFilter() === 'all' || kindFilter() === '{{ node.kind }}') && (!query().trim() || '{{ node.name }} {{ node.region }} {{ node.city }} {{ node.instanceType }} {{ node.ipv4 }}'.toLowerCase().includes(query().trim().toLowerCase()))"
+        class="flex flex-col gap-4 p-5 bg-panel border border-line rounded-panel"
+      >
         <div class="flex gap-3 items-start justify-between">
           <div>
             <div class="flex gap-2 items-center">
               <h2 class="font-semibold text-fg-strong">{{ node.name }}</h2>
               <ProviderBadge :provider="node.provider" />
             </div>
-            <p class="mt-1 font-mono text-fg-muted text-xs">{{ node.instanceType }} · {{ node.region }} ({{ node.city }})</p>
+            <p class="mt-1 font-mono text-fg-muted text-xs">{{ node.instanceType }} · {{ node.region }} ({{ node.city }}){{ node.ipv4 ? ' · ' + node.ipv4 : '' }}</p>
           </div>
           <span class="px-2 py-0.5 text-xs font-mono rounded-pill {{ node.status === 'degraded' ? 'bg-danger-soft text-danger-soft-ink' : 'bg-success-soft text-success-soft-ink' }}">{{ node.status }}</span>
         </div>
@@ -48,11 +108,14 @@ const computeNodes = snap.resources
           <div>{!! node.sparkSvg !!}</div>
         </div>
 
-        @if(node.sshCommand)
-          <div class="overflow-x-auto px-3 py-2 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">
-            {{ node.sshCommand }}
+        <div class="flex flex-wrap gap-2 items-center justify-between">
+          <div class="flex gap-1.5 items-center">
+            <button type="button" @click="runNodeAction('{{ node.id }}', '{{ node.name }}', 'healthcheck')" :disabled="busyNodeId() === '{{ node.id }}'" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Health Probe</button>
+            <button type="button" @click="runNodeAction('{{ node.id }}', '{{ node.name }}', 'snapshot')" :disabled="busyNodeId() === '{{ node.id }}'" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Snapshot</button>
+            <button type="button" @click="runNodeAction('{{ node.id }}', '{{ node.name }}', 'reboot')" :disabled="busyNodeId() === '{{ node.id }}'" class="px-2.5 py-1 font-medium text-danger text-xs bg-surface hover:bg-danger/10 border border-line rounded-control">Reboot</button>
           </div>
-        @endif
+          <button type="button" @click="copyCmd('{{ node.connectCmd }}')" class="px-2.5 py-1 font-medium font-mono text-accent text-xs bg-accent-soft/60 hover:bg-accent-soft rounded-control">Copy SSH / SSM</button>
+        </div>
       </article>
     @endforeach
   </div>

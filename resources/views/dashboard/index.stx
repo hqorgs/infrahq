@@ -54,6 +54,7 @@ const initialAlertsJson = JSON.stringify(snap.alerts)
 const resources = state<any[]>([])
 const alerts = state<any[]>([])
 const providerFilter = state('all')
+const regionFilter = state('all')
 const statusFilter = state('all')
 const searchQuery = state('')
 const inspectedId = state('')
@@ -172,6 +173,15 @@ async function actOnAlert(id: string, action: 'ack' | 'resolve') {
       </div>
       <div class="p-3 bg-surface/60 border border-line rounded-control">
         {!! worldMapSvg !!}
+      </div>
+      <div class="flex flex-wrap gap-1.5 items-center mt-3">
+        <span class="mr-1 text-[11px] text-fg-muted">Filter region:</span>
+        <button type="button" @click="regionFilter.set('all')" class="px-2 py-0.5 font-mono text-[11px] border rounded" :class="regionFilter() === 'all' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">All</button>
+        <button type="button" @click="regionFilter.set('us-east-1')" class="px-2 py-0.5 font-mono text-[11px] border rounded" :class="regionFilter() === 'us-east-1' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">us-east-1</button>
+        <button type="button" @click="regionFilter.set('us-central1')" class="px-2 py-0.5 font-mono text-[11px] border rounded" :class="regionFilter() === 'us-central1' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">us-central1</button>
+        <button type="button" @click="regionFilter.set('europe-west3')" class="px-2 py-0.5 font-mono text-[11px] border rounded" :class="regionFilter() === 'europe-west3' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">europe-west3</button>
+        <button type="button" @click="regionFilter.set('fsn1')" class="px-2 py-0.5 font-mono text-[11px] border rounded" :class="regionFilter() === 'fsn1' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">fsn1</button>
+        <button type="button" @click="regionFilter.set('hel1')" class="px-2 py-0.5 font-mono text-[11px] border rounded" :class="regionFilter() === 'hel1' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">hel1</button>
       </div>
     </div>
     <div class="lg:col-span-5 p-5 bg-panel border border-line rounded-panel">
@@ -293,7 +303,7 @@ async function actOnAlert(id: string, action: 'ack' | 'resolve') {
           @foreach(rows as r)
             <tr
               @click="inspectNode('{{ r.id }}')"
-              :show="(providerFilter() === 'all' || providerFilter() === '{{ r.provider }}') && (statusFilter() === 'all' || statusFilter() === '{{ r.status }}') && (!searchQuery().trim() || '{{ r.name }} {{ r.provider }} {{ r.kind }} {{ r.region }} {{ r.city }} {{ r.ipv4 }} {{ r.instanceType }}'.toLowerCase().includes(searchQuery().trim().toLowerCase()))"
+              :show="(providerFilter() === 'all' || providerFilter() === '{{ r.provider }}') && (regionFilter() === 'all' || regionFilter() === '{{ r.region }}') && (statusFilter() === 'all' || statusFilter() === '{{ r.status }}') && (!searchQuery().trim() || '{{ r.name }} {{ r.provider }} {{ r.kind }} {{ r.region }} {{ r.city }} {{ r.ipv4 }} {{ r.instanceType }}'.toLowerCase().includes(searchQuery().trim().toLowerCase()))"
               class="hover:bg-surface/60 transition-colors cursor-pointer"
             >
               <td class="px-4 py-3">

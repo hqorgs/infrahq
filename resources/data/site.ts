@@ -55,8 +55,8 @@ export const corePillars = [
   },
   {
     icon: 'i-hugeicons-apple',
-    title: 'Native macOS app under 20 MB',
-    body: 'Built with Craft and STX on native AppKit. Auto-discovers local ~/.aws, ~/.config/gcloud, and Hetzner tokens so you can inspect your fleet and open SSH or SSM in one keystroke.',
+    title: 'Native macOS app built on AppKit',
+    body: 'Compiled with Craft and STX directly against macOS AppKit with zero Electron or WebView. Auto-discovers local ~/.aws, ~/.config/gcloud, and Hetzner tokens and launches SSH or AWS SSM in one click.',
   },
   {
     icon: 'i-hugeicons-source-code',
@@ -69,7 +69,7 @@ export const datadogComparison = [
   { capability: 'AWS + Google Cloud + Hetzner in one UI', infrahq: 'Native via ts-cloud', datadog: 'AWS & GCP strong; Hetzner requires manual agents' },
   { capability: 'Agentless read-only onboarding', infrahq: 'Works in under 2 minutes', datadog: 'Requires Datadog Agent per host for full view' },
   { capability: 'Pricing model', infrahq: 'Flat team tier or free MIT self-host', datadog: 'Per-host + per-metric + per-GB ingestion billing' },
-  { capability: 'Native macOS desktop app', infrahq: 'Included (AppKit via Craft, <20 MB)', datadog: 'Browser only' },
+  { capability: 'Native macOS desktop app', infrahq: 'Included (Notarized Craft AppKit, zero Electron)', datadog: 'Browser only' },
   { capability: 'Built-in MCP server for AI agents', infrahq: 'Included (/api/mcp)', datadog: 'Separate add-on' },
   { capability: 'Cross-HQ integration (LogHQ, BugHQ, StatusHQ, StorageHQ)', infrahq: 'First-class deep links', datadog: 'Proprietary suite lock-in' },
 ]
