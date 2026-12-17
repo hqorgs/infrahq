@@ -1,0 +1,1 @@
+# Infrahq Changelog

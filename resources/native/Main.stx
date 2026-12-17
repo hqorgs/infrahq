@@ -1,0 +1,21 @@
+<script client>
+// A native screen: AppKit views, not HTML. `fetch` with a relative URL goes
+// to the app's agent, which answers from app/Desktop/Agent.ts and routes/.
+const status = state('Starting...')
+
+onMount(async () => {
+  try {
+    const response = await fetch('/api/desktop/status')
+    const body = await response.json()
+    status.set(`${body.app} is running its own API on this Mac.`)
+  }
+  catch {
+    status.set('The agent did not answer. Is the app running from buddy dev:desktop?')
+  }
+})
+</script>
+
+<View class="flex-1 flex-col gap-3 items-center justify-center p-8" testID="main">
+  <Text class="font-semibold text-[22px]" :text="'Infrahq'" />
+  <Text class="text-[13px]" style="color: secondaryLabel" :text="status()" testID="main-status" />
+</View>
