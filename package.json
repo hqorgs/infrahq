@@ -1,7 +1,7 @@
 {
   "name": "infrahq",
   "type": "module",
-  "version": "1.0.0",
+  "version": "1.0.0-rc.1",
   "private": true,
   "description": "InfraHQ - Unified multi-cloud infrastructure monitoring across AWS, Google Cloud, and Hetzner.",
   "author": "Chris Breuer <chris@stacksjs.com>",
@@ -77,8 +77,8 @@
     "@stacksjs/env": "^0.75.852",
     "@stacksjs/path": "^0.75.852",
     "@stacksjs/stx": "0.2.1030",
-    "@stacksjs/ts-cloud": "^0.16.188",
-    "@ts-charts/plot": "^0.2.9",
+    "@stacksjs/ts-cloud": "^0.17.0",
+    "@ts-charts/plot": "^0.3.0",
     "stacks": "^0.75.852",
     "ts-maps": "^0.7.3"
   },

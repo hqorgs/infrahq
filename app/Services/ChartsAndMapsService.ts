@@ -213,3 +213,45 @@ export function renderSpendSankey(snapshot: FleetSnapshot): string {
   }).join('')
   return `<svg xmlns="http://www.w3.org/2000/svg" width="720" height="190" viewBox="0 0 720 190" role="img" aria-label="Monthly Cloud Spend Flow" style="display:block;width:100%;height:auto">${bars}</svg>`
 }
+
+export function renderFleetTelemetryChart(snapshot: FleetSnapshot): string {
+  const labels = ['00:00', '03:00', '06:00', '09:00', '12:00', '15:00', '18:00', '21:00', 'Now']
+  const avgSeries = (provider: 'aws' | 'gcp' | 'hetzner') => {
+    const nodes = snapshot.resources.filter(r => r.provider === provider && r.cpuHistory.length > 0)
+    return labels.map((label, idx) => {
+      if (nodes.length === 0) return { label, value: 0 }
+      const sum = nodes.reduce((acc, n) => acc + (n.cpuHistory[idx % n.cpuHistory.length] ?? 0), 0)
+      return { label, value: Math.round((sum / nodes.length) * 10) / 10 }
+    })
+  }
+
+  const series = [
+    { id: 'aws', label: 'AWS avg CPU', color: PROVIDER_COLORS.aws, area: true, points: avgSeries('aws') },
+    { id: 'gcp', label: 'GCP avg CPU', color: PROVIDER_COLORS.gcp, area: true, points: avgSeries('gcp') },
+    { id: 'hetzner', label: 'Hetzner avg CPU', color: PROVIDER_COLORS.hetzner, area: true, points: avgSeries('hetzner') },
+  ]
+
+  if (typeof (tsChartsPlot as any).renderTimeSeriesSvg === 'function') {
+    return (tsChartsPlot as any).renderTimeSeriesSvg({
+      series,
+      width: 720,
+      height: 220,
+      yMax: 100,
+      yFormat: (v: number) => `${Math.round(v)}%`,
+      threshold: { value: 80, label: '80% alert', color: '#dc2626' },
+      title: 'Multi-Cloud Fleet CPU Utilization (%)',
+    })
+  }
+
+  const w = 720
+  const h = 220
+  const lines = series.map((s) => {
+    const pts = s.points.map((p, i) => {
+      const x = 44 + (i / Math.max(1, s.points.length - 1)) * (w - 64)
+      const y = h - 28 - (p.value / 100) * (h - 48)
+      return `${x.toFixed(1)},${y.toFixed(1)}`
+    }).join(' ')
+    return `<polyline fill="none" stroke="${s.color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="${pts}"/>`
+  }).join('')
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Multi-Cloud Fleet CPU Utilization" style="display:block;width:100%;height:auto">${lines}</svg>`
+}

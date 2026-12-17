@@ -8,6 +8,9 @@ interface FleetResource {
   city: string
   status: string
   instanceType?: string
+  vcpus?: number
+  memoryGb?: number
+  diskGb?: number
   ipv4?: string
   cpuPct: number
   memPct: number
@@ -15,14 +18,32 @@ interface FleetResource {
   sshCommand?: string
 }
 
+interface SpendRow {
+  provider: string
+  service: string
+  mtdCents: number
+  projectedCents: number
+}
+
 interface PostureItem {
   id: string
   provider: string
+  resourceName: string
   severity: string
+  category: string
   title: string
   description: string
   remediation: string
   monthlySavingsCents?: number
+}
+
+interface FleetAlert {
+  id: string
+  provider: string
+  resourceName: string
+  severity: string
+  title: string
+  status: string
 }
 
 interface LocalProfile {
@@ -31,30 +52,38 @@ interface LocalProfile {
   source: string
 }
 
-type Section = 'overview' | 'compute' | 'spend' | 'posture' | 'local'
+type Section = 'overview' | 'compute' | 'spend' | 'posture' | 'alerts' | 'local'
 
 const section = state<Section>('overview')
 const providerFilter = state<'all' | 'aws' | 'gcp' | 'hetzner'>('all')
 const searchQuery = state('')
 const loading = state(true)
 const resources = state<FleetResource[]>([])
+const spendRows = state<SpendRow[]>([])
 const posture = state<PostureItem[]>([])
+const alerts = state<FleetAlert[]>([])
 const localProfiles = state<LocalProfile[]>([])
 const selectedId = state<string>('')
 const projectedSpendLabel = state('$0')
 const savingsLabel = state('$0')
 const postureScore = state(100)
+const actionToast = state('')
 
 const filteredResources = derived(() => {
   const q = searchQuery().toLowerCase().trim()
   const pf = providerFilter()
   return resources().filter((r) => {
-    if (pf !== 'all' && r.provider !== pf) return false
-    if (!q) return true
+    if (section() === 'compute' && !['compute', 'database', 'serverless', 'kubernetes'].includes(r.kind))
+      return false
+    if (pf !== 'all' && r.provider !== pf)
+      return false
+    if (!q)
+      return true
     return r.name.toLowerCase().includes(q)
       || r.region.toLowerCase().includes(q)
       || r.provider.includes(q)
       || (r.instanceType || '').toLowerCase().includes(q)
+      || (r.ipv4 || '').includes(q)
   })
 })
 
@@ -65,6 +94,46 @@ const selectedResource = derived(() => {
 
 function fmtUsd(cents: number): string {
   return `$${(cents / 100).toFixed(0)}`
+}
+
+async function copyCmd(text: string): Promise<void> {
+  try {
+    await fetch('/api/desktop/copy', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text }),
+    })
+    actionToast.set('Copied to macOS clipboard.')
+  }
+  catch {
+    actionToast.set('Could not access clipboard.')
+  }
+}
+
+async function openSshTerminal(command: string): Promise<void> {
+  try {
+    const res = await fetch('/api/desktop/open-ssh', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ command }),
+    })
+    const body = await res.json()
+    actionToast.set(body.ok ? 'Opened remote session in Terminal.' : (body.error || 'Could not launch Terminal.'))
+  }
+  catch {
+    actionToast.set('Could not launch Terminal.')
+  }
+}
+
+async function resolveAlert(id: string): Promise<void> {
+  try {
+    await fetch(`/api/alerts/${id}/resolve`, { method: 'POST' })
+    actionToast.set(`Resolved incident ${id}.`)
+    await refreshFleet()
+  }
+  catch {
+    actionToast.set('Failed to update incident.')
+  }
 }
 
 async function refreshFleet(): Promise<void> {
@@ -78,7 +147,9 @@ async function refreshFleet(): Promise<void> {
     const disc = await discRes.json()
     const data = ov.data
     resources.set(data.resources || [])
+    spendRows.set(data.spend || [])
     posture.set(data.posture || [])
+    alerts.set(data.alerts || [])
     projectedSpendLabel.set(fmtUsd(data.totals?.projectedSpendCents || 0))
     savingsLabel.set(fmtUsd(data.totals?.potentialSavingsCents || 0))
     postureScore.set(data.totals?.postureScore ?? 100)
@@ -88,7 +159,7 @@ async function refreshFleet(): Promise<void> {
     }
   }
   catch {
-    // Keep prior state on offline error
+    actionToast.set('Offline: showing last cached fleet snapshot.')
   }
   finally {
     loading.set(false)
@@ -101,26 +172,29 @@ onMount(() => {
 </script>
 
 <SplitView class="flex-1" testID="infrahq-main">
-  <View class="flex-col gap-2 p-4 pt-11 w-[228px]" style="background: linear-gradient(180deg, #0C0A09 0%, #2B180A 55%, #5E3512 100%)">
+  <View class="flex-col gap-1.5 p-4 pt-11 w-[232px]" style="background: linear-gradient(180deg, #0C0A09 0%, #2B180A 55%, #5E3512 100%)">
     <View class="flex-row items-center justify-between mb-3">
       <Text class="font-bold text-[16px]" style="color: #FEF3C7" :text="'InfraHQ'" />
-      <Text class="px-2 py-0.5 font-mono text-[10px] rounded-full" style="background: #F59E0B33; color: #FDE68A" :text="'LIVE'" />
+      <Text class="px-2 py-0.5 font-mono text-[10px] rounded-full" style="background: #F59E0B33; color: #FDE68A" :text="'v1.0.0-rc.1'" />
     </View>
 
-    <Pressable @press="section.set('overview')" class="px-3 py-2 rounded-lg" :style="section() === 'overview' ? 'background: #F59E0B30' : 'background: transparent'">
-      <Text class="font-medium text-[13px]" style="color: #FAF9F7" :text="'Fleet Overview'" />
+    <Pressable @press="section.set('overview')" class="px-3 py-2 rounded-lg" :style="section() === 'overview' ? 'background: #F59E0B34' : 'background: transparent'">
+      <Text class="font-medium text-[13px]" style="color: #FAF9F7" :text="'Fleet Overview (' + resources().length + ')'" />
     </Pressable>
-    <Pressable @press="section.set('compute')" class="px-3 py-2 rounded-lg" :style="section() === 'compute' ? 'background: #F59E0B30' : 'background: transparent'">
-      <Text class="font-medium text-[13px]" style="color: #FAF9F7" :text="'Compute & Nodes'" />
+    <Pressable @press="section.set('compute')" class="px-3 py-2 rounded-lg" :style="section() === 'compute' ? 'background: #F59E0B34' : 'background: transparent'">
+      <Text class="font-medium text-[13px]" style="color: #FAF9F7" :text="'Compute & Databases'" />
     </Pressable>
-    <Pressable @press="section.set('spend')" class="px-3 py-2 rounded-lg" :style="section() === 'spend' ? 'background: #F59E0B30' : 'background: transparent'">
+    <Pressable @press="section.set('spend')" class="px-3 py-2 rounded-lg" :style="section() === 'spend' ? 'background: #F59E0B34' : 'background: transparent'">
       <Text class="font-medium text-[13px]" style="color: #FAF9F7" :text="'Spend & Waste'" />
     </Pressable>
-    <Pressable @press="section.set('posture')" class="px-3 py-2 rounded-lg" :style="section() === 'posture' ? 'background: #F59E0B30' : 'background: transparent'">
-      <Text class="font-medium text-[13px]" style="color: #FAF9F7" :text="'Security Posture'" />
+    <Pressable @press="section.set('posture')" class="px-3 py-2 rounded-lg" :style="section() === 'posture' ? 'background: #F59E0B34' : 'background: transparent'">
+      <Text class="font-medium text-[13px]" style="color: #FAF9F7" :text="'Posture (' + posture().length + ')'" />
     </Pressable>
-    <Pressable @press="section.set('local')" class="px-3 py-2 rounded-lg" :style="section() === 'local' ? 'background: #F59E0B30' : 'background: transparent'">
-      <Text class="font-medium text-[13px]" style="color: #FAF9F7" :text="'Local Credentials (' + localProfiles().length + ')'" />
+    <Pressable @press="section.set('alerts')" class="px-3 py-2 rounded-lg" :style="section() === 'alerts' ? 'background: #F59E0B34' : 'background: transparent'">
+      <Text class="font-medium text-[13px]" style="color: #FAF9F7" :text="'Alerts (' + alerts().filter(a => a.status === 'open').length + ')'" />
+    </Pressable>
+    <Pressable @press="section.set('local')" class="px-3 py-2 rounded-lg" :style="section() === 'local' ? 'background: #F59E0B34' : 'background: transparent'">
+      <Text class="font-medium text-[13px]" style="color: #FAF9F7" :text="'Local Creds (' + localProfiles().length + ')'" />
     </Pressable>
 
     <View class="flex-col gap-1.5 mt-auto pt-4">
@@ -134,68 +208,154 @@ onMount(() => {
   </View>
 
   <View class="flex-1 flex-col gap-4 p-5" style="background: #12100E">
-    <View class="flex-row gap-2 items-center">
-      <TextInput
-        class="flex-1 px-3 py-2 text-[13px] rounded-lg"
-        style="background: #1B1814; color: #F5F2ED"
-        placeholder="Filter nodes, regions, IPs across AWS, GCP, Hetzner..."
-        :value="searchQuery()"
-        @change="searchQuery.set($event)"
-      />
-      <Pressable @press="providerFilter.set('all')" class="px-2.5 py-1.5 rounded-md" :style="providerFilter() === 'all' ? 'background: #D97706' : 'background: #221E19'">
-        <Text class="font-semibold text-[11px]" style="color: #FAF9F7" :text="'All'" />
-      </Pressable>
-      <Pressable @press="providerFilter.set('aws')" class="px-2.5 py-1.5 rounded-md" :style="providerFilter() === 'aws' ? 'background: #D97706' : 'background: #221E19'">
-        <Text class="font-semibold text-[11px]" style="color: #FDE68A" :text="'AWS'" />
-      </Pressable>
-      <Pressable @press="providerFilter.set('gcp')" class="px-2.5 py-1.5 rounded-md" :style="providerFilter() === 'gcp' ? 'background: #2563EB' : 'background: #221E19'">
-        <Text class="font-semibold text-[11px]" style="color: #93C5FD" :text="'GCP'" />
-      </Pressable>
-      <Pressable @press="providerFilter.set('hetzner')" class="px-2.5 py-1.5 rounded-md" :style="providerFilter() === 'hetzner' ? 'background: #E11D48' : 'background: #221E19'">
-        <Text class="font-semibold text-[11px]" style="color: #FDA4AF" :text="'Hetzner'" />
-      </Pressable>
-    </View>
-
-    <ScrollView class="flex-1">
-      <View class="flex-col gap-2">
-        @foreach(filteredResources() as r)
-          <Pressable
-            @press="selectedId.set(r.id)"
-            class="flex-row items-center justify-between p-3.5 rounded-lg"
-            :style="selectedResource()?.id === r.id ? 'background: #2B180A' : 'background: #181512'"
-          >
-            <View class="flex-col gap-0.5">
-              <Text class="font-semibold text-[13px]" style="color: #F5F2ED" :text="r.name" />
-              <Text class="font-mono text-[11px]" style="color: #A8A29E" :text="r.provider.toUpperCase() + ' · ' + r.region + ' · ' + (r.instanceType || r.kind)" />
-            </View>
-            <View class="flex-col gap-0.5 items-end">
-              <Text class="font-mono font-semibold text-[12px]" style="color: #F59E0B" :text="'CPU ' + r.cpuPct + '%'" />
-              <Text class="font-mono text-[11px]" style="color: #A8A29E" :text="fmtUsd(r.monthlyCents) + '/mo'" />
-            </View>
-          </Pressable>
-        @endforeach
+    @if(section() === 'overview' || section() === 'compute')
+      <View class="flex-row gap-2 items-center">
+        <TextInput
+          class="flex-1 px-3 py-2 text-[13px] rounded-lg"
+          style="background: #1B1814; color: #F5F2ED"
+          placeholder="Search nodes, regions, IPs across AWS, GCP, Hetzner..."
+          :value="searchQuery()"
+          @change="searchQuery.set($event)"
+        />
+        <Pressable @press="providerFilter.set('all')" class="px-2.5 py-1.5 rounded-md" :style="providerFilter() === 'all' ? 'background: #D97706' : 'background: #221E19'">
+          <Text class="font-semibold text-[11px]" style="color: #FAF9F7" :text="'All'" />
+        </Pressable>
+        <Pressable @press="providerFilter.set('aws')" class="px-2.5 py-1.5 rounded-md" :style="providerFilter() === 'aws' ? 'background: #D97706' : 'background: #221E19'">
+          <Text class="font-semibold text-[11px]" style="color: #FDE68A" :text="'AWS'" />
+        </Pressable>
+        <Pressable @press="providerFilter.set('gcp')" class="px-2.5 py-1.5 rounded-md" :style="providerFilter() === 'gcp' ? 'background: #2563EB' : 'background: #221E19'">
+          <Text class="font-semibold text-[11px]" style="color: #93C5FD" :text="'GCP'" />
+        </Pressable>
+        <Pressable @press="providerFilter.set('hetzner')" class="px-2.5 py-1.5 rounded-md" :style="providerFilter() === 'hetzner' ? 'background: #E11D48' : 'background: #221E19'">
+          <Text class="font-semibold text-[11px]" style="color: #FDA4AF" :text="'Hetzner'" />
+        </Pressable>
       </View>
-    </ScrollView>
+
+      <ScrollView class="flex-1">
+        <View class="flex-col gap-2">
+          @foreach(filteredResources() as r)
+            <Pressable
+              @press="selectedId.set(r.id)"
+              class="flex-row items-center justify-between p-3.5 rounded-lg"
+              :style="selectedResource()?.id === r.id ? 'background: #2B180A' : 'background: #181512'"
+            >
+              <View class="flex-col gap-0.5">
+                <Text class="font-semibold text-[13px]" style="color: #F5F2ED" :text="r.name" />
+                <Text class="font-mono text-[11px]" style="color: #A8A29E" :text="r.provider.toUpperCase() + ' · ' + r.region + ' · ' + (r.instanceType || r.kind)" />
+              </View>
+              <View class="flex-col gap-0.5 items-end">
+                <Text class="font-mono font-semibold text-[12px]" :style="r.cpuPct >= 80 ? 'color: #FB7185' : 'color: #F59E0B'" :text="'CPU ' + r.cpuPct + '%'" />
+                <Text class="font-mono text-[11px]" style="color: #A8A29E" :text="fmtUsd(r.monthlyCents) + '/mo'" />
+              </View>
+            </Pressable>
+          @endforeach
+        </View>
+      </ScrollView>
+    @endif
+
+    @if(section() === 'spend')
+      <Text class="font-bold text-[16px]" style="color: #FFFFFF" :text="'Unified Multi-Cloud Spend (' + projectedSpendLabel() + '/mo projected)'" />
+      <ScrollView class="flex-1">
+        <View class="flex-col gap-2">
+          @foreach(spendRows() as row)
+            <View class="flex-row items-center justify-between p-3.5 rounded-lg" style="background: #181512">
+              <View class="flex-col gap-0.5">
+                <Text class="font-semibold text-[13px]" style="color: #F5F2ED" :text="row.service" />
+                <Text class="font-mono text-[11px]" style="color: #A8A29E" :text="row.provider.toUpperCase() + ' · MTD ' + fmtUsd(row.mtdCents)" />
+              </View>
+              <Text class="font-bold font-mono text-[13px]" style="color: #FDE68A" :text="fmtUsd(row.projectedCents) + '/mo'" />
+            </View>
+          @endforeach
+        </View>
+      </ScrollView>
+    @endif
+
+    @if(section() === 'posture')
+      <Text class="font-bold text-[16px]" style="color: #FFFFFF" :text="'Security & Cost Posture (' + postureScore() + '/100)'" />
+      <ScrollView class="flex-1">
+        <View class="flex-col gap-2.5">
+          @foreach(posture() as item)
+            <View class="flex-col gap-1.5 p-4 rounded-lg" style="background: #181512">
+              <Text class="font-semibold text-[13px]" style="color: #FFFFFF" :text="'[' + item.severity.toUpperCase() + '] ' + item.title" />
+              <Text class="text-[11px]" style="color: #A8A29E" :text="item.provider.toUpperCase() + ' · ' + item.resourceName + ' - ' + item.description" />
+              <Text class="font-mono text-[11px]" style="color: #6EE7B7" :text="'Fix: ' + item.remediation" />
+            </View>
+          @endforeach
+        </View>
+      </ScrollView>
+    @endif
+
+    @if(section() === 'alerts')
+      <Text class="font-bold text-[16px]" style="color: #FFFFFF" :text="'Active Fleet Incidents'" />
+      <ScrollView class="flex-1">
+        <View class="flex-col gap-2.5">
+          @foreach(alerts() as a)
+            <View class="flex-row items-center justify-between p-4 rounded-lg" style="background: #181512">
+              <View class="flex-col gap-1">
+                <Text class="font-semibold text-[13px]" style="color: #FFFFFF" :text="a.title" />
+                <Text class="font-mono text-[11px]" style="color: #A8A29E" :text="a.provider.toUpperCase() + ' · ' + a.resourceName + ' · ' + a.status" />
+              </View>
+              @if(a.status !== 'resolved')
+                <Pressable @press="resolveAlert(a.id)" class="px-3 py-1.5 rounded-md" style="background: #059669">
+                  <Text class="font-semibold text-[11px]" style="color: #FFFFFF" :text="'Resolve'" />
+                </Pressable>
+              @endif
+            </View>
+          @endforeach
+        </View>
+      </ScrollView>
+    @endif
+
+    @if(section() === 'local')
+      <Text class="font-bold text-[16px]" style="color: #FFFFFF" :text="'Auto-Discovered Local Cloud Credentials'" />
+      <ScrollView class="flex-1">
+        <View class="flex-col gap-2">
+          @foreach(localProfiles() as lp)
+            <View class="flex-row items-center justify-between p-3.5 rounded-lg" style="background: #181512">
+              <View class="flex-col gap-0.5">
+                <Text class="font-semibold text-[13px]" style="color: #F5F2ED" :text="lp.provider.toUpperCase() + ' · ' + lp.label" />
+                <Text class="font-mono text-[11px]" style="color: #A8A29E" :text="lp.source" />
+              </View>
+              <Text class="font-mono text-[11px]" style="color: #34D399" :text="'Detected'" />
+            </View>
+          @endforeach
+        </View>
+      </ScrollView>
+    @endif
   </View>
 
-  <View class="flex-col gap-4 p-5 w-[340px]" style="background: #161411">
+  <View class="flex-col gap-4 p-5 w-[348px]" style="background: #161411">
     <Text class="font-mono text-[12px] uppercase" style="color: #F59E0B" :text="'Resource Inspector'" />
     @if(selectedResource())
-      <View class="flex-col gap-2">
+      <View class="flex-col gap-2.5">
         <Text class="font-bold text-[18px]" style="color: #FFFFFF" :text="selectedResource().name" />
         <Text class="font-mono text-[12px]" style="color: #A8A29E" :text="selectedResource().provider.toUpperCase() + ' · ' + selectedResource().region + ' (' + selectedResource().city + ')'" />
-        <View class="flex-col gap-1.5 p-3 rounded-lg" style="background: #1E1A16">
+        <View class="flex-col gap-1.5 p-3.5 rounded-lg" style="background: #1E1A16">
           <Text class="text-[12px]" style="color: #F5F2ED" :text="'Status: ' + selectedResource().status" />
           <Text class="text-[12px]" style="color: #F5F2ED" :text="'CPU: ' + selectedResource().cpuPct + '% · RAM: ' + selectedResource().memPct + '%'" />
+          <Text class="text-[12px]" style="color: #F5F2ED" :text="'Spec: ' + (selectedResource().instanceType || selectedResource().kind)" />
           <Text class="text-[12px]" style="color: #F5F2ED" :text="'IPv4: ' + (selectedResource().ipv4 || 'Private')" />
-          <Text class="text-[12px]" style="color: #FDE68A" :text="'Est. Monthly: ' + fmtUsd(selectedResource().monthlyCents) + '/mo'" />
+          <Text class="font-semibold text-[12px]" style="color: #FDE68A" :text="'Est. Monthly: ' + fmtUsd(selectedResource().monthlyCents) + '/mo'" />
         </View>
         @if(selectedResource().sshCommand)
-          <View class="flex-col gap-1 p-3 rounded-lg" style="background: #0C0A09">
+          <View class="flex-col gap-2 p-3 rounded-lg" style="background: #0C0A09">
             <Text class="font-mono text-[10px] uppercase" style="color: #A8A29E" :text="'Quick Connect'" />
             <Text class="font-mono text-[11px]" style="color: #FCD34D" :text="selectedResource().sshCommand" />
+            <View class="flex-row gap-2 mt-1">
+              <Pressable @press="openSshTerminal(selectedResource().sshCommand)" class="flex-1 items-center px-2.5 py-1.5 rounded-md" style="background: #D97706">
+                <Text class="font-semibold text-[11px]" style="color: #FFFFFF" :text="'Open Terminal'" />
+              </Pressable>
+              <Pressable @press="copyCmd(selectedResource().sshCommand)" class="items-center px-3 py-1.5 rounded-md" style="background: #221E19">
+                <Text class="font-semibold text-[11px]" style="color: #FAF9F7" :text="'Copy'" />
+              </Pressable>
+            </View>
           </View>
         @endif
+      </View>
+    @endif
+    @if(actionToast())
+      <View class="mt-auto p-2.5 rounded-md" style="background: #063527">
+        <Text class="text-[11px]" style="color: #6EE7B7" :text="actionToast()" />
       </View>
     @endif
   </View>

@@ -8,6 +8,35 @@ const activePath = typeof navActive !== 'undefined' ? navActive : '/dashboard'
 </script>
 <script client>
 const { toggle } = useDark()
+const paletteOpen = state(false)
+const paletteQuery = state('')
+
+const paletteLinks = [
+  { label: 'Fleet Overview', hint: 'AWS + GCP + Hetzner map & live resources', href: '/dashboard' },
+  { label: 'Compute & Databases', hint: 'EC2, GCE, RDS, Cloud SQL, Hetzner servers', href: '/dashboard/compute' },
+  { label: 'Spend & Waste', hint: 'Daily spend chart, Sankey flow & savings', href: '/dashboard/spend' },
+  { label: 'Security Posture', hint: 'CIS checks, public buckets & firewall audit', href: '/dashboard/posture' },
+  { label: 'Connect Cloud Accounts', hint: 'Add encrypted AWS, GCP, or Hetzner credentials', href: '/dashboard/accounts' },
+  { label: 'Multi-Cloud Cost Compare', hint: 'AWS vs GCP vs Hetzner workload calculator', href: '/tools/cloud-cost-compare' },
+  { label: 'Download macOS App', hint: 'Native Craft AppKit InfraHQ.app', href: '/download' },
+]
+
+const filteredPalette = derived(() => {
+  const q = paletteQuery().trim().toLowerCase()
+  if (!q) return paletteLinks
+  return paletteLinks.filter(i => `${i.label} ${i.hint}`.toLowerCase().includes(q))
+})
+
+useEventListener('keydown', (e: KeyboardEvent) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault()
+    paletteOpen.set(!paletteOpen())
+    paletteQuery.set('')
+  }
+  else if (e.key === 'Escape' && paletteOpen()) {
+    paletteOpen.set(false)
+  }
+})
 </script>
 <!DOCTYPE html>
 <html lang="en" data-area="dashboard">
@@ -64,6 +93,11 @@ const { toggle } = useDark()
           <span class="px-2.5 py-1 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">AWS + GCP + Hetzner</span>
         </div>
         <div class="flex gap-2 items-center">
+          <button type="button" @click="paletteOpen.set(true)" class="hidden sm:inline-flex gap-2 items-center px-3 py-1.5 font-medium text-fg-muted text-xs hover:text-fg-strong bg-surface border border-line rounded-control">
+            <i class="h-3.5 w-3.5 i-hugeicons-search-01"></i>
+            <span>Quick Jump</span>
+            <kbd class="px-1.5 py-0.5 font-mono text-[10px] bg-panel border border-line rounded">⌘K</kbd>
+          </button>
           <a href="/tools/cloud-cost-compare" class="hidden sm:inline-flex gap-1.5 items-center px-3 py-1.5 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control">
             <i class="h-3.5 w-3.5 i-hugeicons-calculator"></i> Cost Compare
           </a>
@@ -72,6 +106,32 @@ const { toggle } = useDark()
           </a>
         </div>
       </header>
+      <div :show="paletteOpen()" class="flex fixed inset-0 z-50 items-start justify-center pt-24 px-4 bg-black/50 backdrop-blur-sm">
+        <div class="overflow-hidden max-w-lg w-full bg-panel border border-line rounded-panel shadow-2xl">
+          <div class="flex gap-2 items-center px-4 py-3 border-b border-line">
+            <i class="h-4 w-4 text-fg-muted i-hugeicons-search-01"></i>
+            <input
+              type="text"
+              placeholder="Jump to view, tool, or account..."
+              :value="paletteQuery()"
+              @input="paletteQuery.set($event.target.value)"
+              class="flex-1 text-fg-strong text-sm bg-transparent focus:outline-none"
+            />
+            <button type="button" @click="paletteOpen.set(false)" class="px-1.5 py-0.5 font-mono text-[10px] text-fg-muted bg-surface border border-line rounded">ESC</button>
+          </div>
+          <div class="flex overflow-y-auto flex-col p-2 max-h-80">
+            <template :for="item in filteredPalette()">
+              <a :href="item.href" @click="paletteOpen.set(false)" class="flex items-center justify-between px-3 py-2.5 hover:bg-surface rounded-control transition-colors">
+                <div>
+                  <p class="font-medium text-fg-strong text-sm" :text="item.label"></p>
+                  <p class="text-fg-muted text-xs" :text="item.hint"></p>
+                </div>
+                <span class="font-mono text-fg-subtle text-xs">&rarr;</span>
+              </a>
+            </template>
+          </div>
+        </div>
+      </div>
       <main id="main" class="flex-1 mx-auto px-4 py-8 sm:px-6 max-w-7xl w-full">
         @yield('content')
       </main>

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { formatUsdCents, INFRA_PLAN_LIST } from '../app/Billing/limits'
-import { renderDailySpendChart, renderFleetSparkline, renderFleetWorldMap, renderSpendSankey } from '../app/Services/ChartsAndMapsService'
+import { renderDailySpendChart, renderFleetSparkline, renderFleetTelemetryChart, renderFleetWorldMap, renderSpendSankey } from '../app/Services/ChartsAndMapsService'
+import { discoverLocalCloudProfiles } from '../app/Desktop/local-discovery'
 import { compareMultiCloudCost, getFleetSnapshot } from '../app/Services/InfraInventoryService'
 import { decryptSecretJson, encryptSecretJson } from '../app/Support/crypto'
 import { roleCan, teamCan } from '../app/Support/team-permissions'
@@ -45,6 +46,13 @@ describe('InfraHQ core services, RBAC, crypto, charts, and maps', () => {
 
     const sparkSvg = renderFleetSparkline([10, 40, 25, 80], '#f59e0b')
     expect(sparkSvg).toContain('<svg')
+
+    const telemetrySvg = renderFleetTelemetryChart(snap)
+    expect(telemetrySvg).toContain('<svg')
+    expect(telemetrySvg).toContain('80%')
+
+    const localCreds = discoverLocalCloudProfiles()
+    expect(Array.isArray(localCreds)).toBe(true)
   })
 
   it('calculates multi-cloud cost estimates accurately for AWS, GCP, and Hetzner', () => {

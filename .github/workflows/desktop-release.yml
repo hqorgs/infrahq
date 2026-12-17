@@ -1,15 +1,16 @@
-name: Release Desktop App (macOS)
+name: Release Desktop App (Pantry + GitHub Release)
 
 on:
   push:
     tags:
+      - 'v*'
       - 'desktop-v*'
   workflow_dispatch:
     inputs:
       version:
-        description: Marketing version to publish (defaults to tag or 1.0.0)
+        description: Version to publish (e.g. 1.0.0-rc.1)
         required: false
-        default: ''
+        default: '1.0.0-rc.1'
         type: string
 
 permissions:
@@ -30,7 +31,7 @@ jobs:
 
       - name: Setup Pantry and Apple signing
         id: pantry
-        uses: pantry-pm/pantry/packages/action@b6c0496a304b5adadcefe6b1244b2b66e65af9ee
+        uses: pantry-pm/pantry/packages/action@9e6a393563af8988046dba268ed1f28d36fc0818
         with:
           install: 'false'
           token: ${{ secrets.PANTRY_TOKEN }}
@@ -42,33 +43,66 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Build, notarize, and package InfraHQ.app
+        id: build
         env:
           VERSION: ${{ github.event.inputs.version || '' }}
           SIGN_ID: ${{ steps.pantry.outputs.apple-signing-identity || '' }}
           ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY || secrets.APP_STORE_CONNECT_API_KEY }}
+          CRAFT_MACOS_SRC: ${{ github.workspace }}/node_modules/craft-native/dist/macos/src/index.js
         run: |
           set -euo pipefail
-          ver="${VERSION:-${GITHUB_REF_NAME#desktop-v}}"
-          ver="${ver#v}"
-          case "$ver" in main|master|'') ver="1.0.0" ;; esac
+          ver="${VERSION}"
+          if [ -z "$ver" ]; then
+            ver="${GITHUB_REF_NAME#desktop-v}"
+            ver="${ver#v}"
+          fi
+          case "$ver" in main|master|'') ver="1.0.0-rc.1" ;; esac
           MACOS_APP_VERSION="$ver" DESKTOP_DISTRIBUTION="${SIGN_ID:+developer-id}" DESKTOP_SIGNING_IDENTITY="$SIGN_ID" ./buddy build:desktop --native
           app_path="storage/framework/desktop/macos/InfraHQ.app"
           mkdir -p release-desktop
           dmg_out="release-desktop/InfraHQ-${ver}-darwin-arm64.dmg"
+          if [ -n "$SIGN_ID" ] && [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER_ID" ] && [ -n "$ASC_PRIVATE_KEY" ]; then
+            key_file="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+            printf '%s\n' "$ASC_PRIVATE_KEY" > "$key_file" && chmod 600 "$key_file"
+            zip_tmp="$RUNNER_TEMP/infrahq.zip"
+            ditto -c -k --keepParent "$app_path" "$zip_tmp"
+            xcrun notarytool submit "$zip_tmp" --key "$key_file" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" --wait
+            xcrun stapler staple "$app_path"
+          fi
           staging="$RUNNER_TEMP/dmg-stage"
           rm -rf "$staging" && mkdir -p "$staging"
           cp -R "$app_path" "$staging/"
           ln -s /Applications "$staging/Applications"
-          hdiutil create -volname "InfraHQ ${ver}" -srcfolder "$staging" -ov -format UDZO "$dmg_out"
+          dmg_mb=$(du -sm "$staging" | awk '{print $1 + 32}')
+          hdiutil create -volname "InfraHQ ${ver}" -srcfolder "$staging" -size "${dmg_mb}m" -ov -format UDZO "$dmg_out"
           if [ -n "$SIGN_ID" ]; then
             codesign --force --timestamp --sign "$SIGN_ID" "$dmg_out"
           fi
           if [ -n "$SIGN_ID" ] && [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER_ID" ] && [ -n "$ASC_PRIVATE_KEY" ]; then
-            key_file="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
-            printf '%s\n' "$ASC_PRIVATE_KEY" > "$key_file" && chmod 600 "$key_file"
             xcrun notarytool submit "$dmg_out" --key "$key_file" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" --wait
             xcrun stapler staple "$dmg_out"
             rm -f "$key_file"
           fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "dmg=$dmg_out" >> "$GITHUB_OUTPUT"
+
+      - name: Publish to Pantry binary registry and GitHub Release
+        uses: pantry-pm/pantry/packages/action@9e6a393563af8988046dba268ed1f28d36fc0818
+        with:
+          install: 'false'
+          token: ${{ secrets.PANTRY_TOKEN }}
+          release: 'true'
+          release-tag: v${{ steps.build.outputs.version }}
+          release-prerelease: auto
+          release-make-latest: auto
+          release-files: ${{ steps.build.outputs.dmg }}
+          release-checksums: 'true'
+          release-changelog: auto
+          release-token: ${{ secrets.GITHUB_TOKEN }}
+          release-pantry: 'true'
+          release-pantry-domain: infrahq.org
+          release-pantry-artifact: ${{ steps.build.outputs.dmg }}
+          release-pantry-version: ${{ steps.build.outputs.version }}
+          release-pantry-platform: darwin-arm64

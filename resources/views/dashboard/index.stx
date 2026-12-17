@@ -2,7 +2,7 @@
 
 <script server>
 import { formatUsdCents } from '../../../app/Billing/limits'
-import { renderDailySpendChart, renderFleetSparkline, renderFleetWorldMap } from '../../../app/Services/ChartsAndMapsService'
+import { renderDailySpendChart, renderFleetSparkline, renderFleetTelemetryChart, renderFleetWorldMap } from '../../../app/Services/ChartsAndMapsService'
 import { getFleetSnapshot } from '../../../app/Services/InfraInventoryService'
 
 const pageTitle = 'Fleet Overview'
@@ -10,6 +10,7 @@ const navActive = '/dashboard'
 const snap = await getFleetSnapshot()
 const worldMapSvg = renderFleetWorldMap(snap)
 const dailySpendSvg = renderDailySpendChart(snap)
+const telemetrySvg = renderFleetTelemetryChart(snap)
 
 const providerColor: Record<string, string> = {
   aws: '#f59e0b',
@@ -21,17 +22,119 @@ const rows = snap.resources.map(r => ({
   ...r,
   monthlyLabel: formatUsdCents(r.monthlyCents),
   sparkSvg: renderFleetSparkline(r.cpuHistory, providerColor[r.provider] ?? '#f59e0b'),
+  connectCmd: r.provider === 'aws'
+    ? `aws ssm start-session --target ${r.id} --region ${r.region}`
+    : r.provider === 'gcp'
+      ? `gcloud compute ssh ${r.name} --zone=${r.region}-a`
+      : `ssh root@${r.ipv4 || r.name}`,
 }))
+
+const initialRowsJson = JSON.stringify(rows.map(r => ({
+  id: r.id,
+  name: r.name,
+  provider: r.provider,
+  kind: r.kind,
+  region: r.region,
+  city: r.city,
+  status: r.status,
+  instanceType: r.instanceType || '',
+  ipv4: r.ipv4 || '',
+  diskGb: r.diskGb || 0,
+  cpuPct: r.cpuPct,
+  memPct: r.memPct,
+  monthlyLabel: r.monthlyLabel,
+  tags: r.tags || {},
+  connectCmd: r.connectCmd,
+})))
+
+const initialAlertsJson = JSON.stringify(snap.alerts)
+</script>
+
+<script client>
+const resources = state<any[]>([])
+const alerts = state<any[]>([])
+const providerFilter = state('all')
+const statusFilter = state('all')
+const searchQuery = state('')
+const inspectedId = state('')
+const copyNotice = state('')
+const alertBusyId = state('')
+
+onMount(() => {
+  try {
+    const rEl = useRef('rowsData')
+    const aEl = useRef('alertsData')
+    if (rEl && rEl.textContent) resources.set(JSON.parse(rEl.textContent))
+    if (aEl && aEl.textContent) alerts.set(JSON.parse(aEl.textContent))
+  }
+  catch {
+    // fallback to API hydrate
+  }
+})
+
+const filteredResources = derived(() => {
+  const q = searchQuery().trim().toLowerCase()
+  const p = providerFilter()
+  const st = statusFilter()
+  return resources().filter((r) => {
+    if (p !== 'all' && r.provider !== p) return false
+    if (st !== 'all' && r.status !== st) return false
+    if (q) {
+      const hay = `${r.name} ${r.provider} ${r.kind} ${r.region} ${r.city} ${r.ipv4} ${r.instanceType}`.toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  })
+})
+
+const inspectedNode = derived(() => resources().find(r => r.id === inspectedId()) || null)
+const openAlertsCount = derived(() => alerts().filter(a => a.status !== 'resolved').length)
+
+function inspectNode(id: string) {
+  inspectedId.set(inspectedId() === id ? '' : id)
+}
+
+async function copyConnectCommand(cmd: string) {
+  try {
+    await navigator.clipboard.writeText(cmd)
+    copyNotice.set('Copied command to clipboard')
+    setTimeout(() => copyNotice.set(''), 2400)
+  }
+  catch {
+    copyNotice.set(cmd)
+  }
+}
+
+async function actOnAlert(id: string, action: 'ack' | 'resolve') {
+  alertBusyId.set(id)
+  try {
+    const res = await fetch(`/api/alerts/${encodeURIComponent(id)}/${action}`, { method: 'POST' })
+    if (res.ok) {
+      alerts.set(alerts().map(a => a.id === id ? { ...a, status: action === 'resolve' ? 'resolved' : 'acknowledged' } : a))
+    }
+  }
+  finally {
+    alertBusyId.set('')
+  }
+}
 </script>
 
 @section('content')
-<div class="space-y-8">
+<div class="flex flex-col gap-8">
+  <script type="application/json" ref="rowsData">{!! initialRowsJson !!}</script>
+  <script type="application/json" ref="alertsData">{!! initialAlertsJson !!}</script>
+
   <div class="flex flex-wrap gap-4 items-end justify-between">
     <div>
       <h1 class="font-bold text-2xl text-fg-strong tracking-tight">Multi-Cloud Fleet Overview</h1>
       <p class="mt-1 text-fg-muted text-sm">Unified inventory, live CPU trends, security posture, and monthly spend across AWS, Google Cloud, and Hetzner.</p>
     </div>
-    <span class="px-2.5 py-1 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">Source: {{ snap.source }}</span>
+    <div class="flex gap-2 items-center">
+      <span class="px-2.5 py-1 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">Source: {{ snap.source }}</span>
+      <a href="/dashboard/accounts" class="inline-flex gap-1.5 items-center px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">
+        <i class="h-3.5 w-3.5 i-hugeicons-add-01"></i> Add Account
+      </a>
+    </div>
   </div>
 
   <div class="grid gap-4 grid-cols-2 lg:grid-cols-4">
@@ -53,7 +156,7 @@ const rows = snap.resources.map(r => ({
     <div class="p-5 bg-panel border border-line rounded-panel">
       <p class="font-medium text-fg-muted text-xs tracking-wider uppercase">Security Posture</p>
       <p class="mt-1 font-bold tabular-nums text-2xl text-fg-strong">{{ snap.totals.postureScore }}/100</p>
-      <p class="mt-1 text-danger text-xs">{{ snap.totals.openAlerts }} open alerts</p>
+      <p class="mt-1 text-danger text-xs"><span :text="openAlertsCount()">{{ snap.totals.openAlerts }}</span> open alerts</p>
     </div>
   </div>
 
@@ -96,11 +199,84 @@ const rows = snap.resources.map(r => ({
     </div>
   </div>
 
-  <div class="overflow-hidden bg-panel border border-line rounded-panel">
-    <div class="flex items-center justify-between px-5 py-4 border-b border-line">
-      <h2 class="font-semibold text-fg-strong text-sm">Live Resources</h2>
-      <a href="/dashboard/compute" class="font-medium text-accent text-xs hover:underline">View all compute &rarr;</a>
+  <div class="grid gap-6 grid-cols-1 lg:grid-cols-12">
+    <div class="lg:col-span-7 p-5 bg-panel border border-line rounded-panel">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="font-semibold text-fg-strong text-sm">Fleet CPU Telemetry by Provider (ts-charts)</h2>
+        <span class="font-mono text-fg-muted text-xs">24h rolling · 80% alert line</span>
+      </div>
+      <div class="p-3 bg-surface/60 border border-line rounded-control">
+        {!! telemetrySvg !!}
+      </div>
     </div>
+    <div class="lg:col-span-5 p-5 bg-panel border border-line rounded-panel">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="font-semibold text-fg-strong text-sm">Live Alert Feed</h2>
+        <span class="px-2 py-0.5 font-mono text-fg-muted text-xs bg-surface border border-line rounded-pill" :text="`${openAlertsCount()} open`">{{ snap.totals.openAlerts }} open</span>
+      </div>
+      <div class="flex flex-col gap-2.5">
+        <template :for="a in alerts()">
+          <div class="flex gap-3 items-start justify-between p-3 bg-surface/70 border border-line rounded-control">
+            <div class="min-w-0">
+              <div class="flex gap-2 items-center">
+                <span class="px-1.5 py-0.5 font-mono text-[10px] uppercase rounded" :class="a.severity === 'critical' ? 'bg-danger/15 text-danger' : 'bg-accent-soft text-accent-soft-ink'" :text="a.severity"></span>
+                <span class="font-medium text-fg-strong text-xs truncate" :text="a.title"></span>
+              </div>
+              <p class="mt-1 font-mono text-[11px] text-fg-muted" :text="`${a.provider.toUpperCase()} · ${a.resource} · ${a.status}`"></p>
+            </div>
+            <div class="flex gap-1.5 shrink-0" :show="a.status !== 'resolved'">
+              <button type="button" @click="actOnAlert(a.id, 'ack')" :disabled="alertBusyId() === a.id" class="px-2 py-1 font-medium text-[11px] text-fg-muted hover:text-fg-strong bg-panel border border-line rounded">Ack</button>
+              <button type="button" @click="actOnAlert(a.id, 'resolve')" :disabled="alertBusyId() === a.id" class="px-2 py-1 font-semibold text-[11px] text-accent-ink bg-accent-solid hover:bg-accent-solid-hover rounded">Resolve</button>
+            </div>
+          </div>
+        </template>
+      </div>
+    </div>
+  </div>
+
+  <div class="overflow-hidden bg-panel border border-line rounded-panel">
+    <div class="flex flex-wrap gap-3 items-center justify-between px-5 py-4 border-b border-line">
+      <div class="flex flex-wrap gap-2 items-center">
+        <h2 class="mr-2 font-semibold text-fg-strong text-sm">Live Resources</h2>
+        <button type="button" @click="providerFilter.set('all')" class="px-2.5 py-1 font-medium text-xs border rounded-control transition-colors" :class="providerFilter() === 'all' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line hover:text-fg-strong'">All</button>
+        <button type="button" @click="providerFilter.set('aws')" class="px-2.5 py-1 font-medium text-xs border rounded-control transition-colors" :class="providerFilter() === 'aws' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line hover:text-fg-strong'">AWS</button>
+        <button type="button" @click="providerFilter.set('gcp')" class="px-2.5 py-1 font-medium text-xs border rounded-control transition-colors" :class="providerFilter() === 'gcp' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line hover:text-fg-strong'">Google Cloud</button>
+        <button type="button" @click="providerFilter.set('hetzner')" class="px-2.5 py-1 font-medium text-xs border rounded-control transition-colors" :class="providerFilter() === 'hetzner' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line hover:text-fg-strong'">Hetzner</button>
+        <button type="button" @click="statusFilter.set(statusFilter() === 'degraded' ? 'all' : 'degraded')" class="px-2.5 py-1 font-medium text-xs border rounded-control transition-colors" :class="statusFilter() === 'degraded' ? 'bg-danger/15 text-danger border-danger/40' : 'bg-surface text-fg-muted border-line hover:text-fg-strong'">Degraded only</button>
+      </div>
+      <div class="flex gap-2 items-center">
+        <input
+          type="search"
+          placeholder="Filter name, region, IP..."
+          :value="searchQuery()"
+          @input="searchQuery.set($event.target.value)"
+          class="px-3 py-1.5 w-56 text-fg-strong text-xs bg-surface border border-line rounded-control focus:border-accent focus:outline-none"
+        />
+        <a href="/dashboard/compute" class="font-medium text-accent text-xs hover:underline">All compute &rarr;</a>
+      </div>
+    </div>
+
+    <div :show="inspectedNode() !== null" class="p-4 bg-surface/90 border-b border-line">
+      <template :if="inspectedNode()">
+        <div class="flex flex-wrap gap-4 items-start justify-between">
+          <div>
+            <div class="flex gap-2 items-center">
+              <span class="font-semibold text-base text-fg-strong" :text="inspectedNode().name"></span>
+              <span class="px-2 py-0.5 font-mono text-[11px] uppercase bg-panel border border-line rounded-pill" :text="`${inspectedNode().provider} · ${inspectedNode().region}`"></span>
+              <span class="font-mono text-fg-muted text-xs" :text="`CPU ${inspectedNode().cpuPct}% · Mem ${inspectedNode().memPct}%`"></span>
+            </div>
+            <p class="mt-1 font-mono text-fg-muted text-xs" :text="`${inspectedNode().kind} · ${inspectedNode().instanceType || (inspectedNode().diskGb + ' GB')} · ${inspectedNode().ipv4 || 'private endpoint'} · ${inspectedNode().monthlyLabel}/mo`"></p>
+            <div class="flex flex-wrap gap-2 items-center mt-2.5">
+              <code class="px-2.5 py-1 font-mono text-fg-strong text-xs bg-panel border border-line rounded-control" :text="inspectedNode().connectCmd"></code>
+              <button type="button" @click="copyConnectCommand(inspectedNode().connectCmd)" class="px-2.5 py-1 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Copy SSH / SSM</button>
+              <span :show="copyNotice() !== ''" class="font-medium text-success text-xs" :text="copyNotice()"></span>
+            </div>
+          </div>
+          <button type="button" @click="inspectedId.set('')" class="px-2 py-1 text-fg-muted text-xs hover:text-fg-strong bg-panel border border-line rounded-control">Close</button>
+        </div>
+      </template>
+    </div>
+
     <div class="overflow-x-auto">
       <table class="w-full text-left text-sm">
         <thead class="text-fg-muted text-xs tracking-wider uppercase bg-surface border-b border-line">
@@ -115,7 +291,11 @@ const rows = snap.resources.map(r => ({
         </thead>
         <tbody class="divide-line divide-y">
           @foreach(rows as r)
-            <tr class="hover:bg-surface/60 transition-colors">
+            <tr
+              @click="inspectNode('{{ r.id }}')"
+              :show="(providerFilter() === 'all' || providerFilter() === '{{ r.provider }}') && (statusFilter() === 'all' || statusFilter() === '{{ r.status }}') && (!searchQuery().trim() || '{{ r.name }} {{ r.provider }} {{ r.kind }} {{ r.region }} {{ r.city }} {{ r.ipv4 }} {{ r.instanceType }}'.toLowerCase().includes(searchQuery().trim().toLowerCase()))"
+              class="hover:bg-surface/60 transition-colors cursor-pointer"
+            >
               <td class="px-4 py-3">
                 <div class="font-medium text-fg-strong">{{ r.name }}</div>
                 <div class="font-mono text-fg-muted text-xs">{{ r.kind }} · {{ r.status }}</div>
