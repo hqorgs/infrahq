@@ -14,15 +14,25 @@ const plans = INFRA_PLAN_LIST.map(p => ({
 }))
 </script>
 
+<script client>
+const billing = state<'monthly' | 'annual'>('annual')
+</script>
+
 @section('content')
-<section class="mx-auto px-4 py-16 sm:px-6 max-w-7xl">
-  <div class="space-y-3 max-w-2xl">
-    <p class="font-mono text-accent text-xs tracking-wider uppercase">No per-host surprise invoices</p>
-    <h1 class="font-bold text-4xl text-fg-strong tracking-tight">Simple plans for every fleet size.</h1>
-    <p class="text-base text-fg-muted">Run the MIT open-source repository on your own infrastructure at zero license cost, or let us host polling, retention, and incident routing.</p>
+<section class="flex flex-col gap-12 mx-auto px-4 py-16 sm:px-6 max-w-7xl">
+  <div class="flex flex-wrap gap-6 items-end justify-between">
+    <div class="flex flex-col gap-3 max-w-2xl">
+      <p class="font-mono text-accent text-xs tracking-wider uppercase">No per-host surprise invoices</p>
+      <h1 class="font-bold text-4xl text-fg-strong tracking-tight">Simple plans for every fleet size.</h1>
+      <p class="text-base text-fg-muted">Run the MIT open-source repository on your own infrastructure at zero license cost, or let us host polling, retention, and incident routing.</p>
+    </div>
+    <div class="inline-flex p-1 bg-panel border border-line rounded-control">
+      <button type="button" @click="billing.set('monthly')" class="px-3.5 py-1.5 font-semibold text-xs rounded transition-colors" :class="billing() === 'monthly' ? 'bg-accent-solid text-accent-ink' : 'text-fg-muted hover:text-fg-strong'">Monthly</button>
+      <button type="button" @click="billing.set('annual')" class="px-3.5 py-1.5 font-semibold text-xs rounded transition-colors" :class="billing() === 'annual' ? 'bg-accent-solid text-accent-ink' : 'text-fg-muted hover:text-fg-strong'">Annual (Save 20%)</button>
+    </div>
   </div>
 
-  <div class="grid gap-6 grid-cols-1 md:grid-cols-2 lg:grid-cols-4 mt-12">
+  <div class="grid gap-6 grid-cols-1 md:grid-cols-2 lg:grid-cols-4">
     @foreach(plans as plan)
       <div class="rounded-panel border p-6 flex flex-col justify-between bg-panel {{ plan.highlighted ? 'border-accent shadow-md ring-1 ring-accent/30' : 'border-line' }}">
         <div>
@@ -34,10 +44,10 @@ const plans = INFRA_PLAN_LIST.map(p => ({
           </div>
           <p class="mt-2 min-h-[2.5rem] text-fg-muted text-sm">{{ plan.tagline }}</p>
           <div class="flex gap-1 items-baseline mt-5">
-            <span class="font-bold tabular-nums text-3xl text-fg-strong">{{ plan.priceLabel }}</span>
+            <span class="font-bold tabular-nums text-3xl text-fg-strong" :text="billing() === 'annual' ? '{{ plan.annualLabel }}' : '{{ plan.priceLabel }}'">{{ plan.annualLabel }}</span>
             <span class="text-fg-muted text-xs">{{ plan.monthlyCents === 0 ? 'forever (MIT)' : '/ month' }}</span>
           </div>
-          <ul class="mt-6 space-y-2.5 text-fg-muted text-sm">
+          <ul class="flex flex-col gap-2.5 mt-6 text-fg-muted text-sm">
             <li class="flex gap-2 items-center"><i class="h-4 w-4 text-success i-hugeicons-checkmark-circle-02"></i> Up to {{ plan.maxCloudAccounts }} cloud accounts</li>
             <li class="flex gap-2 items-center"><i class="h-4 w-4 text-success i-hugeicons-checkmark-circle-02"></i> {{ plan.maxResources.toLocaleString() }} tracked resources</li>
             <li class="flex gap-2 items-center"><i class="h-4 w-4 text-success i-hugeicons-checkmark-circle-02"></i> {{ plan.metricRetentionDays }}-day metric retention</li>
@@ -46,13 +56,28 @@ const plans = INFRA_PLAN_LIST.map(p => ({
           </ul>
         </div>
         <a
-          href="/dashboard"
+          href="{{ plan.monthlyCents === 0 ? 'https://github.com/hqorgs/infrahq' : '/dashboard' }}"
           class="mt-8 block text-center py-2.5 px-4 text-sm font-semibold rounded-control transition-colors {{ plan.highlighted ? 'bg-accent-solid text-accent-ink hover:bg-accent-solid-hover' : 'border border-line-strong bg-surface text-fg-strong hover:bg-surface-raised' }}"
         >
           {{ plan.monthlyCents === 0 ? 'Self-Host on GitHub' : 'Start 14-Day Trial' }}
         </a>
       </div>
     @endforeach
+  </div>
+
+  <div class="grid gap-4 grid-cols-1 md:grid-cols-3 pt-4 border-line border-t">
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <h3 class="font-semibold text-fg-strong text-sm">Do I need to install agents on servers?</h3>
+      <p class="mt-1.5 leading-relaxed text-fg-muted text-xs">No. InfraHQ polls AWS CloudWatch, GCP Cloud Monitoring, and Hetzner Cloud Metrics via read-only API credentials powered by `@stacksjs/ts-cloud`.</p>
+    </div>
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <h3 class="font-semibold text-fg-strong text-sm">Is the macOS app included on every plan?</h3>
+      <p class="mt-1.5 leading-relaxed text-fg-muted text-xs">Yes, including the free MIT self-hosted tier. Install anytime with `pantry install infrahq.org` or download the Apple-notarized `.dmg` from GitHub Releases.</p>
+    </div>
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <h3 class="font-semibold text-fg-strong text-sm">How are cloud credentials protected?</h3>
+      <p class="mt-1.5 leading-relaxed text-fg-muted text-xs">Read-only by default, envelope-encrypted at rest with AES-256-GCM keyed from `APP_KEY`, and write operations require explicit Stacks team RBAC (`team:owner,admin,operator`).</p>
+    </div>
   </div>
 </section>
 @endsection

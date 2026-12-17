@@ -177,6 +177,17 @@ async function probeSelectedResource(r: FleetResource): Promise<void> {
   }
 }
 
+async function copySpendCsv(): Promise<void> {
+  try {
+    const res = await fetch('/api/export/spend.csv')
+    const csv = await res.text()
+    await copyText(csv, 'Monthly Spend CSV')
+  }
+  catch {
+    showToast('Could not export CSV')
+  }
+}
+
 async function refreshFleet(): Promise<void> {
   loading.set(true)
   try {
@@ -281,7 +292,7 @@ onMount(() => {
     </View>
 
     <View class="flex-col gap-[6px]">
-      <Text class="px-[6px] text-[10px]" style="color: #ffffff78" :text="'v1.0.0-rc.2 · Read-Only Default'" />
+      <Text class="px-[6px] text-[10px]" style="color: #ffffff78" :text="'v1.0.0-rc.3 · Read-Only Default'" />
       <Pressable @click="refreshFleet()" class="items-center justify-center h-[32px] rounded-[8px]" style="background-color: #D97706">
         <Text class="font-semibold text-[12px]" style="color: #FFFFFF" :text="loading() ? 'Syncing...' : 'Refresh Fleet'" />
       </Pressable>
@@ -353,7 +364,12 @@ onMount(() => {
     </View>
 
     <View :if="activeSection() === 'spend'" class="flex-1 flex-col gap-[10px]">
-      <Text class="font-bold text-[15px]" style="color: #F8FAFC" :text="'Multi-Cloud Monthly Spend Breakdown'" />
+      <View class="flex-row items-center justify-between">
+        <Text class="font-bold text-[15px]" style="color: #F8FAFC" :text="'Multi-Cloud Monthly Spend Breakdown'" />
+        <Pressable @click="copySpendCsv()" class="px-[10px] py-[6px] rounded-[7px]" style="background-color: #252A35">
+          <Text class="font-semibold text-[11px]" style="color: #FCD34D" :text="'Copy Spend CSV'" />
+        </Pressable>
+      </View>
       <View class="flex-row items-center justify-between p-[14px] rounded-[10px]" style="background-color: #171A21">
         <Text class="font-semibold text-[13px]" style="color: #FCD34D" :text="'Amazon Web Services (AWS)'" />
         <Text class="font-bold text-[14px]" style="color: #F8FAFC" :text="awsSpend()" />
@@ -403,7 +419,12 @@ onMount(() => {
     </View>
 
     <View :if="activeSection() === 'creds'" class="flex-1 flex-col gap-[10px]">
-      <Text class="font-bold text-[15px]" style="color: #F8FAFC" :text="'Local Machine Cloud Credentials (Read-Only)'" />
+      <View class="flex-row items-center justify-between">
+        <Text class="font-bold text-[15px]" style="color: #F8FAFC" :text="'Local Machine Cloud Credentials (Read-Only)'" />
+        <Pressable @click="copyText('https://infrahq.org/api/mcp', 'MCP endpoint URL')" class="px-[10px] py-[6px] rounded-[7px]" style="background-color: #252A35">
+          <Text class="font-semibold text-[11px]" style="color: #93C5FD" :text="'Copy MCP URL'" />
+        </Pressable>
+      </View>
       <ScrollView class="flex-1">
         <View class="flex-col gap-[8px]">
           <View :for="p in localProfiles()" :key="p.provider + '-' + p.label" class="flex-col gap-[2px] p-[12px] rounded-[10px]" style="background-color: #171A21">

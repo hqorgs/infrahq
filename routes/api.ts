@@ -1,44 +1,21 @@
+import type { StoredAccountRecord, WebhookChannelRecord } from '../app/Support/state-store'
 import { response, route } from '@stacksjs/router'
 import { INFRA_PLAN_LIST } from '../app/Billing/limits'
 import { compareDatadogMonthlyBill, compareMultiCloudCost, exportSpendCsv, getFleetSnapshot } from '../app/Services/InfraInventoryService'
 import { encryptSecretJson } from '../app/Support/crypto'
+import {
+  getBudgetSettings,
+  getOverrideMap,
+  insertStoredAccount,
+  insertWebhook,
+  listStoredAccounts,
+  listWebhooks,
+  markWebhookTested,
+  saveBudgetSettings,
+  setOverride,
+} from '../app/Support/state-store'
 
-interface StoredAccount {
-  id: string
-  provider: 'aws' | 'gcp' | 'hetzner' | 'cloudflare' | 'ssh'
-  label: string
-  region: string
-  allowWriteActions: boolean
-  encryptedCreds: string
-  status: 'connected'
-  createdAt: string
-}
-
-interface WebhookChannel {
-  id: string
-  channel: 'slack' | 'discord' | 'pagerduty' | 'webhook'
-  label: string
-  targetMasked: string
-  events: string[]
-  lastTestedAt?: string
-}
-
-const connectedAccounts: StoredAccount[] = [
-  { id: 'acc-aws-1', provider: 'aws', label: 'stacks-prod', region: 'us-east-1', allowWriteActions: false, encryptedCreds: 'v1.vault', status: 'connected', createdAt: '2026-12-01T00:00:00Z' },
-  { id: 'acc-gcp-1', provider: 'gcp', label: 'stacks-ai', region: 'us-central1', allowWriteActions: false, encryptedCreds: 'v1.vault', status: 'connected', createdAt: '2026-12-04T00:00:00Z' },
-  { id: 'acc-hetz-1', provider: 'hetzner', label: 'stacks-eu', region: 'fsn1', allowWriteActions: false, encryptedCreds: 'v1.vault', status: 'connected', createdAt: '2026-12-08T00:00:00Z' },
-]
-
-const webhooks: WebhookChannel[] = [
-  { id: 'wh-slack-ops', channel: 'slack', label: '#ops-alerts', targetMasked: 'https://hooks.slack.com/services/T00***/B00***/***', events: ['alert.critical', 'budget.80pct'] },
-]
-
-const alertStatusOverrides = new Map<string, 'open' | 'acknowledged' | 'resolved'>()
-const postureStatusOverrides = new Map<string, 'open' | 'fixed' | 'muted'>()
-let monthlyBudgetUsd = 1000
-let budgetAlertPct = 80
-
-route.get('/health', () => response.json({ ok: true, service: 'infrahq', version: '1.0.0-rc.2' }))
+route.get('/health', () => response.json({ ok: true, service: 'infrahq', version: '1.0.0-rc.3', storage: 'sqlite-wal' }))
 
 route.get('/plans', () => response.json({ data: INFRA_PLAN_LIST }))
 
@@ -49,13 +26,15 @@ route.get('/overview', async (request: any) => {
     region: request?.get?.('region') ?? undefined,
     query: request?.get?.('q') ?? undefined,
   })
+  const alertOverrides = getOverrideMap('alert')
+  const postureOverrides = getOverrideMap('posture')
   const alerts = snapshot.alerts.map(a => ({
     ...a,
-    status: alertStatusOverrides.get(a.id) ?? a.status,
+    status: (alertOverrides.get(a.id) as 'open' | 'acknowledged' | 'resolved' | undefined) ?? a.status,
   }))
   const posture = snapshot.posture.map(p => ({
     ...p,
-    status: postureStatusOverrides.get(p.id) ?? 'open',
+    status: (postureOverrides.get(p.id) as 'open' | 'fixed' | 'muted' | undefined) ?? 'open',
   }))
   const activePosture = posture.filter(p => p.status === 'open')
   const crit = activePosture.filter(p => p.severity === 'critical').length
@@ -66,7 +45,7 @@ route.get('/overview', async (request: any) => {
       ...snapshot,
       alerts,
       posture,
-      budget: { monthlyBudgetUsd, budgetAlertPct },
+      budget: getBudgetSettings(),
       totals: {
         ...snapshot.totals,
         postureScore,
@@ -117,7 +96,7 @@ route.get('/spend', async () => {
       mtdSpendCents: snapshot.totals.mtdSpendCents,
       projectedSpendCents: snapshot.totals.projectedSpendCents,
       potentialSavingsCents: snapshot.totals.potentialSavingsCents,
-      budget: { monthlyBudgetUsd, budgetAlertPct },
+      budget: getBudgetSettings(),
       byProvider: snapshot.byProvider,
       services: snapshot.spend,
       daily: snapshot.dailySpend,
@@ -125,13 +104,17 @@ route.get('/spend', async () => {
   })
 })
 
-route.get('/budgets', () => response.json({ data: { monthlyBudgetUsd, budgetAlertPct } }))
+route.get('/budgets', () => response.json({ data: getBudgetSettings() }))
 
 route.post('/budgets', (request: any) => {
   const body = (typeof request?.all === 'function' ? request.all() : {}) as Record<string, any>
-  monthlyBudgetUsd = Math.max(50, Math.min(500_000, Number(body.monthlyBudgetUsd ?? monthlyBudgetUsd)))
-  budgetAlertPct = Math.max(25, Math.min(100, Number(body.budgetAlertPct ?? budgetAlertPct)))
-  return response.json({ ok: true, data: { monthlyBudgetUsd, budgetAlertPct } })
+  const cur = getBudgetSettings()
+  const next = {
+    monthlyBudgetUsd: Math.max(50, Math.min(500_000, Number(body.monthlyBudgetUsd ?? cur.monthlyBudgetUsd))),
+    budgetAlertPct: Math.max(25, Math.min(100, Number(body.budgetAlertPct ?? cur.budgetAlertPct))),
+  }
+  saveBudgetSettings(next)
+  return response.json({ ok: true, data: next })
 })
 
 route.get('/export/spend.csv', async () => {
@@ -147,9 +130,10 @@ route.get('/export/spend.csv', async () => {
 
 route.get('/posture', async () => {
   const snapshot = await getFleetSnapshot()
+  const overrides = getOverrideMap('posture')
   const findings = snapshot.posture.map(p => ({
     ...p,
-    status: postureStatusOverrides.get(p.id) ?? 'open',
+    status: (overrides.get(p.id) as 'open' | 'fixed' | 'muted' | undefined) ?? 'open',
   }))
   const active = findings.filter(f => f.status === 'open')
   const crit = active.filter(f => f.severity === 'critical').length
@@ -165,9 +149,10 @@ route.post('/posture/{id}/status', async (request: any) => {
   if (!['open', 'fixed', 'muted'].includes(status)) {
     return response.json({ ok: false, error: 'Invalid status' }, 400)
   }
-  postureStatusOverrides.set(id, status)
+  setOverride('posture', id, status)
   const snapshot = await getFleetSnapshot()
-  const active = snapshot.posture.filter(p => (postureStatusOverrides.get(p.id) ?? 'open') === 'open')
+  const overrides = getOverrideMap('posture')
+  const active = snapshot.posture.filter(p => (overrides.get(p.id) ?? 'open') === 'open')
   const crit = active.filter(f => f.severity === 'critical').length
   const high = active.filter(f => f.severity === 'high').length
   const score = Math.max(0, 100 - crit * 14 - high * 8 - active.length * 2)
@@ -176,9 +161,10 @@ route.post('/posture/{id}/status', async (request: any) => {
 
 route.get('/export/posture.json', async () => {
   const snapshot = await getFleetSnapshot()
+  const overrides = getOverrideMap('posture')
   const findings = snapshot.posture.map(p => ({
     ...p,
-    status: postureStatusOverrides.get(p.id) ?? 'open',
+    status: overrides.get(p.id) ?? 'open',
   }))
   return new Response(JSON.stringify({
     exportedAt: new Date().toISOString(),
@@ -196,27 +182,28 @@ route.get('/export/posture.json', async () => {
 
 route.get('/alerts', async () => {
   const snapshot = await getFleetSnapshot()
+  const overrides = getOverrideMap('alert')
   const alerts = snapshot.alerts.map(a => ({
     ...a,
-    status: alertStatusOverrides.get(a.id) ?? a.status,
+    status: (overrides.get(a.id) as 'open' | 'acknowledged' | 'resolved' | undefined) ?? a.status,
   }))
   return response.json({ data: alerts })
 })
 
 route.post('/alerts/{id}/ack', (request: any) => {
   const id = String(request?.param?.('id') || request?.params?.id || 'inc-101')
-  alertStatusOverrides.set(id, 'acknowledged')
+  setOverride('alert', id, 'acknowledged')
   return response.json({ ok: true, id, status: 'acknowledged' })
 })
 
 route.post('/alerts/{id}/resolve', (request: any) => {
   const id = String(request?.param?.('id') || request?.params?.id || 'inc-101')
-  alertStatusOverrides.set(id, 'resolved')
+  setOverride('alert', id, 'resolved')
   return response.json({ ok: true, id, status: 'resolved' })
 })
 
 route.get('/accounts', () => response.json({
-  data: connectedAccounts.map(acc => ({
+  data: listStoredAccounts().map(acc => ({
     id: acc.id,
     provider: acc.provider,
     label: acc.label,
@@ -229,14 +216,14 @@ route.get('/accounts', () => response.json({
 
 route.post('/accounts', (request: any) => {
   const body = (typeof request?.all === 'function' ? request.all() : {}) as Record<string, any>
-  const provider = String(body.provider || 'hetzner') as StoredAccount['provider']
+  const provider = String(body.provider || 'hetzner') as StoredAccountRecord['provider']
   const label = String(body.label || body.name || `${provider}-account`).trim()
   const region = String(body.region || (provider === 'hetzner' ? 'fsn1' : provider === 'gcp' ? 'us-central1' : 'us-east-1'))
   const encryptedCreds = encryptSecretJson({
     provider,
     credential: String(body.credential || 'read-only-placeholder'),
   })
-  const account: StoredAccount = {
+  const account: StoredAccountRecord = {
     id: `acc-${provider}-${Date.now()}`,
     provider,
     label,
@@ -246,7 +233,7 @@ route.post('/accounts', (request: any) => {
     status: 'connected',
     createdAt: new Date().toISOString(),
   }
-  connectedAccounts.push(account)
+  insertStoredAccount(account)
   return response.json({
     ok: true,
     data: {
@@ -261,34 +248,35 @@ route.post('/accounts', (request: any) => {
   }, 201)
 })
 
-route.get('/webhooks', () => response.json({ data: webhooks }))
+route.get('/webhooks', () => response.json({ data: listWebhooks() }))
 
 route.post('/webhooks', (request: any) => {
   const body = (typeof request?.all === 'function' ? request.all() : {}) as Record<string, any>
-  const channel = String(body.channel || 'slack') as WebhookChannel['channel']
+  const channel = String(body.channel || 'slack') as WebhookChannelRecord['channel']
   const label = String(body.label || `#${channel}-alerts`).trim()
   const url = String(body.url || '').trim()
   if (!url.startsWith('https://')) {
     return response.json({ ok: false, error: 'Webhook URL must use https://' }, 400)
   }
   const masked = `${url.slice(0, Math.min(34, url.length))}***`
-  const item: WebhookChannel = {
+  const item: WebhookChannelRecord = {
     id: `wh-${Date.now().toString(36)}`,
     channel,
     label,
     targetMasked: masked,
     events: Array.isArray(body.events) && body.events.length ? body.events.map(String) : ['alert.critical', 'budget.80pct'],
   }
-  webhooks.push(item)
+  insertWebhook(item)
   return response.json({ ok: true, data: item }, 201)
 })
 
 route.post('/webhooks/{id}/test', (request: any) => {
   const id = String(request?.param?.('id') || request?.params?.id || '')
-  const item = webhooks.find(w => w.id === id)
-  if (!item) return response.json({ ok: false, error: 'Webhook not found' }, 404)
-  item.lastTestedAt = new Date().toISOString()
-  return response.json({ ok: true, id: item.id, deliveredAt: item.lastTestedAt })
+  const deliveredAt = new Date().toISOString()
+  if (!markWebhookTested(id, deliveredAt)) {
+    return response.json({ ok: false, error: 'Webhook not found' }, 404)
+  }
+  return response.json({ ok: true, id, deliveredAt })
 })
 
 route.post('/tools/cost-compare', async (request: any) => {
@@ -315,7 +303,7 @@ route.post('/tools/datadog-compare', (request: any) => {
 
 route.get('/openapi.json', () => response.json({
   openapi: '3.1.0',
-  info: { title: 'InfraHQ API', version: '1.0.0-rc.2', description: 'Unified multi-cloud monitoring API across AWS, Google Cloud, and Hetzner.' },
+  info: { title: 'InfraHQ API', version: '1.0.0-rc.3', description: 'Unified multi-cloud monitoring API across AWS, Google Cloud, and Hetzner (SQLite WAL backed).' },
   servers: [{ url: 'https://infrahq.org/api' }],
   paths: {
     '/health': { get: { summary: 'Service health check' } },
@@ -323,6 +311,7 @@ route.get('/openapi.json', () => response.json({
     '/resources': { get: { summary: 'Filterable multi-cloud inventory' } },
     '/resources/{id}/action': { post: { summary: 'RBAC-gated operator action (healthcheck, snapshot, reboot)' } },
     '/spend': { get: { summary: 'Daily and per-service USD cloud spend' } },
+    '/budgets': { get: { summary: 'Read monthly budget guardrail' }, post: { summary: 'Save monthly budget guardrail' } },
     '/export/spend.csv': { get: { summary: 'Download RFC-4180 monthly spend CSV' } },
     '/posture': { get: { summary: 'Cross-cloud security & cost posture findings' } },
     '/posture/{id}/status': { post: { summary: 'Mark posture finding fixed, muted, or open' } },
@@ -382,16 +371,17 @@ route.post('/mcp', async (request: any) => {
     if (toolName === 'remediate_posture' && body.params?.arguments?.id) {
       const targetId = String(body.params.arguments.id)
       const nextStatus = (body.params.arguments.status as 'open' | 'fixed' | 'muted') || 'fixed'
-      postureStatusOverrides.set(targetId, nextStatus)
+      setOverride('posture', targetId, nextStatus)
     }
+    const postureOverrides = getOverrideMap('posture')
     const payload = toolName === 'spend_breakdown'
-      ? { totals: snap.totals, budget: { monthlyBudgetUsd, budgetAlertPct }, byProvider: snap.byProvider, services: snap.spend }
+      ? { totals: snap.totals, budget: getBudgetSettings(), byProvider: snap.byProvider, services: snap.spend }
       : toolName === 'posture_findings'
-        ? { score: snap.totals.postureScore, findings: snap.posture.map(p => ({ ...p, status: postureStatusOverrides.get(p.id) ?? 'open' })) }
+        ? { score: snap.totals.postureScore, findings: snap.posture.map(p => ({ ...p, status: postureOverrides.get(p.id) ?? 'open' })) }
         : toolName === 'remediate_posture'
           ? { ok: true, id: body.params?.arguments?.id, status: body.params?.arguments?.status || 'fixed' }
           : toolName === 'connected_accounts'
-            ? { accounts: connectedAccounts.map(a => ({ id: a.id, provider: a.provider, label: a.label, region: a.region, allowWriteActions: a.allowWriteActions, status: a.status })) }
+            ? { accounts: listStoredAccounts().map(a => ({ id: a.id, provider: a.provider, label: a.label, region: a.region, allowWriteActions: a.allowWriteActions, status: a.status })) }
             : { totals: snap.totals, byProvider: snap.byProvider, resources: snap.resources }
 
     return response.json({

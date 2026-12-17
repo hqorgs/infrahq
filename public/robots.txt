@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /api/accounts
+Disallow: /api/webhooks
+
+Sitemap: https://infrahq.org/sitemap.xml

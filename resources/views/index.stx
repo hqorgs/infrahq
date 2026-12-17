@@ -19,6 +19,39 @@ const projectedFormatted = formatUsdCents(snap.totals.projectedSpendCents)
 const savingsFormatted = formatUsdCents(snap.totals.potentialSavingsCents)
 </script>
 
+<script client>
+const mcpOutput = state('')
+const mcpBusy = state(false)
+const copiedInstall = state(false)
+
+async function runMcpDemo(tool: string) {
+  mcpBusy.set(true)
+  try {
+    const res = await fetch('/api/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: {} } }),
+    })
+    const data = await res.json()
+    mcpOutput.set(data.result?.content?.[0]?.text || JSON.stringify(data, null, 2))
+  }
+  finally {
+    mcpBusy.set(false)
+  }
+}
+
+async function copyInstall() {
+  try {
+    await navigator.clipboard.writeText('pantry install infrahq.org')
+    copiedInstall.set(true)
+    setTimeout(() => copiedInstall.set(false), 2000)
+  }
+  catch {
+    copiedInstall.set(true)
+  }
+}
+</script>
+
 @section('content')
 <section class="overflow-hidden relative border-b border-line">
   <div class="mx-auto pb-20 pt-16 px-4 sm:px-6 lg:pb-24 lg:pt-24 max-w-7xl">
@@ -46,6 +79,10 @@ const savingsFormatted = formatUsdCents(snap.totals.potentialSavingsCents)
           <i class="h-4 w-4 i-hugeicons-apple"></i>
           <span>Download Mac App</span>
         </a>
+        <button type="button" @click="copyInstall()" class="inline-flex gap-2 items-center px-3.5 py-2 font-mono text-fg-muted text-xs hover:text-fg-strong bg-surface border border-line rounded-control transition-colors">
+          <span>pantry install infrahq.org</span>
+          <span class="text-accent" :text="copiedInstall() ? 'Copied' : 'Copy'">Copy</span>
+        </button>
       </div>
     </div>
 
@@ -135,7 +172,22 @@ const savingsFormatted = formatUsdCents(snap.totals.potentialSavingsCents)
   </div>
 </section>
 
-<section class="mx-auto pb-8 px-4 sm:px-6 max-w-7xl">
+<section class="flex flex-col gap-8 mx-auto pb-8 px-4 sm:px-6 max-w-7xl">
+  <div class="p-6 sm:p-8 bg-panel border border-line rounded-panel">
+    <div class="flex flex-wrap gap-4 items-center justify-between mb-4">
+      <div>
+        <p class="font-mono text-accent text-xs uppercase">Built-in MCP Server (/api/mcp)</p>
+        <h2 class="mt-1 font-bold text-fg-strong text-xl">Query your AWS, GCP, and Hetzner fleet from AI coding agents</h2>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" @click="runMcpDemo('fleet_overview')" :disabled="mcpBusy()" class="px-3 py-1.5 font-mono text-xs bg-surface hover:bg-accent-soft border border-line rounded-control">fleet_overview</button>
+        <button type="button" @click="runMcpDemo('spend_breakdown')" :disabled="mcpBusy()" class="px-3 py-1.5 font-mono text-xs bg-surface hover:bg-accent-soft border border-line rounded-control">spend_breakdown</button>
+        <button type="button" @click="runMcpDemo('posture_findings')" :disabled="mcpBusy()" class="px-3 py-1.5 font-mono text-xs bg-surface hover:bg-accent-soft border border-line rounded-control">posture_findings</button>
+      </div>
+    </div>
+    <pre class="overflow-x-auto p-4 max-h-56 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control" :text="mcpOutput() || 'Click any MCP tool above to execute a live JSON-RPC 2.0 call against /api/mcp'"></pre>
+  </div>
+
   <div class="flex flex-col gap-6 items-start justify-between lg:flex-row lg:items-center p-8 sm:p-10 bg-panel border border-line rounded-panel">
     <div class="space-y-2 max-w-xl">
       <h2 class="font-bold text-2xl text-fg-strong tracking-tight">Self-host under MIT or launch in minutes.</h2>

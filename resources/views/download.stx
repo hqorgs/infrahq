@@ -5,7 +5,7 @@ const pageTitle = 'InfraHQ for macOS'
 const pageDescription = 'Notarized pure-native macOS desktop app for InfraHQ built on Craft AppKit and STX. Zero Electron, zero WebView, live on Pantry and GitHub Releases.'
 const canonicalPath = '/download'
 const navActive = '/download'
-const releaseVersion = '1.0.0-rc.2'
+const releaseVersion = '1.0.0-rc.3'
 const dmgUrl = `https://github.com/hqorgs/infrahq/releases/download/v${releaseVersion}/InfraHQ-${releaseVersion}-darwin-arm64.dmg`
 </script>
 

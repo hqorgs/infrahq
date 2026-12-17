@@ -1,15 +1,10 @@
 @extends('layouts/default')
 
 <script server>
-import { formatUsdCents } from '../../app/Billing/limits'
-import { compareMultiCloudCost } from '../../app/Services/InfraInventoryService'
-
 const pageTitle = 'AWS vs Google Cloud vs Hetzner Cost Calculator'
-const pageDescription = 'Interactive monthly compute, SSD, and egress cost comparison across AWS, Google Cloud, and Hetzner Cloud.'
+const pageDescription = 'Interactive monthly compute, SSD, and egress cost comparison across AWS, Google Cloud, and Hetzner Cloud with provisioning CLI commands.'
 const canonicalPath = '/tools/cloud-cost-compare'
 const navActive = '/tools/cloud-cost-compare'
-
-const initialEstimates = compareMultiCloudCost({ vcpus: 8, memoryGb: 32, diskGb: 250, egressTb: 5 })
 </script>
 
 <script client>
@@ -17,6 +12,14 @@ const vcpus = state(8)
 const memoryGb = state(32)
 const diskGb = state(250)
 const egressTb = state(5)
+const copiedCli = state('')
+
+function applyPreset(v: number, m: number, d: number, e: number) {
+  vcpus.set(v)
+  memoryGb.set(m)
+  diskGb.set(d)
+  egressTb.set(e)
+}
 
 const estimates = derived(() => {
   const v = vcpus()
@@ -26,81 +29,146 @@ const estimates = derived(() => {
   const hetzCompute = Math.round(v * 3.4 + m * 0.95)
   const hetzStorage = Math.round(d * 0.052)
   const hetzEgress = Math.round(Math.max(0, e - 20) * 1.1)
+  const hetzTier = v <= 4 ? 'cax21' : v <= 8 ? 'cax31' : 'cax41'
 
   const gcpCompute = Math.round(v * 22.8 + m * 3.1)
   const gcpStorage = Math.round(d * 0.1)
   const gcpEgress = Math.round(e * 85)
+  const gcpTier = v <= 4 ? 'e2-standard-4' : v <= 8 ? 'n2-standard-8' : 'n2-standard-16'
 
   const awsCompute = Math.round(v * 23.5 + m * 3.2)
   const awsStorage = Math.round(d * 0.08)
   const awsEgress = Math.round(e * 90)
+  const awsTier = v <= 4 ? 'm7g.xlarge' : v <= 8 ? 'm7g.2xlarge' : 'r8g.4xlarge'
+
+  const hetzTotal = hetzCompute + hetzStorage + hetzEgress
+  const gcpTotal = gcpCompute + gcpStorage + gcpEgress
+  const awsTotal = awsCompute + awsStorage + awsEgress
+  const maxTotal = Math.max(1, hetzTotal, gcpTotal, awsTotal)
 
   return [
-    { name: 'Hetzner Cloud', color: '#ef4444', compute: hetzCompute, storage: hetzStorage, egress: hetzEgress, total: hetzCompute + hetzStorage + hetzEgress },
-    { name: 'Google Cloud', color: '#3b82f6', compute: gcpCompute, storage: gcpStorage, egress: gcpEgress, total: gcpCompute + gcpStorage + gcpEgress },
-    { name: 'AWS', color: '#f59e0b', compute: awsCompute, storage: awsStorage, egress: awsEgress, total: awsCompute + awsStorage + awsEgress },
+    {
+      id: 'hetzner',
+      name: 'Hetzner Cloud',
+      tier: hetzTier,
+      compute: hetzCompute,
+      storage: hetzStorage,
+      egress: hetzEgress,
+      total: hetzTotal,
+      barPct: Math.max(6, Math.round((hetzTotal / maxTotal) * 100)),
+      cli: `hcloud server create --name prod-node --type ${hetzTier} --location fsn1 --image ubuntu-24.04`,
+    },
+    {
+      id: 'gcp',
+      name: 'Google Cloud',
+      tier: gcpTier,
+      compute: gcpCompute,
+      storage: gcpStorage,
+      egress: gcpEgress,
+      total: gcpTotal,
+      barPct: Math.max(6, Math.round((gcpTotal / maxTotal) * 100)),
+      cli: `gcloud compute instances create prod-node --machine-type=${gcpTier} --zone=us-central1-a --boot-disk-size=${d}GB`,
+    },
+    {
+      id: 'aws',
+      name: 'AWS',
+      tier: awsTier,
+      compute: awsCompute,
+      storage: awsStorage,
+      egress: awsEgress,
+      total: awsTotal,
+      barPct: Math.max(6, Math.round((awsTotal / maxTotal) * 100)),
+      cli: `aws ec2 run-instances --instance-type ${awsTier} --region us-east-1 --count 1`,
+    },
   ]
 })
+
+const annualDeltaVsAws = derived(() => {
+  const list = estimates()
+  const hetz = list[0]?.total || 0
+  const aws = list[2]?.total || 0
+  return Math.max(0, (aws - hetz) * 12)
+})
+
+async function copyProvisionCli(cmd: string, label: string) {
+  try {
+    await navigator.clipboard.writeText(cmd)
+    copiedCli.set(`Copied ${label} CLI`)
+    setTimeout(() => copiedCli.set(''), 2200)
+  }
+  catch {
+    copiedCli.set(cmd)
+  }
+}
 </script>
 
 @section('content')
-<section class="mx-auto px-4 py-16 space-y-10 sm:px-6 max-w-5xl">
-  <div class="space-y-3 max-w-2xl">
+<section class="flex flex-col gap-10 mx-auto px-4 py-16 sm:px-6 max-w-5xl">
+  <div class="flex flex-col gap-3 max-w-2xl">
     <p class="font-mono text-accent text-xs tracking-wider uppercase">Free Developer Tool</p>
     <h1 class="font-bold text-4xl text-fg-strong tracking-tight">AWS vs Google Cloud vs Hetzner Cost Calculator</h1>
     <p class="text-base text-fg-muted">Estimate monthly compute, block storage, and outbound egress side by side. Outbound bandwidth is often the hidden multiplier between hyperscalers and Hetzner.</p>
   </div>
 
+  <div class="flex flex-wrap gap-2 items-center">
+    <span class="mr-1 text-fg-muted text-xs">Presets:</span>
+    <button type="button" @click="applyPreset(4, 16, 160, 2)" class="px-3 py-1.5 font-mono text-xs bg-panel hover:bg-surface border border-line rounded-control">SaaS API (4 vCPU · 2 TB)</button>
+    <button type="button" @click="applyPreset(8, 32, 250, 20)" class="px-3 py-1.5 font-mono text-xs bg-panel hover:bg-surface border border-line rounded-control">Media Edge (8 vCPU · 20 TB)</button>
+    <button type="button" @click="applyPreset(16, 64, 500, 8)" class="px-3 py-1.5 font-mono text-xs bg-panel hover:bg-surface border border-line rounded-control">AI Worker (16 vCPU · 64 GB)</button>
+    <button type="button" @click="applyPreset(32, 128, 2000, 15)" class="px-3 py-1.5 font-mono text-xs bg-panel hover:bg-surface border border-line rounded-control">High-RAM DB (32 vCPU · 2 TB NVMe)</button>
+  </div>
+
   <div class="grid gap-6 grid-cols-1 lg:grid-cols-12">
-    <div class="lg:col-span-5 p-6 space-y-5 bg-panel border border-line rounded-panel">
+    <div class="flex flex-col gap-5 lg:col-span-5 p-6 bg-panel border border-line rounded-panel">
       <div>
-        <div class="flex justify-between text-sm"><label class="font-medium text-fg-strong">vCPUs</label><span class="font-mono tabular-nums text-accent" x-text="vcpus()">8</span></div>
+        <div class="flex justify-between text-sm"><label class="font-medium text-fg-strong">vCPUs</label><span class="font-mono tabular-nums text-accent" :text="vcpus()">8</span></div>
         <input type="range" min="2" max="64" step="2" :value="vcpus()" @input="vcpus.set(Number($event.target.value))" class="mt-2 w-full accent-amber-600" />
       </div>
       <div>
-        <div class="flex justify-between text-sm"><label class="font-medium text-fg-strong">RAM (GB)</label><span class="font-mono tabular-nums text-accent" x-text="memoryGb()">32</span></div>
+        <div class="flex justify-between text-sm"><label class="font-medium text-fg-strong">RAM (GB)</label><span class="font-mono tabular-nums text-accent" :text="memoryGb()">32</span></div>
         <input type="range" min="4" max="256" step="4" :value="memoryGb()" @input="memoryGb.set(Number($event.target.value))" class="mt-2 w-full accent-amber-600" />
       </div>
       <div>
-        <div class="flex justify-between text-sm"><label class="font-medium text-fg-strong">SSD Storage (GB)</label><span class="font-mono tabular-nums text-accent" x-text="diskGb()">250</span></div>
+        <div class="flex justify-between text-sm"><label class="font-medium text-fg-strong">SSD Storage (GB)</label><span class="font-mono tabular-nums text-accent" :text="diskGb()">250</span></div>
         <input type="range" min="40" max="4000" step="40" :value="diskGb()" @input="diskGb.set(Number($event.target.value))" class="mt-2 w-full accent-amber-600" />
       </div>
       <div>
-        <div class="flex justify-between text-sm"><label class="font-medium text-fg-strong">Monthly Egress (TB)</label><span class="font-mono tabular-nums text-accent" x-text="egressTb()">5</span></div>
+        <div class="flex justify-between text-sm"><label class="font-medium text-fg-strong">Monthly Egress (TB)</label><span class="font-mono tabular-nums text-accent" :text="`${egressTb()} TB`">5 TB</span></div>
         <input type="range" min="0" max="50" step="1" :value="egressTb()" @input="egressTb.set(Number($event.target.value))" class="mt-2 w-full accent-amber-600" />
+      </div>
+      <div class="mt-2 p-4 bg-success/10 border border-success/30 rounded-control">
+        <p class="font-mono text-[11px] text-success uppercase">Hetzner vs AWS Annual Delta</p>
+        <p class="mt-1 font-bold tabular-nums text-2xl text-success" :text="`Save $${annualDeltaVsAws().toLocaleString()}/yr`"></p>
+        <p class="mt-1 text-fg-muted text-xs">Hetzner includes 20 TB outbound traffic per server.</p>
       </div>
     </div>
 
-    <div class="lg:col-span-7 space-y-4">
-      @foreach(initialEstimates as est)
-        <div class="flex gap-4 items-center justify-between p-5 bg-panel border border-line rounded-panel">
-          <div class="space-y-1">
-            <div class="flex gap-2 items-center">
-              <ProviderBadge :provider="est.provider" />
-              <span class="font-mono text-fg-muted text-xs">{{ est.recommendedTier }}</span>
+    <div class="flex flex-col gap-4 lg:col-span-7">
+      <div :show="copiedCli() !== ''" class="px-3.5 py-2 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="copiedCli()"></div>
+      <template :for="item in estimates()">
+        <div class="flex flex-col gap-3 p-5 bg-panel border border-line rounded-panel">
+          <div class="flex gap-4 items-center justify-between">
+            <div>
+              <div class="flex gap-2 items-center">
+                <span class="font-semibold text-base text-fg-strong" :text="item.name"></span>
+                <span class="px-2 py-0.5 font-mono text-[11px] text-fg-muted bg-surface border border-line rounded-pill" :text="item.tier"></span>
+              </div>
+              <p class="mt-1 font-mono tabular-nums text-fg-muted text-xs" :text="`Compute $${item.compute} · Disk $${item.storage} · Egress $${item.egress}`"></p>
             </div>
-            <p class="tabular-nums text-fg-muted text-xs">
-              Compute {{ formatUsdCents(est.computeMonthlyCents) }} · Disk {{ formatUsdCents(est.storageMonthlyCents) }} · Egress {{ formatUsdCents(est.egressMonthlyCents) }}
-            </p>
+            <div class="text-right">
+              <p class="font-bold font-mono tabular-nums text-2xl text-fg-strong" :text="`$${item.total}`"></p>
+              <p class="text-fg-muted text-xs">est. / month</p>
+            </div>
           </div>
-          <div class="text-right">
-            <p class="font-bold tabular-nums text-2xl text-fg-strong">{{ formatUsdCents(est.totalMonthlyCents) }}</p>
-            <p class="text-fg-muted text-xs">est. / month</p>
+          <div class="overflow-hidden h-2 w-full bg-surface rounded-pill">
+            <div class="h-full bg-accent-solid rounded-pill transition-all" :style="`width: ${item.barPct}%`"></div>
+          </div>
+          <div class="flex gap-2 items-center justify-between pt-1">
+            <code class="font-mono text-[11px] text-fg-muted truncate" :text="item.cli"></code>
+            <button type="button" @click="copyProvisionCli(item.cli, item.name)" class="shrink-0 px-2.5 py-1 font-semibold text-accent text-xs bg-surface hover:bg-accent-soft border border-line rounded">Copy CLI</button>
           </div>
         </div>
-      @endforeach
-      <div class="p-4 text-fg-muted text-xs bg-surface border border-line rounded-panel">
-        Live reactive breakdown updates as you drag sliders:
-        <div class="grid gap-2 grid-cols-3 mt-2 font-mono tabular-nums">
-          <template x-for="item in estimates()">
-            <div class="p-2.5 bg-panel border border-line rounded-control">
-              <div class="font-semibold text-fg-strong" x-text="item.name"></div>
-              <div class="mt-0.5 font-bold text-accent text-base" x-text="'$' + item.total + '/mo'"></div>
-              <div class="text-[11px] text-fg-muted" x-text="'Egress $' + item.egress"></div>
-            </div>
-          </template>
-        </div>
-      </div>
+      </template>
     </div>
   </div>
 </section>

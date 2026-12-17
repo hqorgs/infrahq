@@ -4,6 +4,7 @@ import { renderDailySpendChart, renderFleetSparkline, renderFleetTelemetryChart,
 import { discoverLocalCloudProfiles } from '../app/Desktop/local-discovery'
 import { compareDatadogMonthlyBill, compareMultiCloudCost, exportSpendCsv, getFleetSnapshot } from '../app/Services/InfraInventoryService'
 import { decryptSecretJson, encryptSecretJson } from '../app/Support/crypto'
+import { getBudgetSettings, listStoredAccounts, saveBudgetSettings } from '../app/Support/state-store'
 import { roleCan, teamCan } from '../app/Support/team-permissions'
 
 describe('InfraHQ core services, RBAC, crypto, charts, and maps', () => {
@@ -61,6 +62,11 @@ describe('InfraHQ core services, RBAC, crypto, charts, and maps', () => {
     const dd = compareDatadogMonthlyBill({ hosts: 20, containers: 120, logGb: 150 })
     expect(dd.datadogMonthlyUsd).toBeGreaterThan(dd.infrahqMonthlyUsd)
     expect(dd.annualSavingsUsd).toBeGreaterThan(0)
+
+    process.env.INFRAHQ_STATE_DB = ':memory:'
+    expect(listStoredAccounts().length).toBeGreaterThanOrEqual(3)
+    saveBudgetSettings({ monthlyBudgetUsd: 1250, budgetAlertPct: 85 })
+    expect(getBudgetSettings()).toEqual({ monthlyBudgetUsd: 1250, budgetAlertPct: 85 })
   })
 
   it('calculates multi-cloud cost estimates accurately for AWS, GCP, and Hetzner', () => {
