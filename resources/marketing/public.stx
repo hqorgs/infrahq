@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{ site.name }} | See your fleet across clouds.</title>
+  <meta name="description" content="{{ site.description }}">
+  <link rel="icon" href="/favicon.svg">
+  <link rel="stylesheet" href="/site.css">
+</head>
+<body class="bg-slate-950 text-slate-100 font-sans">
+  <main class="mx-auto max-w-6xl px-6">
+    <nav class="flex items-center justify-between py-6 border-b border-slate-800">
+      <a class="flex gap-3 items-center text-xl font-bold" href="/"><img src="/favicon.svg" width="36" height="36" alt="">{{ site.name }}</a>
+      <a href="https://hqorgs.com/#products" class="text-sm text-slate-300">All HQ apps ↗</a>
+    </nav>
+    <section class="grid items-center gap-10 py-16 lg:grid-cols-2">
+      <div>
+        <p class="font-mono text-sm text-amber-300">Multi-cloud monitoring</p>
+        <h1 class="mt-5 text-4xl sm:text-5xl font-bold tracking-tight">See your fleet across clouds.</h1>
+        <p class="mt-5 text-lg text-slate-300">Track resources, spending and security findings together across AWS, Google Cloud and Hetzner.</p>
+        <div class="flex flex-wrap items-center gap-6 mt-8">
+          <a class="bg-amber-300 text-slate-950 px-5 py-3 font-semibold rounded-lg" href="{{ site.repo }}">Self-host on GitHub ↗</a>
+          <a href="#plans">Compare plans ↓</a>
+        </div>
+      </div>
+      <figure class="rounded-2xl bg-slate-900 p-5 border border-slate-800">
+        <figcaption class="flex justify-between text-sm mb-4"><strong>Fleet locations</strong><span class="text-slate-400">Sample data</span></figcaption>
+        <img class="w-full" src="/map.svg" alt="Fleet locations by region">
+      </figure>
+    </section>
+    <section id="plans" class="border-t border-slate-800 py-12">
+      <h2 class="text-3xl font-semibold tracking-tight">Monthly plans</h2>
+      <p class="mt-3 text-slate-300">Self-host for free today. Hosted plans are in preview. Prices in USD.</p>
+      <div class="grid sm:grid-cols-2 lg:grid-cols-4 mt-7 gap-4">
+        @foreach(plans as plan)
+          <article class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+            <h3 class="text-amber-300 font-semibold">{{ plan.name }}</h3>
+            <p class="text-3xl font-semibold my-3">{{ plan.cost }}</p>
+            <p class="text-slate-300 text-sm">{{ plan.detail }}</p>
+          </article>
+        @endforeach
+      </div>
+      <div class="mt-8 p-6 border border-slate-700 rounded-xl">
+        <h3 class="font-semibold text-xl">Using Stacks?</h3>
+        <p class="mt-2 text-slate-300">With two eligible monthly Stripe plans, save 20% on base fees for 12 months. Run <code>buddy hq:connect bughq</code>, select the bundle check and confirm in your billing inbox.</p>
+        <a class="inline-block mt-4 text-amber-300 underline" href="https://hqorgs.com/?infrahq=pro#bundle">Estimate bundle savings ↗</a>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
