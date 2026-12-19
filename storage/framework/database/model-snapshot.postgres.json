@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
   "generatedFrom": "app/Models/*.ts",
-  "modelCount": 46,
+  "modelCount": 47,
   "tables": [
     {
       "table": "alert_rules",
@@ -1730,6 +1730,112 @@
             "key"
           ],
           "unique": true
+        }
+      ]
+    },
+    {
+      "table": "forge_records",
+      "primaryKey": "id",
+      "autoIncrement": true,
+      "columns": [
+        {
+          "name": "id",
+          "type": "integer",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "kind",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "native_id",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "server_id",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 0
+        },
+        {
+          "name": "site_id",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 0
+        },
+        {
+          "name": "parent_id",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 0
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "data",
+          "type": "text",
+          "nullable": false,
+          "unique": false,
+          "default": "{}"
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "updated_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "forge_records_scope_idx",
+          "columns": [
+            "team_id",
+            "kind",
+            "server_id",
+            "site_id",
+            "parent_id"
+          ]
+        },
+        {
+          "name": "forge_records_native_unique",
+          "columns": [
+            "team_id",
+            "kind",
+            "native_id"
+          ],
+          "unique": true,
+          "where": "\"native_id\" IS NOT NULL"
         }
       ]
     },

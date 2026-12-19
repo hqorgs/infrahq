@@ -2,7 +2,7 @@
 
 Every table below is defined once as a Stacks model under `app/Models/` and auto-compiled into SQLite and PostgreSQL migrations under `database/migrations/`.
 
-- **Total modeled tables:** 46
+- **Total modeled tables:** 47
 - **SQLite corpus:** `database/migrations/*.sql`
 - **PostgreSQL 17 corpus (with RLS policies):** `database/migrations/postgres/*.sql`
 
@@ -233,6 +233,16 @@ erDiagram
     integer rollout_pct
     text rules_json
     string updated_at
+  }
+  FORGE_RECORDS {
+    integer id
+    string team_id
+    string kind
+    string native_id
+    integer server_id
+    integer site_id
+    integer parent_id
+    string name
   }
   FORM_SUBMISSIONS {
     string id

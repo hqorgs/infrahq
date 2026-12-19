@@ -76,9 +76,9 @@ describe('Round 4 Model Migrations, Security Middleware, Disk Bugs, Cloud Runtim
   it('verifies 100% auto-generated model-driven migrations with zero hand-written DDL (#386-#405)', async () => {
     const res = await runMigrateVerifyModels()
     expect(res.ok).toBe(true)
-    expect(res.report.modelFiles).toBe(46)
-    expect(res.report.sqliteMigrationFiles).toBe(46)
-    expect(res.report.postgresMigrationFiles).toBe(46)
+    expect(res.report.modelFiles).toBe(47)
+    expect(res.report.sqliteMigrationFiles).toBe(47)
+    expect(res.report.postgresMigrationFiles).toBe(47)
     expect(res.report.handWrittenFiles).toEqual([])
     expect(res.report.missingModelsInCorpus).toEqual([])
     expect(existsSync(join(process.cwd(), 'docs/architecture/schema.md'))).toBe(true)
