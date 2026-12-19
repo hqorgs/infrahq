@@ -92,3 +92,10 @@ export function verifyStandardWebhookV2Signature(input: {
     return false
   return timingSafeEqual(Buffer.from(provided), Buffer.from(expected))
 }
+
+/**
+ * The Forge-compatible client: Laravel Forge's SDK, method for method, for
+ * InfraHQ's /api/forge. `forge` holds everything it exports.
+ */
+export { Forge } from './forge/index'
+export * as forge from './forge/index'

@@ -1,6 +1,6 @@
 {
   "name": "@infrahq/sdk",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Zero-dependency TypeScript SDK and Standard Webhooks v2 verifier for InfraHQ (#630)",
   "type": "module",
   "main": "./src/index.ts",
