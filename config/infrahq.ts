@@ -15,6 +15,15 @@ export default {
 
   providers: ['aws', 'gcp', 'hetzner', 'cloudflare', 'digitalocean', 'vultr', 'ssh'] as const,
 
+  /**
+   * Laravel Forge compatible API, served under /api/forge.
+   * The limit is shared by every request one caller makes in a minute;
+   * set it to 0 to turn the limiter off.
+   */
+  forge: {
+    rateLimitPerMinute: Number(process.env.INFRAHQ_FORGE_RATE_LIMIT ?? 600),
+  },
+
   polling: {
     inventorySeconds: 300,
     metricsSeconds: 60,
