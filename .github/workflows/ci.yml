@@ -1,4 +1,4 @@
-name: InfraHQ CI (Tests, Typecheck, Lint & DR Drill)
+name: CI
 
 on:
   push:

@@ -236,3 +236,7 @@ docs/erd.md
 /storage/framework/server-auto-imports.json
 /storage/framework/types/server-auto-imports.d.ts
 /database/types.d.ts
+
+# Always track auto-generated model SQL migrations even if user global gitignore ignores *.sql
+!database/migrations/*.sql
+!database/migrations/postgres/*.sql
