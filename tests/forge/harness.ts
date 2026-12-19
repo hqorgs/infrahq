@@ -76,17 +76,15 @@ export interface ForgeResponse {
 }
 
 export async function forge(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<ForgeResponse> {
-  const request = new Request(`${BASE}${path}`, {
-    method,
-    headers: {
-      'accept': 'application/vnd.api+json',
-      'user-agent': 'Laravel Forge PHP/4.0',
-      ...(TOKEN ? { authorization: `Bearer ${TOKEN}` } : {}),
-      ...(body === undefined ? {} : { 'content-type': 'application/vnd.api+json' }),
-      ...headers,
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  })
+  // Headers, not an object: a caller's `Authorization` must replace ours, not join it.
+  const all = new Headers({ 'accept': 'application/vnd.api+json', 'user-agent': 'Laravel Forge PHP/4.0' })
+  if (TOKEN)
+    all.set('authorization', `Bearer ${TOKEN}`)
+  if (body !== undefined)
+    all.set('content-type', 'application/vnd.api+json')
+  for (const [name, value] of Object.entries(headers))
+    all.set(name, value)
+  const request = new Request(`${BASE}${path}`, { method, headers: all, body: body === undefined ? undefined : JSON.stringify(body) })
   const response = await (route as unknown as { handleRequest: (request: Request) => Promise<Response> }).handleRequest(request)
   const text = await response.text()
   let json: any = null
