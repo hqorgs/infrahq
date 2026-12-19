@@ -1,0 +1,30 @@
+@extends('layouts/default')
+
+<script server>
+const pageTitle = 'InfraHQ vs Railway'
+const pageDescription = 'Compare InfraHQ BYOC multi-cloud PaaS against Railway: zero egress markups, Hetzner ARM64 pricing, built-in FinOps caps, and 1-click HQ Suite.'
+const canonicalPath = '/compare/railway'
+const navActive = '/compare/vercel'
+</script>
+
+@section('content')
+<section class="mx-auto px-6 py-14 max-w-4xl">
+  <p class="font-mono text-accent text-xs uppercase">Comparison</p>
+  <h1 class="mt-2 font-bold text-3xl text-fg-strong tracking-tight">InfraHQ vs Railway</h1>
+  <p class="mt-2 text-fg-muted text-sm">Get Railway's instant Git deploys and 30+ self-hosted blueprints directly on your own Hetzner, AWS, or GCP accounts with zero per-GB egress markups.</p>
+  <div class="overflow-hidden mt-8 bg-panel border border-line rounded-panel">
+    <table class="w-full text-left text-xs">
+      <thead class="font-mono text-fg-muted uppercase bg-surface border-b border-line">
+        <tr><th class="p-4">Capability</th><th class="p-4">InfraHQ</th><th class="p-4">Railway</th></tr>
+      </thead>
+      <tbody class="divide-line divide-y">
+        <tr><td class="p-4 font-semibold text-fg-strong">Bring Your Own Cloud (Hetzner / AWS / GCP)</td><td class="p-4 text-success">Native BYOC + bare-metal SSH</td><td class="p-4 text-fg-muted">Proprietary cloud only</td></tr>
+        <tr><td class="p-4 font-semibold text-fg-strong">30-App Self-Hosted Blueprints</td><td class="p-4 text-success">Built-in + auto-TLS + encrypted backups</td><td class="p-4 text-fg-muted">Templates on Railway compute</td></tr>
+        <tr><td class="p-4 font-semibold text-fg-strong">Hard Spend Cap &amp; Auto-Hibernate</td><td class="p-4 text-success">Built-in FinOps circuit breaker</td><td class="p-4 text-fg-muted">Usage-based metered billing</td></tr>
+        <tr><td class="p-4 font-semibold text-fg-strong">Native Craft macOS + iOS/Android Apps + MCP</td><td class="p-4 text-success">Included (zero Electron, 20 MCP tools)</td><td class="p-4 text-fg-muted">Web + CLI only</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="mt-8"><a href="/tools/migrate" class="px-5 py-2.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Estimate Railway Migration Savings</a></div>
+</section>
+@endsection

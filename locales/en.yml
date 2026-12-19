@@ -1,14 +1,19 @@
-button:
-  about: About
-  back: Back
-  go: GO
-  home: Home
-  toggle_dark: Toggle dark mode
-  toggle_langs: Change languages
-intro:
-  desc: Rapid Application Development
-  dynamic_route: Demo of dynamic route
-  hi: 'Hi, {name}!'
-  aka: Also known as
-  whats_your_name: What’s your name?
-  not_found: Not found
+app:
+  name: InfraHQ
+  tagline: Multi-Cloud Deploy, Servers, Serverless & FinOps
+nav:
+  fleet: Fleet
+  deploys: Deployments
+  servers: Servers
+  ops: Ops & HQ
+  spend: Spend
+  posture: Posture
+  integrations: HQ Suite
+  docs: Docs
+actions:
+  deploy: Deploy
+  rollback: Rollback
+  refresh: Refresh
+  approve: Approve
+  reject: Reject
+  connect_all: Provision Full HQ Stack

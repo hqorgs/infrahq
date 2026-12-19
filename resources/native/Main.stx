@@ -1,6 +1,7 @@
 <script client>
 interface FleetResource {
   id: string
+  externalId?: string
   name: string
   provider: 'aws' | 'gcp' | 'hetzner'
   kind: string
@@ -18,7 +19,7 @@ interface AlertItem {
   id: string
   title: string
   provider: string
-  resource: string
+  resourceName: string
   severity: string
   status: string
 }
@@ -98,7 +99,7 @@ function formatUsd(cents: number): string {
 }
 
 function connectCommandFor(r: FleetResource): string {
-  if (r.provider === 'aws') return `aws ssm start-session --target ${r.id} --region ${r.region}`
+  if (r.provider === 'aws') return `aws ssm start-session --target ${r.externalId || r.id} --region ${r.region}`
   if (r.provider === 'gcp') return `gcloud compute ssh ${r.name} --zone=${r.region}-a`
   return `ssh root@${r.ipv4 || r.name}`
 }
@@ -236,7 +237,7 @@ onMount(() => {
     <View class="flex-col gap-[8px]">
       <View class="flex-row items-center justify-between mb-[6px] px-[8px]">
         <View class="flex-row gap-[8px] items-center">
-          <Icon symbol="server.rack" class="h-[15px] w-[15px]" style="color: #F59E0B" />
+          <Icon symbol="cloud.fill" class="h-[15px] w-[15px]" style="color: #F59E0B" />
           <Text class="font-bold text-[15px]" style="color: #FEF3C7" :text="'InfraHQ'" />
         </View>
         <View class="px-[7px] py-[2px] rounded-full" style="background-color: #F59E0B2E">
@@ -292,7 +293,7 @@ onMount(() => {
     </View>
 
     <View class="flex-col gap-[6px]">
-      <Text class="px-[6px] text-[10px]" style="color: #ffffff78" :text="'v1.0.0-rc.3 · Read-Only Default'" />
+      <Text class="px-[6px] text-[10px]" style="color: #ffffff78" :text="'v1.0.0-rc.4 · Read-Only Default'" />
       <Pressable @click="refreshFleet()" class="items-center justify-center h-[32px] rounded-[8px]" style="background-color: #D97706">
         <Text class="font-semibold text-[12px]" style="color: #FFFFFF" :text="loading() ? 'Syncing...' : 'Refresh Fleet'" />
       </Pressable>
@@ -408,7 +409,7 @@ onMount(() => {
           <View :for="a in alerts()" :key="a.id" class="flex-row items-center justify-between p-[12px] rounded-[10px]" style="background-color: #171A21">
             <View class="flex-col gap-[2px]">
               <Text class="font-semibold text-[13px]" style="color: #F8FAFC" :text="a.title" />
-              <Text class="text-[11px]" style="color: #9AA3B2" :text="a.provider.toUpperCase() + ' · ' + a.resource + ' · ' + a.status" />
+              <Text class="text-[11px]" style="color: #9AA3B2" :text="a.provider.toUpperCase() + ' · ' + a.resourceName + ' · ' + a.status" />
             </View>
             <Pressable :if="a.status !== 'resolved'" @click="resolveAlert(a.id)" class="px-[10px] py-[6px] rounded-[7px]" style="background-color: #D97706">
               <Text class="font-semibold text-[11px]" style="color: #FFFFFF" :text="'Resolve'" />

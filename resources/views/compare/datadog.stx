@@ -20,8 +20,8 @@ const calc = derived(() => {
   const g = logGb()
   const extraC = Math.max(0, c - h * 5)
   const dd = Math.round(h * 23 + extraC * 1 + g * 1.7)
-  const plan = h <= 10 ? 'Starter' : h <= 50 ? 'Pro' : 'Scale'
-  const ihq = h <= 10 ? 0 : h <= 50 ? 29 : 79
+  const plan = h <= 10 ? 'Open Source' : h <= 50 ? 'Pro' : h <= 250 ? 'Team' : 'Scale'
+  const ihq = h <= 10 ? 0 : h <= 50 ? 29 : h <= 250 ? 79 : 249
   return { dd, plan, ihq, annualSavings: Math.max(0, (dd - ihq) * 12) }
 })
 </script>

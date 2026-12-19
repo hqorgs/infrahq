@@ -1,0 +1,79 @@
+@extends('layouts/default')
+
+<script server>
+import { deployTemplates } from '../data/site'
+
+const pageTitle = 'One-Click Deploy Templates'
+const pageDescription = 'Launch Stacks, Laravel, Next.js, Bun, Astro, and AWS Lambda serverless stacks in under 60 seconds on your own Hetzner, AWS, GCP, or Cloudflare account.'
+const canonicalPath = '/templates'
+const navActive = '/templates'
+</script>
+
+<script client>
+const notice = state('')
+const deployingId = state('')
+
+async function deployTemplate(tpl: { id: string, name: string, repoUrl: string, framework: string, provider: string, region: string, deployTarget: string, addons: string[] }) {
+  deployingId.set(tpl.id)
+  try {
+    const res = await fetch('/api/projects', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: tpl.name,
+        repoUrl: tpl.repoUrl,
+        framework: tpl.framework,
+        provider: tpl.provider,
+        region: tpl.region,
+        deployTarget: tpl.deployTarget,
+        hqAddons: tpl.addons,
+      }),
+    })
+    const body = await res.json()
+    if (body.ok) {
+      notice.set(`Created ${body.data.project.name} -> ${body.data.productionEnv.vanityUrl}. Open Deployments Hub to trigger your first release!`)
+    }
+  }
+  finally {
+    deployingId.set('')
+  }
+}
+</script>
+
+@section('content')
+<section class="flex flex-col gap-10 mx-auto px-4 py-16 sm:px-6 max-w-6xl">
+  <div class="flex flex-col gap-3 max-w-2xl">
+    <p class="font-mono text-accent text-xs tracking-wider uppercase">Deploy Marketplace</p>
+    <h1 class="font-bold text-4xl text-fg-strong tracking-tight">One-Click Multi-Cloud Templates</h1>
+    <p class="text-base text-fg-muted">Start from a production-hardened blueprint with rpx TLS, atomic zero-downtime deploys, PR previews, and pre-wired HQ Suite observability.</p>
+  </div>
+
+  <div :show="notice() !== ''" class="px-4 py-3 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
+
+  <div class="grid gap-6 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
+    @foreach(deployTemplates as tpl)
+      <article class="flex flex-col gap-4 justify-between p-6 bg-panel border border-line rounded-panel hover:border-line-strong transition-colors">
+        <div>
+          <div class="flex items-center justify-between">
+            <span class="px-2 py-0.5 font-mono text-[10px] uppercase bg-surface border border-line rounded-pill">{{ tpl.provider }} · {{ tpl.deployTarget }}</span>
+            <span class="font-mono font-semibold text-success text-xs">${{ tpl.estMonthlyUsd }}/mo est.</span>
+          </div>
+          <h2 class="mt-3 font-semibold text-base text-fg-strong">{{ tpl.name }}</h2>
+          <p class="mt-1.5 leading-relaxed text-fg-muted text-sm">{{ tpl.description }}</p>
+        </div>
+        <div class="flex items-center justify-between pt-3 border-line border-t">
+          <span class="font-mono text-[11px] text-fg-muted">{{ tpl.framework }}</span>
+          <button
+            type="button"
+            @click="deployTemplate({ id: '{{ tpl.id }}', name: '{{ tpl.name }}', repoUrl: '{{ tpl.repoUrl }}', framework: '{{ tpl.framework }}', provider: '{{ tpl.provider }}', region: '{{ tpl.region }}', deployTarget: '{{ tpl.deployTarget }}', addons: ['bughq', 'loghq', 'statushq'] })"
+            :disabled="deployingId() === '{{ tpl.id }}'"
+            class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control cursor-pointer"
+          >
+            <span :text="deployingId() === '{{ tpl.id }}' ? 'Provisioning...' : 'Deploy Blueprint'">Deploy Blueprint</span>
+          </button>
+        </div>
+      </article>
+    @endforeach
+  </div>
+</section>
+@endsection

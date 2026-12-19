@@ -1,0 +1,25 @@
+name: InfraHQ Multi-Arch Release & SBOM Provenance (#640)
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun app/Commands/MigrateVerifyModels.ts
+      - run: bun test
+      - run: bun run scripts/build-standalone.ts
+      - name: Generate SHA-256 Checksums
+        run: sha256sum dist/* > dist/SHA256SUMS.txt

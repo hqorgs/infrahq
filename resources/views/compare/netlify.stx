@@ -1,0 +1,41 @@
+@extends('layouts/default')
+
+<script server>
+import { netlifyComparison } from '../../data/site'
+
+const pageTitle = 'InfraHQ vs Netlify'
+const pageDescription = 'Compare InfraHQ and Netlify: static sites, edge redirects/headers, and built-in honeypot forms plus full-stack servers, databases, queues, and BYOC pricing.'
+const canonicalPath = '/compare/netlify'
+const navActive = '/compare/netlify'
+</script>
+
+@section('content')
+<section class="flex flex-col gap-10 mx-auto px-4 py-16 sm:px-6 max-w-5xl">
+  <div class="flex flex-col gap-3 max-w-2xl">
+    <p class="font-mono text-accent text-xs tracking-wider uppercase">Honest Comparison</p>
+    <h1 class="font-bold text-4xl text-fg-strong tracking-tight">InfraHQ vs Netlify</h1>
+    <p class="text-base text-fg-muted">Ship static and edge sites with redirects, headers, PR previews, and built-in form capture, while seamlessly scaling to persistent Postgres databases, queue daemons, and BYOC compute in one platform.</p>
+  </div>
+  <div class="overflow-hidden bg-panel border border-line rounded-panel">
+    <table class="w-full text-left text-sm">
+      <thead class="text-fg-muted text-xs tracking-wider uppercase bg-surface border-b border-line">
+        <tr>
+          <th class="px-5 py-3.5">Capability</th>
+          <th class="px-5 py-3.5 text-fg-strong">InfraHQ</th>
+          <th class="px-5 py-3.5">Netlify</th>
+        </tr>
+      </thead>
+      <tbody class="divide-line divide-y">
+        @foreach(netlifyComparison as row)
+          <tr>
+            <td class="px-5 py-4 font-medium text-fg-strong">{{ row.capability }}</td>
+            <td class="px-5 py-4 text-fg">{{ row.infrahq }}</td>
+            <td class="px-5 py-4 text-fg-muted">{{ row.competitor }}</td>
+          </tr>
+        @endforeach
+      </tbody>
+    </table>
+  </div>
+  <a href="/tools/config-converter" class="self-start px-4 py-2 font-semibold text-accent-ink text-sm bg-accent-solid rounded-control">Convert your netlify.toml to ts-cloud</a>
+</section>
+@endsection

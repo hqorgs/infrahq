@@ -1,0 +1,79 @@
+@extends('layouts/default')
+
+<script server>
+const pageTitle = 'Competitor Migration Wizard (Forge, Vapor, Vercel, Netlify, Railway, Coolify)'
+const pageDescription = 'Calculate exact annual savings and generate ready-to-apply Terraform HCL, GitHub OIDC YAML, and CLI migration steps to move to InfraHQ.'
+const canonicalPath = '/tools/migrate'
+const navActive = '/tools/migrate'
+</script>
+
+<script client>
+const source = state<'vercel' | 'forge' | 'vapor' | 'netlify' | 'railway' | 'coolify'>('vercel')
+const monthlyUsd = state(320)
+const projectCount = state(4)
+const plan = state<any>(null)
+
+async function runPlan() {
+  const res = await fetch('/api/migrate/competitor-plan', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ source: source(), currentMonthlyUsd: monthlyUsd(), projectCount: projectCount() }),
+  })
+  const body = await res.json()
+  if (body.ok)
+    plan.set(body.data)
+}
+
+onMount(() => {
+  void runPlan()
+})
+</script>
+
+@section('content')
+<section class="mx-auto px-6 py-14 max-w-4xl">
+  <p class="font-mono text-accent text-xs tracking-wider uppercase">Zero-Lock-In Migration</p>
+  <h1 class="mt-2 font-bold text-3xl text-fg-strong tracking-tight">Migrate to InfraHQ in Minutes</h1>
+  <p class="mt-2 text-fg-muted text-sm">Import projects, domains, env vars, crons, daemons, and databases from Vercel, Forge, Vapor, Netlify, Railway, or Coolify onto your own Hetzner/AWS/GCP clouds.</p>
+
+  <div class="grid gap-4 grid-cols-1 md:grid-cols-3 mt-8 p-5 bg-panel border border-line rounded-panel">
+    <div>
+      <label class="block mb-1 text-fg-muted text-xs">Current Platform</label>
+      <select :value="source()" @change="source.set($event.target.value); runPlan()" class="px-3 py-2 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control">
+        <option value="vercel">Vercel Pro / Enterprise</option>
+        <option value="forge">Laravel Forge</option>
+        <option value="vapor">Laravel Vapor</option>
+        <option value="netlify">Netlify</option>
+        <option value="railway">Railway</option>
+        <option value="coolify">Coolify</option>
+      </select>
+    </div>
+    <div>
+      <label class="block mb-1 text-fg-muted text-xs">Current Monthly Bill (USD)</label>
+      <input type="number" min="10" :value="monthlyUsd()" @input="monthlyUsd.set(Number($event.target.value) || 100); runPlan()" class="px-3 py-2 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+    </div>
+    <div>
+      <label class="block mb-1 text-fg-muted text-xs">Projects</label>
+      <input type="number" min="1" :value="projectCount()" @input="projectCount.set(Number($event.target.value) || 1); runPlan()" class="px-3 py-2 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+    </div>
+  </div>
+
+  <div :show="plan() !== null" class="flex flex-col gap-4 mt-6 p-6 bg-panel border border-line rounded-panel">
+    <div class="flex flex-wrap gap-6 items-center justify-between">
+      <div>
+        <p class="font-mono text-fg-muted text-xs uppercase">Estimated Annual Savings</p>
+        <p class="mt-1 font-bold font-mono text-4xl text-success" :text="`$${(plan()?.estimatedAnnualSavingsUsd || 0).toLocaleString()}/yr`"></p>
+      </div>
+      <div>
+        <p class="font-mono text-fg-muted text-xs uppercase">Projected InfraHQ + Cloud Bill</p>
+        <p class="mt-1 font-bold font-mono text-2xl text-fg-strong" :text="`$${plan()?.projectedInfraHqMonthlyUsd || 0}/mo`"></p>
+      </div>
+    </div>
+    <code class="block p-3 font-mono text-accent text-xs bg-surface border border-line rounded-control" :text="`buddy infra:migrate --from=${source()}`"></code>
+    <ul class="space-y-1.5 text-fg text-xs">
+      <template :for="step in (plan()?.importSteps || [])">
+        <li :text="`• ${step}`"></li>
+      </template>
+    </ul>
+  </div>
+</section>
+@endsection

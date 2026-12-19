@@ -1,0 +1,70 @@
+@extends('layouts/default')
+
+<script server>
+const pageTitle = 'Vercel & Netlify Bandwidth & Seat Bill Calculator'
+const pageDescription = 'Estimate your monthly Vercel Pro seats, bandwidth overage, and deployment protection fees versus InfraHQ on BYOC Hetzner with 20 TB free egress.'
+const canonicalPath = '/tools/vercel-cost-calculator'
+const navActive = '/tools/vercel-cost-calculator'
+</script>
+
+<script client>
+const seats = state(10)
+const bandwidthTb = state(6)
+const fnGbHours = state(2200)
+const protection = state(true)
+
+const result = derived(() => {
+  const extraTb = Math.max(0, bandwidthTb() - 1)
+  const extraFn = Math.max(0, fnGbHours() - 1000)
+  const vercel = Math.round(seats() * 20 + extraTb * 150 + extraFn * 0.18 + (protection() ? 150 : 0))
+  const ihqPlan = seats() <= 5 ? 29 : seats() <= 25 ? 79 : 249
+  const hetzner = Math.max(1, Math.ceil(bandwidthTb() / 18)) * 16
+  const totalIhq = ihqPlan + hetzner
+  return { vercel, ihqPlan, hetzner, totalIhq, annualSavings: Math.max(0, (vercel - totalIhq) * 12) }
+})
+</script>
+
+@section('content')
+<section class="flex flex-col gap-8 mx-auto px-4 py-16 sm:px-6 max-w-4xl">
+  <div class="flex flex-col gap-3">
+    <p class="font-mono text-accent text-xs tracking-wider uppercase">Free FinOps Calculator</p>
+    <h1 class="font-bold text-4xl text-fg-strong tracking-tight">Vercel Seat &amp; Bandwidth Overage Calculator</h1>
+    <p class="text-base text-fg-muted">See how quickly per-seat pricing and $150/TB bandwidth add up compared to flat team pricing on BYOC Hetzner (20 TB free egress per node).</p>
+  </div>
+
+  <div class="p-6 space-y-5 bg-panel border border-line rounded-panel">
+    <div class="grid gap-5 grid-cols-1 md:grid-cols-3">
+      <div>
+        <label class="block mb-1 text-fg-muted text-xs">Team Members: <strong class="font-mono text-fg-strong" :text="seats()"></strong></label>
+        <input type="range" min="1" max="60" :value="seats()" @input="seats.set(Number($event.target.value))" class="w-full" />
+      </div>
+      <div>
+        <label class="block mb-1 text-fg-muted text-xs">Egress Bandwidth (TB): <strong class="font-mono text-fg-strong" :text="`${bandwidthTb()} TB`"></strong></label>
+        <input type="range" min="1" max="50" :value="bandwidthTb()" @input="bandwidthTb.set(Number($event.target.value))" class="w-full" />
+      </div>
+      <div>
+        <label class="block mb-1 text-fg-muted text-xs">Function GB-Hours: <strong class="font-mono text-fg-strong" :text="fnGbHours()"></strong></label>
+        <input type="range" min="100" max="15000" step="100" :value="fnGbHours()" @input="fnGbHours.set(Number($event.target.value))" class="w-full" />
+      </div>
+    </div>
+    <label class="inline-flex gap-2 items-center text-fg-muted text-xs cursor-pointer">
+      <input type="checkbox" :checked="protection()" @change="protection.set($event.target.checked)" />
+      <span>Include Deployment Protection ($150/mo on Vercel)</span>
+    </label>
+    <div class="grid gap-4 grid-cols-1 md:grid-cols-3 tabular-nums">
+      <div class="p-4 bg-surface border border-line rounded-control">
+        <p class="text-fg-muted text-xs uppercase">Vercel Pro Monthly</p>
+        <p class="mt-1 font-bold text-2xl text-fg-strong" :text="`$${result().vercel.toLocaleString()}/mo`"></p>
+      </div>
+      <div class="p-4 bg-surface border border-accent/40 rounded-control">
+        <p class="text-accent text-xs uppercase">InfraHQ + Hetzner</p>
+        <p class="mt-1 font-bold text-2xl text-fg-strong" :text="`$${result().totalIhq.toLocaleString()}/mo`"></p>
+      </div>
+      <div class="p-4 bg-success/10 border border-success/30 rounded-control">
+        <p class="text-success text-xs uppercase">Yearly Savings</p>
+        <p class="mt-1 font-bold text-2xl text-success" :text="`$${result().annualSavings.toLocaleString()}/yr`"></p>
+      </div>
+    </div>
+  </div>
+</section>
+@endsection

@@ -1,0 +1,19 @@
+app:
+  name: InfraHQ
+  tagline: Despliegue Multi-Cloud, Servidores, Serverless y FinOps
+nav:
+  fleet: Flota
+  deploys: Despliegues
+  servers: Servidores
+  ops: Operaciones y HQ
+  spend: Gastos
+  posture: Seguridad
+  integrations: Suite HQ
+  docs: Documentacion
+actions:
+  deploy: Desplegar
+  rollback: Revertir
+  refresh: Actualizar
+  approve: Aprobar
+  reject: Rechazar
+  connect_all: Aprovisionar Suite HQ Completa

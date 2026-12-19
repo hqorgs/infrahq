@@ -1,0 +1,36 @@
+<script client>
+const props = defineProps<{
+  provider: string
+  region: string
+  ipv4?: string
+  meshIp?: string
+  cpuPct: number
+  memPct: number
+  costLabel: string
+}>()
+</script>
+
+<view class="gap-2 p-3 bg-stone-100 dark:bg-neutral-800/80 rounded-xl">
+  <view class="flex-row items-center justify-between">
+    <text class="font-medium text-neutral-500 text-xs dark:text-neutral-400">Region</text>
+    <text class="font-semibold text-neutral-900 text-xs dark:text-white" :text="props.provider.toUpperCase() + ' · ' + props.region"></text>
+  </view>
+  @if(props.ipv4)
+    <view class="flex-row items-center justify-between">
+      <text class="font-medium text-neutral-500 text-xs dark:text-neutral-400">IPv4</text>
+      <text class="font-mono text-neutral-900 text-xs dark:text-white" :text="props.ipv4"></text>
+    </view>
+  @endif
+  @if(props.meshIp)
+    <view class="flex-row items-center justify-between">
+      <text class="font-medium text-neutral-500 text-xs dark:text-neutral-400">WireGuard Mesh</text>
+      <text class="font-mono text-emerald-600 text-xs dark:text-emerald-400" :text="props.meshIp"></text>
+    </view>
+  @endif
+  <InfraProgressMeter label="CPU Load" :valueText="props.cpuPct + '%'" :percent="props.cpuPct" />
+  <InfraProgressMeter label="Memory" :valueText="props.memPct + '%'" :percent="props.memPct" />
+  <view class="flex-row items-center justify-between pt-1 border-neutral-200 border-t dark:border-neutral-700">
+    <text class="font-medium text-neutral-500 text-xs dark:text-neutral-400">Run Rate</text>
+    <text class="font-bold text-amber-600 text-xs dark:text-amber-400" :text="props.costLabel"></text>
+  </view>
+</view>

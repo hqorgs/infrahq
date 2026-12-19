@@ -1,0 +1,19 @@
+{
+  "name": "infrahq-vscode",
+  "type": "commonjs",
+  "displayName": "InfraHQ Multi-Cloud PaaS",
+  "description": "Live deploy status, MTD spend status bar, inline Build Doctor fixes & 1-click SSH for InfraHQ (#632)",
+  "version": "1.4.0",
+  "publisher": "hqorgs",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Other"],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./src/extension.ts",
+  "contributes": {
+    "commands": [
+      { "command": "infrahq.triggerDeploy", "title": "InfraHQ: Trigger Deploy" },
+      { "command": "infrahq.openSsh", "title": "InfraHQ: Open Remote SSH" },
+      { "command": "infrahq.runBuildDoctor", "title": "InfraHQ: Run AI Build Doctor" }
+    ]
+  }
+}

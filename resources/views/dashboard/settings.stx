@@ -1,0 +1,154 @@
+@extends('layouts/dashboard')
+
+<script server>
+const pageTitle = 'Settings'
+const navActive = '/dashboard/settings'
+</script>
+
+<script client>
+const localStatus = state<any>(null)
+const selectedAwsProfiles = state<string[]>([])
+const selectedGcpProjects = state<string[]>([])
+const loading = state(true)
+const saving = state(false)
+const notice = state('')
+
+async function loadLocalClouds() {
+  loading.set(true)
+  try {
+    const res = await fetch('/api/clouds/local-status')
+    if (res.ok) {
+      const json = await res.json()
+      const data = json.data || json
+      localStatus.set(data)
+      selectedAwsProfiles.set(data.selected?.awsProfiles || data.awsProfiles?.filter((p: any) => p.active).map((p: any) => p.name) || [])
+      selectedGcpProjects.set(data.selected?.gcpProjects || data.gcpProjects?.filter((p: any) => p.active).map((p: any) => p.projectId) || [])
+    }
+  }
+  catch {
+    // ignore
+  }
+  finally {
+    loading.set(false)
+  }
+}
+
+function toggleAwsProfile(name: string) {
+  const cur = selectedAwsProfiles()
+  selectedAwsProfiles.set(cur.includes(name) ? cur.filter(p => p !== name) : [...cur, name])
+}
+
+function toggleGcpProject(id: string) {
+  const cur = selectedGcpProjects()
+  selectedGcpProjects.set(cur.includes(id) ? cur.filter(p => p !== id) : [...cur, id])
+}
+
+async function saveCloudSelection() {
+  saving.set(true)
+  try {
+    const res = await fetch('/api/clouds/local-selection', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        awsProfiles: selectedAwsProfiles(),
+        gcpProjects: selectedGcpProjects(),
+      }),
+    })
+    if (res.ok) {
+      notice.set('Saved local cloud selection and refreshed fleet cache')
+      setTimeout(() => notice.set(''), 3000)
+    }
+  }
+  finally {
+    saving.set(false)
+  }
+}
+
+onMount(() => {
+  void loadLocalClouds()
+})
+</script>
+
+@section('content')
+<div class="flex flex-col gap-4">
+  <div class="flex flex-wrap gap-2 items-center justify-between">
+    <span class="font-mono text-fg-muted text-xs">Local Mac Cloud Discovery (read-only)</span>
+    <div class="flex gap-2 items-center">
+      <a href="/download" class="inline-flex gap-1.5 items-center px-3 py-1.5 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control">
+        <i class="h-3.5 w-3.5 i-hugeicons-apple"></i> macOS &amp; Mobile Apps
+      </a>
+      <button type="button" @click="saveCloudSelection()" :disabled="saving()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control" :text="saving() ? 'Saving...' : 'Apply & Sync'">Apply &amp; Sync</button>
+    </div>
+  </div>
+
+  <div :show="notice() !== ''" class="px-3.5 py-2 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
+
+  <div class="grid gap-5 grid-cols-1 lg:grid-cols-3">
+    <!-- AWS Local Profiles -->
+    <section class="p-4 bg-panel border border-line rounded-panel">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="font-semibold text-fg-strong text-sm">AWS Profiles</h2>
+        <span class="font-mono text-[11px] text-fg-muted">~/.aws/credentials</span>
+      </div>
+      <div :show="loading()" class="h-16 bg-surface rounded animate-pulse"></div>
+      <div :show="!loading()" class="space-y-2">
+        <template :for="prof in (localStatus()?.awsProfiles || [])">
+          <label class="flex gap-2.5 items-center justify-between p-2.5 bg-surface/60 border border-line rounded-control cursor-pointer">
+            <div class="flex gap-2 items-center min-w-0">
+              <input type="checkbox" :checked="selectedAwsProfiles().includes(prof.name)" @change="toggleAwsProfile(prof.name)" />
+              <div class="min-w-0">
+                <p class="font-medium font-mono text-fg-strong text-xs truncate" :text="prof.name"></p>
+                <p class="font-mono text-[10px] text-fg-muted truncate" :text="prof.accountId || prof.status"></p>
+              </div>
+            </div>
+            <span class="shrink-0 h-2 w-2 rounded-full" :class="prof.valid ? 'bg-success' : 'bg-fg-subtle'"></span>
+          </label>
+        </template>
+      </div>
+    </section>
+
+    <!-- Google Cloud Projects (All active gcloud projects) -->
+    <section class="p-4 bg-panel border border-line rounded-panel">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="font-semibold text-fg-strong text-sm">Google Cloud Projects</h2>
+        <span class="font-mono text-[11px] text-fg-muted" :text="`${selectedGcpProjects().length} selected`"></span>
+      </div>
+      <div :show="loading()" class="h-16 bg-surface rounded animate-pulse"></div>
+      <div :show="!loading()" class="overflow-y-auto space-y-1.5 max-h-72">
+        <template :for="proj in (localStatus()?.gcpProjects || [])">
+          <label class="flex gap-2.5 items-center justify-between p-2 bg-surface/60 border border-line rounded-control cursor-pointer">
+            <div class="flex gap-2 items-center min-w-0">
+              <input type="checkbox" :checked="selectedGcpProjects().includes(proj.projectId)" @change="toggleGcpProject(proj.projectId)" />
+              <div class="min-w-0">
+                <p class="font-medium text-fg-strong text-xs truncate" :text="proj.name || proj.projectId"></p>
+                <p class="font-mono text-[10px] text-fg-muted truncate" :text="proj.projectId"></p>
+              </div>
+            </div>
+          </label>
+        </template>
+      </div>
+    </section>
+
+    <!-- Hetzner & Quick Links -->
+    <section class="flex flex-col gap-4">
+      <div class="p-4 bg-panel border border-line rounded-panel">
+        <div class="flex items-center justify-between mb-2">
+          <h2 class="font-semibold text-fg-strong text-sm">Hetzner Cloud</h2>
+          <span class="px-2 py-0.5 font-mono text-[10px] rounded-pill" :class="localStatus()?.hetzner?.detected ? 'bg-success/15 text-success' : 'bg-surface text-fg-muted'" :text="localStatus()?.hetzner?.detected ? 'Connected' : 'Not configured'"></span>
+        </div>
+        <p class="font-mono text-fg-muted text-xs" :text="localStatus()?.hetzner?.source || 'Add token in Clouds tab or ~/.config/hcloud/cli.toml'"></p>
+      </div>
+
+      <div class="p-4 bg-panel border border-line rounded-panel">
+        <h2 class="mb-2.5 font-semibold text-fg-strong text-sm">Workspace</h2>
+        <div class="grid gap-1.5 text-xs">
+          <a href="/dashboard/accounts" class="flex items-center justify-between px-3 py-2 bg-surface/60 hover:bg-surface border border-line rounded-control"><span>Cloud Accounts &amp; Webhooks</span><span class="text-fg-subtle">&rarr;</span></a>
+          <a href="/dashboard/team" class="flex items-center justify-between px-3 py-2 bg-surface/60 hover:bg-surface border border-line rounded-control"><span>Team &amp; RBAC</span><span class="text-fg-subtle">&rarr;</span></a>
+          <a href="/dashboard/billing" class="flex items-center justify-between px-3 py-2 bg-surface/60 hover:bg-surface border border-line rounded-control"><span>Billing &amp; Plan Quotas</span><span class="text-fg-subtle">&rarr;</span></a>
+          <a href="/dashboard/agency" class="flex items-center justify-between px-3 py-2 bg-surface/60 hover:bg-surface border border-line rounded-control"><span>Agency / MSP Portals</span><span class="text-fg-subtle">&rarr;</span></a>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+@endsection

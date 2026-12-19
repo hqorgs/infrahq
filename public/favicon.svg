@@ -1,18 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
-    <linearGradient id="ihqBg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#14100C"/>
-      <stop offset="52%" stop-color="#45210A"/>
-      <stop offset="100%" stop-color="#C2590A"/>
+    <linearGradient id="ihqCloudBg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F59E0B"/>
+      <stop offset="56%" stop-color="#EA580C"/>
+      <stop offset="100%" stop-color="#B45309"/>
     </linearGradient>
-    <linearGradient id="ihqBar" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#FEF3C7"/>
-      <stop offset="100%" stop-color="#F59E0B"/>
-    </linearGradient>
+    <radialGradient id="ihqCloudLift" cx="20" cy="14" r="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
   </defs>
-  <rect width="64" height="64" rx="15" fill="url(#ihqBg)"/>
-  <rect x="14" y="16" width="36" height="8" rx="3" fill="url(#ihqBar)"/>
-  <rect x="14" y="28" width="36" height="8" rx="3" fill="#FDE68A" fill-opacity="0.82"/>
-  <rect x="14" y="40" width="24" height="8" rx="3" fill="#F59E0B" fill-opacity="0.72"/>
-  <circle cx="46" cy="44" r="4" fill="#34D399"/>
+  <rect width="64" height="64" rx="16" fill="url(#ihqCloudBg)"/>
+  <rect width="64" height="64" rx="16" fill="url(#ihqCloudLift)"/>
+  <rect x="1" y="1" width="62" height="62" rx="15" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.5"/>
+  <path d="M21.5 44A8.5 8.5 0 0 1 22.55 27.06A11 11 0 0 1 43.89 29.01A7.5 7.5 0 0 1 43.5 44Z" fill="#FFFFFF"/>
 </svg>

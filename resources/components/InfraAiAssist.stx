@@ -1,0 +1,37 @@
+<script client>
+import { copyToClipboard } from '../native/desktop-sync'
+import { triggerHaptic } from '../native/infra-client'
+
+const props = defineProps<{
+  title: string
+  diagnosis?: string
+  suggestedFix?: string
+  promptText?: string
+}>()
+
+const copied = state(false)
+const resetCopy = useTimeout(() => copied.set(false), 1800)
+resetCopy.stop()
+
+async function copyPrompt(): Promise<void> {
+  const payload = props.promptText || `${props.title}\nDiagnosis: ${props.diagnosis || ''}\nFix: ${props.suggestedFix || ''}`
+  if (await copyToClipboard(payload)) {
+    copied.set(true)
+    resetCopy.start()
+    triggerHaptic('success')
+  }
+}
+</script>
+
+<view class="gap-2 p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 rounded-xl dark:border-amber-800/60">
+  <view class="flex-row items-center justify-between">
+    <text class="font-bold text-amber-800 text-xs dark:text-amber-300">AI Build &amp; SRE Doctor</text>
+    <a class="px-2.5 py-1 bg-amber-600 rounded-lg" @click="copyPrompt">
+      <text class="font-semibold text-[11px] text-white" :text="copied() ? 'Copied' : 'Copy Fix Prompt'"></text>
+    </a>
+  </view>
+  <text class="font-medium text-neutral-900 text-xs dark:text-neutral-100" :text="props.diagnosis || props.title"></text>
+  @if(props.suggestedFix)
+    <text class="text-neutral-600 text-xs dark:text-neutral-300" :text="'Fix: ' + props.suggestedFix"></text>
+  @endif
+</view>

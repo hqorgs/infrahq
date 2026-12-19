@@ -20,13 +20,13 @@ export default {
    * bucket `config/cloud.ts` already provisions.
    */
   backups: {
-    destination: env.DB_BACKUP_DESTINATION || '',
+    destination: env.DB_BACKUP_DESTINATION || 'disk://storagehq',
   },
 
   connections: {
     sqlite: {
-      // SQLite requires a file path, not a database name
-      database: env.DB_DATABASE_PATH || 'database/stacks.sqlite',
+      // Single unified SQLite path matching state-store and auto-generated model migrations
+      database: env.DB_DATABASE_PATH || process.env.INFRAHQ_DB_PATH || 'database/infrahq-state.sqlite',
       prefix: '',
     },
 

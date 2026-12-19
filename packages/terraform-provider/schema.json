@@ -1,0 +1,12 @@
+{
+  "provider": "hqorgs/infrahq",
+  "version": "1.4.0",
+  "resources": {
+    "infrahq_project": ["slug", "name", "repo_url", "provider", "region", "framework"],
+    "infrahq_server": ["name", "provider", "region", "instance_type", "proxy_engine"],
+    "infrahq_database": ["name", "engine", "version", "provider", "region", "size_gb"],
+    "infrahq_env_secret": ["project_id", "scope", "key", "value_sensitive"],
+    "infrahq_policy": ["id", "effect", "kind", "limit_usd"],
+    "infrahq_hq_connection": ["service", "project_slug", "domain"]
+  }
+}

@@ -1,0 +1,61 @@
+@extends('layouts/default')
+
+<script server>
+const pageTitle = 'InfraHQ Changelog & Shipping Velocity'
+const pageDescription = 'Latest releases across model-driven migrations, BugHQ-grade Craft STX mobile apps, 1-click HQ Suite automation, and multi-cloud PaaS.'
+const canonicalPath = '/changelog'
+const navActive = '/changelog'
+
+const releases = [
+  {
+    version: 'v1.4.0',
+    date: '2026-12-18',
+    title: 'Model-Driven Migrations, BugHQ-Grade STX Mobile, 1-Click HQ Stack & Self-Dogfooding',
+    highlights: [
+      '100% auto-generated SQLite & Postgres 17 migrations from 46 Stacks models under app/Models/',
+      'Complete Craft STX native mobile UI/UX overhaul with 5-tab navigation, biometrics & Ops/HQ screen',
+      'Deep 1-click HQ Stack provisioning across all 15 HQ services with automatic DNS & env injection',
+      'Full self-dogfooding instrumentation across BugHQ, LogHQ, AnalyticsHQ, StatusHQ, CommsHQ, SearchHQ & StorageHQ',
+      'Built-in Turborepo/Bun Remote Build Cache, Guarded Database Studio, AI FinOps Gateway & 30-App Marketplace',
+    ],
+  },
+  {
+    version: 'v1.3.0',
+    date: '2026-12-18',
+    title: 'AI Copilot, GPU Fleet, Preview Forward-Auth, Edge KV & Sovereign EU Mode',
+    highlights: [
+      'Real sessions, Passkeys, TOTP 2FA, JIT role elevation & Guardian Malware Scanner',
+      'Edge KV, deterministic Feature Flags, Dev Tunnels with webhook replay & Under-Attack Mode',
+      'GPU Inference Fleet, Self-Healing Runbooks, Multi-Cloud DR Eject & Unit Economics',
+    ],
+  },
+]
+</script>
+
+@section('content')
+<section class="mx-auto px-6 py-14 max-w-4xl">
+  <p class="font-mono text-accent text-xs tracking-wider uppercase">Release Notes</p>
+  <h1 class="mt-2 font-bold text-3xl text-fg-strong tracking-tight">InfraHQ Changelog</h1>
+  <p class="mt-2 text-fg-muted text-sm">Every major platform capability shipped across web, CLI, MCP, and Craft native desktop &amp; mobile.</p>
+
+  <div class="flex flex-col gap-6 mt-10">
+    @foreach(releases as rel)
+      <article class="p-6 bg-panel border border-line rounded-panel">
+        <div class="flex flex-wrap gap-2 items-center justify-between">
+          <span class="px-2.5 py-0.5 font-bold font-mono text-accent-soft-ink text-xs bg-accent-soft rounded-pill">{{ rel.version }}</span>
+          <span class="font-mono text-fg-muted text-xs">{{ rel.date }}</span>
+        </div>
+        <h2 class="mt-3 font-bold text-fg-strong text-lg">{{ rel.title }}</h2>
+        <ul class="mt-3 space-y-1.5 text-fg text-sm">
+          @foreach(rel.highlights as item)
+            <li class="flex gap-2 items-start">
+              <span class="shrink-0 mt-1 h-1.5 w-1.5 bg-accent-solid rounded-full"></span>
+              <span>{{ item }}</span>
+            </li>
+          @endforeach
+        </ul>
+      </article>
+    @endforeach
+  </div>
+</section>
+@endsection

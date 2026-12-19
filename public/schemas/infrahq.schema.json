@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://infrahq.org/schemas/infrahq.schema.json",
+  "title": "InfraHQ Project Deployment Configuration",
+  "type": "object",
+  "required": ["project", "provider", "region"],
+  "properties": {
+    "project": { "type": "string", "minLength": 2, "maxLength": 80 },
+    "framework": { "type": "string", "enum": ["stacks", "laravel", "nextjs", "nuxt", "astro", "bun", "docker"] },
+    "provider": { "type": "string", "enum": ["hetzner", "aws", "gcp", "cloudflare", "digitalocean", "vultr", "ssh"] },
+    "region": { "type": "string" },
+    "deployTarget": { "type": "string", "enum": ["vps", "serverless", "edge", "container"] },
+    "hqAddons": { "type": "array", "items": { "type": "string", "enum": ["bughq", "loghq", "analyticshq", "statushq", "commshq", "searchhq", "storagehq", "supporthq", "projectshq", "mapshq", "reportshq"] } },
+    "budgetCapUsd": { "type": "number", "minimum": 10 },
+    "euSovereignMode": { "type": "boolean" }
+  }
+}

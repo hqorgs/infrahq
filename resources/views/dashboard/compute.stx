@@ -24,6 +24,7 @@ const providerFilter = state('all')
 const kindFilter = state('all')
 const query = state('')
 const actionNotice = state('')
+const actionError = state('')
 const busyNodeId = state('')
 
 async function copyCmd(cmd: string) {
@@ -38,6 +39,12 @@ async function copyCmd(cmd: string) {
 }
 
 async function runNodeAction(id: string, name: string, action: 'healthcheck' | 'snapshot' | 'reboot') {
+  actionError.set('')
+  if (action === 'reboot') {
+    const confirmed = await stxConfirm(`Reboot ${name}? Active connections on this node will briefly drop.`)
+    if (!confirmed)
+      return
+  }
   busyNodeId.set(id)
   try {
     const res = await fetch(`/api/resources/${encodeURIComponent(id)}/action`, {
@@ -46,9 +53,14 @@ async function runNodeAction(id: string, name: string, action: 'healthcheck' | '
       body: JSON.stringify({ action }),
     })
     const body = await res.json()
-    if (body.ok) {
-      actionNotice.set(`${name}: ${action} -> ${body.receipt.status} (${body.receipt.latencyMs}ms · ${body.receipt.rbacScope} · ${body.receipt.id})`)
+    if (!res.ok || !body.ok) {
+      actionError.set(body.error || `${name}: ${action} failed (HTTP ${res.status})`)
+      return
     }
+    actionNotice.set(`${name}: ${action} -> ${body.receipt.status} (${body.receipt.latencyMs}ms · ${body.receipt.rbacScope} · ${body.receipt.id})`)
+  }
+  catch {
+    actionError.set(`${name}: network error while executing ${action}`)
   }
   finally {
     busyNodeId.set('')
@@ -59,10 +71,6 @@ async function runNodeAction(id: string, name: string, action: 'healthcheck' | '
 @section('content')
 <div class="flex flex-col gap-6">
   <div class="flex flex-wrap gap-4 items-end justify-between">
-    <div>
-      <h1 class="font-bold text-2xl text-fg-strong tracking-tight">Compute, Databases &amp; Serverless</h1>
-      <p class="mt-1 text-fg-muted text-sm">Inspect EC2, RDS, Compute Engine, Cloud Run, and Hetzner servers with one-click SSH/SSM and RBAC-gated operator probes.</p>
-    </div>
     <span class="px-2.5 py-1 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">RBAC write gate: team:owner,admin,operator</span>
   </div>
 
@@ -80,7 +88,8 @@ async function runNodeAction(id: string, name: string, action: 'healthcheck' | '
     <input type="search" placeholder="Search host, IP, spec, region..." :value="query()" @input="query.set($event.target.value)" class="px-3 py-1.5 w-60 text-fg-strong text-xs bg-surface border border-line rounded-control" />
   </div>
 
-  <div :show="actionNotice() !== ''" class="px-4 py-2.5 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="actionNotice()"></div>
+  <div :show="actionNotice() !== ''" role="status" aria-live="polite" class="px-4 py-2.5 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="actionNotice()"></div>
+  <div :show="actionError() !== ''" role="alert" aria-live="assertive" class="px-4 py-2.5 font-mono text-danger text-xs bg-danger/10 border border-danger/30 rounded-control" :text="actionError()"></div>
 
   <div class="grid gap-4 grid-cols-1 md:grid-cols-2">
     @foreach(computeNodes as node)

@@ -49,5 +49,5 @@ export default defineMiddleware({
   'verified': 'EnsureEmailIsVerified',
   'csrf': 'Csrf',
   'compress': 'Compress',
-  // Add more middleware aliases here
+  'platform-security': 'PlatformSecurityMiddleware' as never,
 })

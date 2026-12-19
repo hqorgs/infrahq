@@ -1,0 +1,744 @@
+<script client>
+import type {
+  InfraWorkspaceProfile,
+  NativeAlertItem,
+  NativeDeploymentItem,
+  NativeFleetResource,
+  NativePostureItem,
+  NativeServerItem,
+} from '../infra-client'
+import {
+  buildAiRemediationPrompt,
+  connectCommandFor,
+  DEFAULT_INFRAHQ_URL,
+  formatMoney,
+  infraFetch,
+  launchSafeTerminal,
+  loadWorkspaceProfiles,
+  readEventText,
+  saveWorkspaceProfiles,
+  updateMenuBarTrayBadge,
+  verifyBiometricAction,
+} from '../infra-client'
+import {
+  copyToClipboard,
+  getDesktopUpdateStatus,
+  getPreferredTerminal,
+  onDesktopCommand,
+  onDesktopMessage,
+  openExternalUrl,
+  openNativeSettingsWindow,
+  setNativeAppMenus,
+} from '../desktop-sync'
+
+type Section = 'overview' | 'deployments' | 'servers' | 'fleet' | 'spend' | 'posture' | 'topology' | 'ops' | 'jobs' | 'team' | 'billing' | 'trust'
+
+interface SectionTheme {
+  canvasFrom: string
+  canvasVia: string
+  canvasTo: string
+  accent: string
+  badgeText: string
+}
+
+const SECTION_THEMES: Record<Section, SectionTheme> = {
+  overview: { canvasFrom: '#0B0A09', canvasVia: '#2B190B', canvasTo: '#6B3A12', accent: '#F59E0B', badgeText: '#6B3A12' },
+  deployments: { canvasFrom: '#0B0A09', canvasVia: '#16263A', canvasTo: '#1E4976', accent: '#38BDF8', badgeText: '#1E4976' },
+  servers: { canvasFrom: '#0B0A09', canvasVia: '#2E1A0E', canvasTo: '#7C3D12', accent: '#FB923C', badgeText: '#7C3D12' },
+  fleet: { canvasFrom: '#0B0A09', canvasVia: '#102A24', canvasTo: '#145345', accent: '#34D399', badgeText: '#145345' },
+  spend: { canvasFrom: '#0B0A09', canvasVia: '#241D35', canvasTo: '#4C317A', accent: '#A78BFA', badgeText: '#4C317A' },
+  posture: { canvasFrom: '#0B0A09', canvasVia: '#361318', canvasTo: '#7F1D2D', accent: '#FB7185', badgeText: '#7F1D2D' },
+  topology: { canvasFrom: '#0B0A09', canvasVia: '#0E2A33', canvasTo: '#155E75', accent: '#22D3EE', badgeText: '#155E75' },
+  ops: { canvasFrom: '#0B0A09', canvasVia: '#2D1B0D', canvasTo: '#92400E', accent: '#FBBF24', badgeText: '#92400E' },
+  jobs: { canvasFrom: '#0B0A09', canvasVia: '#1E1B3A', canvasTo: '#3730A3', accent: '#818CF8', badgeText: '#3730A3' },
+  team: { canvasFrom: '#0B0A09', canvasVia: '#112A22', canvasTo: '#065F46', accent: '#34D399', badgeText: '#065F46' },
+  billing: { canvasFrom: '#0B0A09', canvasVia: '#2A1D0D', canvasTo: '#854D0E', accent: '#FACC15', badgeText: '#854D0E' },
+  trust: { canvasFrom: '#0B0A09', canvasVia: '#0D2620', canvasTo: '#047857', accent: '#10B981', badgeText: '#047857' },
+}
+
+const activeSection = state<Section>('overview')
+const activeTheme = derived(() => SECTION_THEMES[activeSection()])
+const rootCanvasStyle = derived(() => {
+  const t = activeTheme()
+  return `gradient-direction: to-br; gradient-from: ${t.canvasFrom}; gradient-via: ${t.canvasVia}; gradient-to: ${t.canvasTo}`
+})
+
+const storeInit = loadWorkspaceProfiles()
+const profiles = state<InfraWorkspaceProfile[]>(storeInit.profiles)
+const activeProfileId = state<string>(storeInit.activeId)
+const activeProfile = derived(() => profiles().find(p => p.id === activeProfileId()) || profiles()[0] || null)
+const switcherOpen = state(false)
+const switcherQuery = state('')
+
+const resources = state<NativeFleetResource[]>([])
+const deployments = state<NativeDeploymentItem[]>([])
+const servers = state<NativeServerItem[]>([])
+const alerts = state<NativeAlertItem[]>([])
+const postureFindings = state<NativePostureItem[]>([])
+const localProfiles = state<Array<{ provider: string, label: string, source: string }>>([])
+const hqConnections = state<Array<{ slug: string, name: string, connected: boolean }>>([])
+
+const providerFilter = state('all')
+const search = state('')
+const selectedResourceId = state('')
+const selectedDeployId = state('')
+const selectedServerId = state('')
+const projectedSpendCents = keptState('ihq.desktop.projectedSpendCents', 0)
+const budgetUsd = keptState('ihq.desktop.budgetUsd', 1000)
+const potentialSavingsCents = keptState('ihq.desktop.potentialSavingsCents', 0)
+const postureScore = keptState('ihq.desktop.postureScore', 100)
+const awsSpendCents = keptState('ihq.desktop.awsSpendCents', 0)
+const gcpSpendCents = keptState('ihq.desktop.gcpSpendCents', 0)
+const hetznerSpendCents = keptState('ihq.desktop.hetznerSpendCents', 0)
+const activeFreezeReason = state('')
+const toastText = state('')
+const loading = state(true)
+const syncedAt = state('')
+const hasPendingUpdate = state(false)
+const activeTerminalLabel = state(getPreferredTerminal())
+
+function showToast(msg: string): void {
+  toastText.set(msg)
+  setTimeout(() => {
+    if (toastText() === msg)
+      toastText.set('')
+  }, 2800)
+}
+
+const filteredProfiles = derived(() => {
+  const q = switcherQuery().trim().toLowerCase()
+  if (!q)
+    return profiles()
+  return profiles().filter(p => `${p.name} ${p.url} ${p.source}`.toLowerCase().includes(q))
+})
+
+const filteredResources = derived(() => {
+  const p = providerFilter()
+  const q = search().trim().toLowerCase()
+  return resources().filter((r) => {
+    if (p !== 'all' && r.provider !== p)
+      return false
+    if (!q)
+      return true
+    return `${r.name} ${r.provider} ${r.region} ${r.city} ${r.ipv4 || ''} ${r.kind}`.toLowerCase().includes(q)
+  })
+})
+
+const selectedResource = derived(() => {
+  const list = filteredResources()
+  return list.find(r => r.id === selectedResourceId()) || list[0] || null
+})
+
+const selectedDeploy = derived(() => {
+  const list = deployments()
+  return list.find(d => d.id === selectedDeployId()) || list[0] || null
+})
+
+const selectedServer = derived(() => {
+  const list = servers()
+  return list.find(s => s.id === selectedServerId()) || list[0] || null
+})
+
+const openAlertCount = derived(() => alerts().filter(a => a.status !== 'resolved').length)
+const spendBudgetPct = derived(() => Math.min(100, Math.round(((projectedSpendCents() / 100) / Math.max(1, budgetUsd())) * 100)))
+const healthRingColor = derived(() => postureScore() >= 85 ? '#34D399' : postureScore() >= 65 ? '#FBBF24' : '#FB7185')
+const healthStatusWord = derived(() => postureScore() >= 85 ? 'HEALTHY' : postureScore() >= 65 ? 'WATCHING' : 'ACTION NEEDED')
+
+function sectionTitle(): string {
+  const map: Record<Section, string> = {
+    overview: 'Overview',
+    deployments: 'Deployments & Previews',
+    servers: 'Servers & Sites',
+    fleet: 'Fleet & Clouds',
+    spend: 'Spend & FinOps',
+    posture: 'Posture & Alerts',
+    topology: 'Service Topology',
+    ops: 'SRE, AI & HQ Suite',
+    jobs: 'Queues & DLQ',
+    team: 'Team & RBAC',
+    billing: 'Billing & Quotas',
+    trust: 'Trust & OSCAL',
+  }
+  return map[activeSection()]
+}
+
+async function refreshAll(): Promise<void> {
+  loading.set(true)
+  const targetProfile = activeProfile() || { id: 'ws-default', name: 'InfraHQ', url: DEFAULT_INFRAHQ_URL, source: 'local' as const }
+  try {
+    const [ovRes, discRes] = await Promise.all([
+      infraFetch(targetProfile, '/api/overview'),
+      infraFetch(targetProfile, '/api/desktop/discovery').catch(() => null),
+    ])
+    if (ovRes.ok) {
+      const data = (await ovRes.json()).data
+      if (data) {
+        resources.set(data.resources || [])
+        deployments.set(data.deployments || [])
+        servers.set(data.servers || [])
+        alerts.set(data.alerts || [])
+        postureFindings.set(data.posture || [])
+        hqConnections.set(data.hqConnections || [])
+        projectedSpendCents.set(data.totals?.projectedSpendCents ?? 80800)
+        potentialSavingsCents.set(data.totals?.potentialSavingsCents ?? 3620)
+        postureScore.set(data.totals?.postureScore ?? 84)
+        awsSpendCents.set(data.byProvider?.aws?.projectedCents ?? 39200)
+        gcpSpendCents.set(data.byProvider?.gcp?.projectedCents ?? 29600)
+        hetznerSpendCents.set(data.byProvider?.hetzner?.projectedCents ?? 12000)
+        if (data.budget?.monthlyBudgetUsd)
+          budgetUsd.set(Number(data.budget.monthlyBudgetUsd))
+        activeFreezeReason.set(data.activeFreeze ? data.activeFreeze.reason : '')
+        if (!selectedResourceId() && data.resources?.length)
+          selectedResourceId.set(data.resources[0].id)
+        if (!selectedDeployId() && data.deployments?.length)
+          selectedDeployId.set(data.deployments[0].id)
+        if (!selectedServerId() && data.servers?.length)
+          selectedServerId.set(data.servers[0].id)
+        const openAlertsCount = (data.alerts || []).filter((a: any) => a.status !== 'resolved').length
+        const degradedCount = (data.resources || []).filter((r: any) => r.status !== 'running' && r.status !== 'healthy').length
+        void updateMenuBarTrayBadge(openAlertsCount, degradedCount)
+      }
+    }
+    if (discRes && discRes.ok) {
+      const disc = await discRes.json()
+      localProfiles.set(disc.data || [])
+    }
+    syncedAt.set(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))
+  }
+  catch {
+    // retain previous snapshot offline
+  }
+  finally {
+    loading.set(false)
+  }
+}
+
+async function triggerQuickDeploy(): Promise<void> {
+  if (!await verifyBiometricAction('Confirm production deploy from InfraHQ.app')) {
+    showToast('Biometric verification cancelled')
+    return
+  }
+  const targetProfile = activeProfile() || { id: 'ws-default', name: 'InfraHQ', url: DEFAULT_INFRAHQ_URL, source: 'local' as const }
+  const res = await infraFetch(targetProfile, '/api/deployments', {
+    method: 'POST',
+    body: JSON.stringify({ projectId: 'proj-infrahq-web', branch: 'main', commitMessage: 'Triggered from InfraHQ macOS App' }),
+  })
+  const body = await res.json()
+  if (body.ok) {
+    showToast(`Deployed ${body.deployment.id} -> ${body.deployment.previewUrl}`)
+    await refreshAll()
+  }
+  else {
+    showToast(body.error || 'Deploy blocked')
+  }
+}
+
+async function rollbackSelectedDeploy(): Promise<void> {
+  const dep = selectedDeploy()
+  if (!dep)
+    return
+  if (!await verifyBiometricAction(`Confirm instant rollback of ${dep.id}`)) {
+    showToast('Biometric verification cancelled')
+    return
+  }
+  const targetProfile = activeProfile() || { id: 'ws-default', name: 'InfraHQ', url: DEFAULT_INFRAHQ_URL, source: 'local' as const }
+  const res = await infraFetch(targetProfile, `/api/deployments/${encodeURIComponent(dep.id)}/rollback`, {
+    method: 'POST',
+    body: JSON.stringify({ reason: 'Instant rollback from InfraHQ.app' }),
+  })
+  const body = await res.json()
+  if (body.ok) {
+    showToast(`Rolled back in ${body.rollback.durationMs}ms -> ${body.rollback.id}`)
+    await refreshAll()
+  }
+}
+
+async function openSelectedTerminal(): Promise<void> {
+  const res = selectedResource()
+  if (!res)
+    return
+  const out = await launchSafeTerminal(res)
+  showToast(out.ok ? `Opened ${activeTerminalLabel()} for ${res.name}` : (out.error || 'Unable to launch terminal'))
+}
+
+async function resolveAlertById(id: string): Promise<void> {
+  const targetProfile = activeProfile() || { id: 'ws-default', name: 'InfraHQ', url: DEFAULT_INFRAHQ_URL, source: 'local' as const }
+  await infraFetch(targetProfile, `/api/alerts/${encodeURIComponent(id)}/resolve`, { method: 'POST' })
+  alerts.set(alerts().map(a => a.id === id ? { ...a, status: 'resolved' } : a))
+  showToast(`Resolved incident ${id}`)
+}
+
+async function markPostureFixed(id: string): Promise<void> {
+  const targetProfile = activeProfile() || { id: 'ws-default', name: 'InfraHQ', url: DEFAULT_INFRAHQ_URL, source: 'local' as const }
+  const res = await infraFetch(targetProfile, `/api/posture/${encodeURIComponent(id)}/status`, {
+    method: 'POST',
+    body: JSON.stringify({ status: 'fixed' }),
+  })
+  const body = await res.json()
+  if (body.ok) {
+    postureFindings.set(postureFindings().map(f => f.id === id ? { ...f, status: 'fixed' } : f))
+    postureScore.set(body.score)
+    showToast(`Marked fixed -> Posture Score ${body.score}/100`)
+  }
+}
+
+async function copyAiPrompt(finding: NativePostureItem): Promise<void> {
+  if (await copyToClipboard(buildAiRemediationPrompt(finding)))
+    showToast('Copied Antigravity remediation prompt')
+}
+
+function chooseWorkspace(id: string): void {
+  activeProfileId.set(id)
+  saveWorkspaceProfiles(profiles(), id)
+  switcherOpen.set(false)
+  switcherQuery.set('')
+  void refreshAll()
+}
+
+onMount(() => {
+  setNativeAppMenus([
+    {
+      title: 'Go',
+      items: [
+        { id: 'nav-overview', label: 'Overview', shortcut: 'cmd+1', icon: 'sparkles' },
+        { id: 'nav-deployments', label: 'Deployments & Previews', shortcut: 'cmd+2', icon: 'shippingbox.fill' },
+        { id: 'nav-servers', label: 'Servers & Sites', shortcut: 'cmd+3', icon: 'server.rack' },
+        { id: 'nav-fleet', label: 'Fleet & Clouds', shortcut: 'cmd+4', icon: 'globe.americas.fill' },
+        { id: 'nav-spend', label: 'Spend & FinOps', shortcut: 'cmd+5', icon: 'chart.bar.fill' },
+        { id: 'nav-posture', label: 'Posture & Alerts', shortcut: 'cmd+6', icon: 'checkmark.shield.fill' },
+        { separator: true },
+        { id: 'switcher', label: 'Switch Workspace...', shortcut: 'cmd+k', icon: 'folder.fill' },
+        { id: 'refresh', label: 'Refresh Fleet', shortcut: 'cmd+r', icon: 'arrow.clockwise' },
+        { id: 'open-web', label: 'Open in Browser', shortcut: 'cmd+shift+o', icon: 'safari' },
+      ],
+    },
+    {
+      title: 'Ops',
+      items: [
+        { id: 'trigger-deploy', label: 'Trigger Production Deploy', shortcut: 'cmd+shift+d', icon: 'arrow.up.circle.fill' },
+        { id: 'rollback-deploy', label: 'Instant Rollback Selected', shortcut: 'cmd+shift+b', icon: 'arrow.uturn.backward' },
+        { id: 'open-terminal', label: 'Open SSH / SSM Terminal', shortcut: 'cmd+shift+t', icon: 'terminal.fill' },
+      ],
+    },
+  ])
+
+  void getDesktopUpdateStatus().then(st => hasPendingUpdate.set(st.state === 'available' || st.state === 'installed'))
+
+  const stopCmd = onDesktopCommand((id) => {
+    if (id === 'settings')
+      openNativeSettingsWindow('workspaces')
+    else if (id === 'switcher')
+      switcherOpen.set(!switcherOpen())
+    else if (id === 'refresh')
+      void refreshAll()
+    else if (id === 'open-web')
+      openExternalUrl(`${activeProfile()?.url || DEFAULT_INFRAHQ_URL}/dashboard`)
+    else if (id === 'trigger-deploy')
+      void triggerQuickDeploy()
+    else if (id === 'rollback-deploy')
+      void rollbackSelectedDeploy()
+    else if (id === 'open-terminal')
+      void openSelectedTerminal()
+    else if (id === 'nav-overview')
+      activeSection.set('overview')
+    else if (id === 'nav-deployments')
+      activeSection.set('deployments')
+    else if (id === 'nav-servers')
+      activeSection.set('servers')
+    else if (id === 'nav-fleet')
+      activeSection.set('fleet')
+    else if (id === 'nav-spend')
+      activeSection.set('spend')
+    else if (id === 'nav-posture')
+      activeSection.set('posture')
+  })
+
+  const stopMsg = onDesktopMessage((msg) => {
+    if (msg.type === 'ihq:sync') {
+      activeTerminalLabel.set(getPreferredTerminal())
+      const nextStore = loadWorkspaceProfiles()
+      profiles.set(nextStore.profiles)
+      activeProfileId.set(nextStore.activeId)
+      void refreshAll()
+    }
+  })
+
+  void refreshAll()
+  return () => {
+    stopCmd()
+    stopMsg()
+  }
+})
+</script>
+
+<View class="flex-1 flex-row" :style="rootCanvasStyle()" testID="infrahq-desktop-main">
+  <!-- 220px Multi-Color Sidebar (bughq Dual-Mode Shell) -->
+  <View class="flex-col justify-between shrink-0 pb-[14px] pt-[46px] px-[12px] w-[220px]">
+    <View class="flex-col">
+      <!-- Top-Left Searchable Workspace Switcher (Cmd+K) -->
+      <View class="flex-col mb-[10px]">
+        <Pressable
+          testID="workspace-switcher"
+          class="flex-row gap-[8px] items-center px-[10px] h-[36px] border rounded-[10px]"
+          style="background-color: #ffffff1c; border-color: #ffffff2e"
+          @click="switcherOpen.set(!switcherOpen())"
+        >
+          <View class="items-center justify-center h-[20px] w-[20px] rounded-[6px]" style="background-color: #ffffff26">
+            <Icon symbol="server.rack" class="h-[11px] w-[11px]" style="color: #ffffff" />
+          </View>
+          <Text class="flex-1 font-semibold text-[12px]" style="color: #ffffff" :numberOfLines="1" :text="activeProfile()?.name || 'InfraHQ'" />
+          <Text class="font-medium text-[10px]" style="color: #ffffff78" :text="'⌘K'" />
+        </Pressable>
+
+        <View :if="switcherOpen()" class="flex-col mt-[6px] p-[8px] border rounded-[12px]" style="background-color: #0000004d; border-color: #ffffff30">
+          <TextInput
+            class="px-[8px] h-[28px] text-[12px] border rounded-[7px]"
+            style="color: #ffffff; background-color: #ffffff18; border-color: #ffffff2c"
+            :bordered="false"
+            placeholder="Switch workspace..."
+            :value="switcherQuery()"
+            @input="switcherQuery.set(readEventText($event))"
+          />
+          <View class="flex-col gap-[2px] mt-[6px]">
+            <Pressable
+              :for="p in filteredProfiles()"
+              :key="p.id"
+              class="flex-row gap-[8px] items-center px-[8px] h-[28px] rounded-[7px]"
+              :style="p.id === activeProfile()?.id ? 'background-color: #ffffff28' : 'background-color: transparent'"
+              @click="chooseWorkspace(p.id)"
+            >
+              <Text class="flex-1 font-medium text-[12px]" style="color: #ffffff" :numberOfLines="1" :text="p.name" />
+              <Text class="text-[9px]" style="color: #ffffff88" :text="p.source" />
+            </Pressable>
+          </View>
+        </View>
+      </View>
+
+      <!-- Overview Group -->
+      <Pressable
+        class="flex-row gap-[10px] items-center px-[10px] h-[40px] rounded-[10px]"
+        :style="activeSection() === 'overview' ? 'background-color: #ffffff2e' : 'background-color: transparent'"
+        @click="activeSection.set('overview')"
+      >
+        <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#0B0A09] to-[#D97706] rounded-[8px]">
+          <Icon symbol="sparkles" class="h-[14px] w-[14px]" style="color: #FEF3C7" />
+        </View>
+        <Text class="flex-1 font-semibold text-[13px]" style="color: #ffffff" :text="'Overview'" />
+        <Text class="text-[10px]" style="color: #ffffff66" :text="'⌘1'" />
+      </Pressable>
+
+      <View class="mx-[4px] my-[10px] h-[1px]" style="background-color: #ffffff22" />
+
+      <!-- Primary Sections -->
+      <View class="flex-col gap-[3px]">
+        <Pressable class="flex-row gap-[10px] items-center px-[10px] h-[38px] rounded-[10px]" :style="activeSection() === 'deployments' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="activeSection.set('deployments')">
+          <View class="items-center justify-center h-[26px] w-[26px] bg-gradient-to-br from-[#0284C7] to-[#38BDF8] rounded-[7px]">
+            <Icon symbol="shippingbox.fill" class="h-[13px] w-[13px]" style="color: #ffffff" />
+          </View>
+          <Text class="flex-1 font-medium text-[13px]" style="color: #ffffff" :text="'Deployments'" />
+          <Text class="text-[10px]" style="color: #ffffff66" :text="'⌘2'" />
+        </Pressable>
+
+        <Pressable class="flex-row gap-[10px] items-center px-[10px] h-[38px] rounded-[10px]" :style="activeSection() === 'servers' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="activeSection.set('servers')">
+          <View class="items-center justify-center h-[26px] w-[26px] bg-gradient-to-br from-[#C2410C] to-[#FB923C] rounded-[7px]">
+            <Icon symbol="server.rack" class="h-[13px] w-[13px]" style="color: #ffffff" />
+          </View>
+          <Text class="flex-1 font-medium text-[13px]" style="color: #ffffff" :text="'Servers'" />
+          <Text class="text-[10px]" style="color: #ffffff66" :text="'⌘3'" />
+        </Pressable>
+
+        <Pressable class="flex-row gap-[10px] items-center px-[10px] h-[38px] rounded-[10px]" :style="activeSection() === 'fleet' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="activeSection.set('fleet')">
+          <View class="items-center justify-center h-[26px] w-[26px] bg-gradient-to-br from-[#047857] to-[#34D399] rounded-[7px]">
+            <Icon symbol="globe.americas.fill" class="h-[13px] w-[13px]" style="color: #ffffff" />
+          </View>
+          <Text class="flex-1 font-medium text-[13px]" style="color: #ffffff" :text="'Fleet'" />
+          <Text class="text-[10px]" style="color: #ffffff66" :text="'⌘4'" />
+        </Pressable>
+
+        <Pressable class="flex-row gap-[10px] items-center px-[10px] h-[38px] rounded-[10px]" :style="activeSection() === 'spend' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="activeSection.set('spend')">
+          <View class="items-center justify-center h-[26px] w-[26px] bg-gradient-to-br from-[#6D28D9] to-[#A78BFA] rounded-[7px]">
+            <Icon symbol="chart.bar.fill" class="h-[13px] w-[13px]" style="color: #ffffff" />
+          </View>
+          <Text class="flex-1 font-medium text-[13px]" style="color: #ffffff" :text="'Spend'" />
+          <Text class="text-[10px]" style="color: #ffffff66" :text="'⌘5'" />
+        </Pressable>
+
+        <Pressable class="flex-row gap-[10px] items-center px-[10px] h-[38px] rounded-[10px]" :style="activeSection() === 'posture' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="activeSection.set('posture')">
+          <View class="items-center justify-center h-[26px] w-[26px] bg-gradient-to-br from-[#BE123C] to-[#FB7185] rounded-[7px]">
+            <Icon symbol="checkmark.shield.fill" class="h-[13px] w-[13px]" style="color: #ffffff" />
+          </View>
+          <Text class="flex-1 font-medium text-[13px]" style="color: #ffffff" :text="'Security'" />
+          <View :if="openAlertCount() > 0" class="items-center justify-center px-[6px] h-[18px] rounded-full" style="background-color: #ffffff">
+            <Text class="font-bold text-[10px]" :style="'color: ' + activeTheme().badgeText" :text="String(openAlertCount())" />
+          </View>
+        </Pressable>
+
+        <Pressable class="flex-row gap-[10px] items-center px-[10px] h-[38px] rounded-[10px]" :style="activeSection() === 'ops' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="activeSection.set('ops')">
+          <View class="items-center justify-center h-[26px] w-[26px] bg-gradient-to-br from-[#B45309] to-[#FBBF24] rounded-[7px]">
+            <Icon symbol="bolt.shield.fill" class="h-[13px] w-[13px]" style="color: #ffffff" />
+          </View>
+          <Text class="flex-1 font-medium text-[13px]" style="color: #ffffff" :text="'Ops'" />
+          <Text class="text-[10px]" style="color: #ffffff66" :text="'⌘6'" />
+        </Pressable>
+      </View>
+    </View>
+
+    <!-- Bottom Sidebar Footer (bughq pattern: Settings + Budget Meter + Host) -->
+    <View class="flex-col gap-[8px]">
+      <Pressable class="flex-row gap-[10px] items-center px-[10px] h-[34px] rounded-[9px]" @click="openNativeSettingsWindow('workspaces')">
+        <Icon symbol="gearshape.fill" class="h-[14px] w-[14px]" style="color: #ffffffc8" />
+        <Text class="flex-1 font-medium text-[13px]" style="color: #ffffffe0" :text="'Settings'" />
+        <View :if="hasPendingUpdate()" class="h-[7px] w-[7px] rounded-full" style="background-color: #FBBF24" />
+        <Text class="text-[10px]" style="color: #ffffff78" :text="'⌘,'" />
+      </Pressable>
+
+      <View class="mx-[4px] h-[1px]" style="background-color: #ffffff20" />
+
+      <Pressable class="flex-col gap-[6px] p-[10px] rounded-[12px]" style="background-color: #ffffff18" @click="activeSection.set('spend')">
+        <View class="flex-row items-center justify-between">
+          <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Monthly Spend'" />
+          <Text class="text-[10px]" style="color: #ffffffc8" :text="formatMoney(projectedSpendCents())" />
+        </View>
+        <View class="overflow-hidden h-[4px] rounded-full" style="background-color: #ffffff26">
+          <View class="h-[4px] rounded-full" :style="'background-color: #ffffff; width: ' + spendBudgetPct() + '%'" />
+        </View>
+      </Pressable>
+
+      <View class="flex-row gap-[6px] items-center px-[8px]">
+        <Icon symbol="lock.fill" class="h-[10px] w-[10px]" style="color: #ffffff99" />
+        <Text class="flex-1 text-[11px]" style="color: #ffffff99" :numberOfLines="1" :text="(activeProfile()?.url || DEFAULT_INFRAHQ_URL).replace(/^https?:\/\//, '')" />
+      </View>
+    </View>
+  </View>
+
+  <!-- MODE A: Full-Bleed Overview Hub -->
+  <View :if="activeSection() === 'overview'" class="flex-1 flex-col min-w-0">
+    <View class="flex-row items-center justify-between px-[24px] h-[48px]">
+      <Text class="font-medium text-[12px]" style="color: #ffffffb0" :text="syncedAt() ? ('Synced ' + syncedAt()) : 'InfraHQ'" />
+      <Text class="font-semibold text-[13px]" style="color: #ffffffe8" :text="'Overview'" />
+      <View class="flex-row gap-[8px] items-center">
+        <Pressable class="flex-row gap-[4px] items-center px-[12px] h-[28px] rounded-full" style="background-color: #ffffff" @click="triggerQuickDeploy()">
+          <Icon symbol="arrow.up.circle.fill" class="h-[12px] w-[12px]" style="color: #6B3A12" />
+          <Text class="font-bold text-[12px]" style="color: #6B3A12" :text="'Deploy'" />
+        </Pressable>
+        <Pressable class="flex-row gap-[4px] items-center px-[12px] h-[28px] rounded-full" style="background-color: #ffffff1c" @click="refreshAll()">
+          <Icon symbol="arrow.clockwise" class="h-[12px] w-[12px]" style="color: #ffffff" />
+          <Text class="font-medium text-[12px]" style="color: #ffffff" :text="loading() ? 'Syncing' : 'Refresh'" />
+        </Pressable>
+        <Pressable class="flex-row gap-[4px] items-center px-[12px] h-[28px] rounded-full" style="background-color: #ffffff1c" @click="openExternalUrl((activeProfile()?.url || DEFAULT_INFRAHQ_URL) + '/dashboard')">
+          <Icon symbol="safari" class="h-[12px] w-[12px]" style="color: #ffffff" />
+          <Text class="font-medium text-[12px]" style="color: #ffffff" :text="'Web'" />
+        </Pressable>
+      </View>
+    </View>
+
+    <ScrollView class="flex-1">
+      <View class="flex-col gap-[20px] pb-[32px] pt-[10px] px-[32px]">
+        <View :if="toastText() !== ''" class="px-[14px] py-[9px] rounded-[10px]" style="background-color: #064E3B">
+          <Text class="font-medium text-[12px]" style="color: #A7F3D0" :text="toastText()" />
+        </View>
+
+        <View :if="activeFreezeReason() !== ''" class="px-[14px] py-[9px] border rounded-[10px]" style="background-color: #7F1D1D66; border-color: #FCA5A566">
+          <Text class="font-semibold text-[12px]" style="color: #FEE2E2" :text="'DEPLOY FREEZE ACTIVE: ' + activeFreezeReason()" />
+        </View>
+
+        <!-- Hero Fleet Health Ring -->
+        <View class="flex-row gap-[26px] items-center pt-[6px]">
+          <View class="gap-[2px] items-center justify-center h-[132px] w-[132px] border-[10px] rounded-full" :style="'background-color: #00000028; border-color: ' + healthRingColor()">
+            <Text class="font-bold text-[34px] text-center" style="color: #ffffff" :text="String(postureScore())" />
+            <Text class="font-bold text-[9px] text-center" style="color: #ffffffcc" :text="healthStatusWord()" />
+          </View>
+          <View class="flex-1 flex-col gap-[10px]">
+            <Text class="font-bold text-[26px]" style="color: #ffffff" :text="resources().length + ' resources · ' + deployments().length + ' live releases'" />
+            <Text class="text-[13px]" style="color: #ffffffcc" :text="'AWS ' + formatMoney(awsSpendCents()) + ' · GCP ' + formatMoney(gcpSpendCents()) + ' · Hetzner ' + formatMoney(hetznerSpendCents()) + ' · ' + hqConnections().filter(h => h.connected).length + ' HQ apps linked'" />
+            <View class="flex-row gap-[8px] pt-[2px]">
+              <Pressable class="px-[14px] py-[7px] rounded-full" style="background-color: #ffffff" @click="activeSection.set('deployments')">
+                <Text class="font-bold text-[12px]" style="color: #6B3A12" :text="'Open Deployments'" />
+              </Pressable>
+              <Pressable class="px-[14px] py-[7px] rounded-full" style="background-color: #ffffff1c" @click="activeSection.set('servers')">
+                <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="'Manage Servers'" />
+              </Pressable>
+              <Pressable class="px-[14px] py-[7px] rounded-full" style="background-color: #ffffff1c" @click="openSelectedTerminal()">
+                <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="'SSH / SSM (' + activeTerminalLabel() + ')'" />
+              </Pressable>
+            </View>
+          </View>
+        </View>
+
+        <!-- Glass Bento Row -->
+        <View class="flex-row gap-[14px]">
+          <Pressable class="flex-1 flex-col gap-[6px] p-[18px] border rounded-[18px]" style="background-color: #ffffff14; border-color: #ffffff24" @click="activeSection.set('deployments')">
+            <Text class="font-semibold text-[12px]" style="color: #ffffffb8" :text="'LATEST DEPLOYMENT'" />
+            <Text class="font-bold text-[18px]" style="color: #ffffff" :numberOfLines="1" :text="selectedDeploy()?.commitMessage || 'Ready to deploy'" />
+            <Text class="text-[11px]" style="color: #ffffffa8" :text="(selectedDeploy()?.commitSha || '') + ' · ' + (selectedDeploy()?.previewUrl || '')" />
+          </Pressable>
+          <Pressable class="flex-1 flex-col gap-[6px] p-[18px] border rounded-[18px]" style="background-color: #ffffff14; border-color: #ffffff24" @click="activeSection.set('spend')">
+            <Text class="font-semibold text-[12px]" style="color: #ffffffb8" :text="'PROJECTED BILL & SAVINGS'" />
+            <Text class="font-bold text-[18px]" style="color: #ffffff" :text="formatMoney(projectedSpendCents())" />
+            <Text class="text-[11px]" style="color: #6EE7B7" :text="'Recoverable waste: ' + formatMoney(potentialSavingsCents())" />
+          </Pressable>
+        </View>
+
+        <!-- Active Alerts Glass Card -->
+        <View class="flex-col gap-[8px] p-[18px] border rounded-[18px]" style="background-color: #ffffff12; border-color: #ffffff22">
+          <View class="flex-row items-center justify-between">
+            <Text class="font-semibold text-[14px]" style="color: #ffffff" :text="'Active Alerts & Local Cloud Profiles (' + localProfiles().length + ')'" />
+            <Pressable class="px-[10px] py-[4px] rounded-full" style="background-color: #ffffff20" @click="activeSection.set('posture')">
+              <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Triage All'" />
+            </Pressable>
+          </View>
+          <View :for="a in alerts()" :key="a.id" class="flex-row items-center justify-between p-[10px] rounded-[10px]" style="background-color: #ffffff12">
+            <View class="flex-1 flex-col pr-[10px]">
+              <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="a.title" />
+              <Text class="text-[11px]" style="color: #ffffffa8" :text="a.provider.toUpperCase() + ' · ' + a.resourceName + ' · ' + a.status" />
+            </View>
+            <Pressable :if="a.status !== 'resolved'" class="px-[10px] py-[5px] rounded-full" style="background-color: #ffffff" @click="resolveAlertById(a.id)">
+              <Text class="font-bold text-[11px]" style="color: #6B3A12" :text="'Resolve'" />
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    </ScrollView>
+  </View>
+
+  <!-- MODE B: Floating Inset Rounded Sheet (Adaptive Light/Dark AppKit windowBackground) -->
+  <View :if="activeSection() !== 'overview'" class="overflow-hidden flex-1 flex-col m-[8px] ml-0 min-w-0 rounded-[14px] shadow-lg" style="background-color: windowBackground">
+    <View class="flex-row items-center justify-between shrink-0 px-[16px] h-[48px] border-b" style="border-color: separator">
+      <View class="flex-row gap-[8px] items-center">
+        <Text class="text-[13px]" style="color: secondaryLabel" :text="'InfraHQ'" />
+        <Text class="text-[12px]" style="color: secondaryLabel" :text="'›'" />
+        <Text class="font-semibold text-[13px]" style="color: label" :text="sectionTitle()" />
+      </View>
+      <View class="flex-row gap-[8px] items-center">
+        <Pressable class="items-center justify-center px-[10px] h-[26px] border rounded-[7px]" style="border-color: separator; background-color: controlBackground" @click="openNativeSettingsWindow('terminal-ai')">
+          <Text class="font-medium text-[11px]" style="color: label" :text="'Term: ' + activeTerminalLabel()" />
+        </Pressable>
+        <Pressable class="items-center justify-center px-[10px] h-[26px] border rounded-[7px]" style="border-color: separator" @click="refreshAll()">
+          <Text class="font-medium text-[11px]" style="color: label" :text="loading() ? 'Syncing...' : 'Refresh'" />
+        </Pressable>
+      </View>
+    </View>
+
+    <View :if="toastText() !== ''" class="mt-[10px] mx-[16px] px-[12px] py-[7px] rounded-[8px]" style="background-color: #064E3B">
+      <Text class="font-medium text-[12px]" style="color: #A7F3D0" :text="toastText()" />
+    </View>
+
+    <!-- Deployments SplitView -->
+    <View :if="activeSection() === 'deployments'" class="flex-1 flex-row min-h-0">
+      <ScrollView class="w-[340px] border-r" style="border-color: separator">
+        <View class="flex-col gap-[6px] p-[12px]">
+          <Pressable :for="d in deployments()" :key="d.id" @click="selectedDeployId.set(d.id)" class="flex-col gap-[3px] p-[10px] border rounded-[9px]" :style="selectedDeploy()?.id === d.id ? 'border-color: #38BDF8; background-color: controlBackground' : 'border-color: separator'">
+            <Text class="font-semibold text-[12px]" style="color: label" :numberOfLines="1" :text="d.commitMessage" />
+            <Text class="text-[11px]" style="color: secondaryLabel" :text="d.commitSha + ' · ' + d.branch + ' · ' + d.status" />
+          </Pressable>
+        </View>
+      </ScrollView>
+      <ScrollView class="flex-1">
+        <View :if="selectedDeploy() !== null" class="flex-col gap-[12px] p-[18px]">
+          <Text class="font-bold text-[16px]" style="color: label" :text="selectedDeploy()?.commitMessage || ''" />
+          <Text class="text-[12px]" style="color: secondaryLabel" :text="(selectedDeploy()?.id || '') + ' · ' + (selectedDeploy()?.previewUrl || selectedDeploy()?.immutableUrl || '')" />
+          <View class="flex-row gap-[8px]">
+            <Pressable class="px-[12px] py-[7px] rounded-[8px]" style="background-color: #0284C7" @click="triggerQuickDeploy()">
+              <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="'Deploy Now'" />
+            </Pressable>
+            <Pressable class="px-[12px] py-[7px] border rounded-[8px]" style="border-color: separator" @click="rollbackSelectedDeploy()">
+              <Text class="font-semibold text-[12px]" style="color: label" :text="'Instant Rollback'" />
+            </Pressable>
+          </View>
+          <View class="flex-col gap-[4px] p-[12px] border rounded-[10px]" style="border-color: separator; background-color: controlBackground">
+            <Text :for="line in (selectedDeploy()?.buildLogs || [])" :key="line" class="text-[11px]" style="color: label" :text="line" />
+          </View>
+        </View>
+      </ScrollView>
+    </View>
+
+    <!-- Servers SplitView -->
+    <View :if="activeSection() === 'servers'" class="flex-1 flex-row min-h-0">
+      <ScrollView class="w-[320px] border-r" style="border-color: separator">
+        <View class="flex-col gap-[6px] p-[12px]">
+          <Pressable :for="s in servers()" :key="s.id" @click="selectedServerId.set(s.id)" class="flex-col gap-[3px] p-[10px] border rounded-[9px]" :style="selectedServer()?.id === s.id ? 'border-color: #FB923C; background-color: controlBackground' : 'border-color: separator'">
+            <Text class="font-semibold text-[12px]" style="color: label" :text="s.name" />
+            <Text class="text-[11px]" style="color: secondaryLabel" :text="s.provider.toUpperCase() + ' · ' + s.instanceType + ' · ' + s.ipv4" />
+          </Pressable>
+        </View>
+      </ScrollView>
+      <ScrollView class="flex-1">
+        <View :if="selectedServer() !== null" class="flex-col gap-[10px] p-[18px]">
+          <Text class="font-bold text-[16px]" style="color: label" :text="selectedServer()?.name || ''" />
+          <Text class="text-[12px]" style="color: secondaryLabel" :text="(selectedServer()?.provider || '').toUpperCase() + ' · ' + (selectedServer()?.region || '') + ' · ' + (selectedServer()?.vcpus || 0) + ' vCPU · ' + (selectedServer()?.memoryGb || 0) + ' GB RAM · ' + formatMoney(selectedServer()?.monthlyCents || 0)" />
+          <Text class="text-[12px]" style="color: label" :text="'Proxy: ' + (selectedServer()?.proxyEngine || 'rpx') + ' · CIS Hardened: ' + (selectedServer()?.hardened ? 'Yes' : 'No')" />
+        </View>
+      </ScrollView>
+    </View>
+
+    <!-- Fleet SplitView -->
+    <View :if="activeSection() === 'fleet'" class="flex-1 flex-row min-h-0">
+      <View class="flex-1 flex-col border-r" style="border-color: separator">
+        <View class="p-[10px] border-b" style="border-color: separator">
+          <TextInput class="px-[10px] h-[30px] text-[12px] border rounded-[7px]" style="color: label; border-color: separator; background-color: controlBackground" placeholder="Filter AWS, GCP, Hetzner..." :value="search()" @input="search.set(readEventText($event))" />
+        </View>
+        <ScrollView class="flex-1">
+          <View class="flex-col gap-[6px] p-[10px]">
+            <Pressable :for="r in filteredResources()" :key="r.id" @click="selectedResourceId.set(r.id)" class="flex-row items-center justify-between p-[10px] border rounded-[9px]" :style="selectedResource()?.id === r.id ? 'border-color: #34D399; background-color: controlBackground' : 'border-color: separator'">
+              <View class="flex-col">
+                <Text class="font-semibold text-[12px]" style="color: label" :text="r.name" />
+                <Text class="text-[11px]" style="color: secondaryLabel" :text="r.provider.toUpperCase() + ' · ' + r.kind + ' · ' + r.region" />
+              </View>
+              <Text class="font-semibold text-[11px]" style="color: secondaryLabel" :text="'CPU ' + r.cpuPct + '% · ' + formatMoney(r.monthlyCents)" />
+            </Pressable>
+          </View>
+        </ScrollView>
+      </View>
+      <View class="flex-col gap-[10px] p-[16px] w-[300px]">
+        <Text class="font-semibold text-[11px]" style="color: secondaryLabel" :text="'RESOURCE INSPECTOR'" />
+        <View :if="selectedResource() !== null" class="flex-col gap-[8px]">
+          <Text class="font-bold text-[15px]" style="color: label" :text="selectedResource()?.name || ''" />
+          <Text class="text-[11px]" style="color: secondaryLabel" :text="selectedResource() ? connectCommandFor(selectedResource()!) : ''" />
+          <Pressable class="items-center justify-center h-[32px] rounded-[8px]" style="background-color: #D97706" @click="openSelectedTerminal()">
+            <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="'Open ' + activeTerminalLabel()" />
+          </Pressable>
+        </View>
+      </View>
+    </View>
+
+    <!-- Spend Sheet -->
+    <ScrollView :if="activeSection() === 'spend'" class="flex-1">
+      <View class="flex-col gap-[12px] p-[18px]">
+        <Text class="font-bold text-[16px]" style="color: label" :text="'Multi-Cloud Monthly Spend (' + formatMoney(projectedSpendCents()) + ')'" />
+        <View class="flex-row items-center justify-between p-[12px] border rounded-[10px]" style="border-color: separator; background-color: controlBackground">
+          <Text class="font-semibold text-[13px]" style="color: label" :text="'Amazon Web Services (AWS)'" />
+          <Text class="font-bold text-[13px]" style="color: label" :text="formatMoney(awsSpendCents())" />
+        </View>
+        <View class="flex-row items-center justify-between p-[12px] border rounded-[10px]" style="border-color: separator; background-color: controlBackground">
+          <Text class="font-semibold text-[13px]" style="color: label" :text="'Google Cloud Platform (GCP)'" />
+          <Text class="font-bold text-[13px]" style="color: label" :text="formatMoney(gcpSpendCents())" />
+        </View>
+        <View class="flex-row items-center justify-between p-[12px] border rounded-[10px]" style="border-color: separator; background-color: controlBackground">
+          <Text class="font-semibold text-[13px]" style="color: label" :text="'Hetzner Cloud (EU)'" />
+          <Text class="font-bold text-[13px]" style="color: label" :text="formatMoney(hetznerSpendCents())" />
+        </View>
+      </View>
+    </ScrollView>
+
+    <!-- Posture & Alerts Sheet -->
+    <ScrollView :if="activeSection() === 'posture'" class="flex-1">
+      <View class="flex-col gap-[10px] p-[18px]">
+        <Text class="font-bold text-[16px]" style="color: label" :text="'Security Posture Findings (Score ' + postureScore() + '/100)'" />
+        <View :for="f in postureFindings()" :key="f.id" class="flex-row gap-[10px] items-center justify-between p-[12px] border rounded-[10px]" style="border-color: separator; background-color: controlBackground">
+          <View class="flex-1 flex-col gap-[3px]">
+            <Text class="font-semibold text-[12px]" style="color: label" :text="'[' + f.severity.toUpperCase() + '] ' + f.title" />
+            <Text class="text-[11px]" style="color: secondaryLabel" :text="f.provider.toUpperCase() + ' · ' + f.remediation" />
+          </View>
+          <View class="flex-row gap-[6px]">
+            <Pressable class="px-[9px] py-[5px] border rounded-[7px]" style="border-color: separator" @click="copyAiPrompt(f)">
+              <Text class="font-semibold text-[11px]" style="color: label" :text="'AI Prompt'" />
+            </Pressable>
+            <Pressable :if="f.status !== 'fixed'" class="px-[9px] py-[5px] rounded-[7px]" style="background-color: #D97706" @click="markPostureFixed(f.id)">
+              <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Mark Fixed'" />
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    </ScrollView>
+  </View>
+</View>

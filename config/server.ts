@@ -39,8 +39,8 @@ export default {
    * unreachable.
    */
   proxy: {
-    prefixes: [],
-    paths: [],
+    prefixes: ['/api/'],
+    paths: ['/llms.txt', '/llms-full.txt', '/health'],
   },
 
   /**
@@ -143,6 +143,7 @@ export default {
    * deployment behind a proxy that injects its own.
    */
   security: {
-    embeddable: [],
+    embeddable: ['/embed/'],
+    csp: 'report-only',
   },
 } satisfies ServerConfig

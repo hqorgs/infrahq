@@ -1,11 +1,15 @@
+import type { RouteDefinition } from '@stacksjs/router'
+import defaultRoutes from '@stacksjs/defaults/app/Routes.ts'
+
 /**
  * Route Registry
  *
- * This file re-exports the default route registry.
- * Customize this file to add your own route files.
- *
- * @see https://docs.stacksjs.com/routing
+ * Extends the default Stacks route registry with InfraHQ's root-mounted
+ * `@stacksjs/hq/service` endpoints (`routes/hq.ts`).
  */
-
-export * from '@stacksjs/defaults/app/Routes.ts'
-export { default } from '@stacksjs/defaults/app/Routes.ts'
+export default {
+  ...defaultRoutes,
+  hq: { path: 'hq', prefix: '' },
+  platform: { path: 'platform', prefix: 'api' },
+  round4: { path: 'round4', prefix: '' },
+} satisfies Record<string, string | RouteDefinition>

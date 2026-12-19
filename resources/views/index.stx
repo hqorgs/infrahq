@@ -2,11 +2,16 @@
 
 <script server>
 import { formatUsdCents } from '../../app/Billing/limits'
-import { renderDailySpendChart, renderFleetWorldMap } from '../../app/Services/ChartsAndMapsService'
+import {
+  renderDailySpendChart,
+  renderFleetTelemetryChart,
+  renderFleetWorldMap,
+  renderSpendSankey,
+} from '../../app/Services/ChartsAndMapsService'
 import { getFleetSnapshot } from '../../app/Services/InfraInventoryService'
 import { corePillars, site } from '../data/site'
 
-const pageTitle = 'Multi-Cloud Monitoring for AWS, Google Cloud, and Hetzner'
+const pageTitle = 'One Control Plane for AWS, Google Cloud, and Hetzner'
 const pageDescription = site.description
 const canonicalPath = '/'
 const navActive = '/'
@@ -14,9 +19,39 @@ const navActive = '/'
 const snap = await getFleetSnapshot()
 const worldMapSvg = renderFleetWorldMap(snap)
 const spendChartSvg = renderDailySpendChart(snap)
+const telemetrySvg = renderFleetTelemetryChart(snap)
+const sankeySvg = renderSpendSankey(snap)
 const mtdFormatted = formatUsdCents(snap.totals.mtdSpendCents)
 const projectedFormatted = formatUsdCents(snap.totals.projectedSpendCents)
 const savingsFormatted = formatUsdCents(snap.totals.potentialSavingsCents)
+
+const compareLinks = [
+  { label: 'vs Datadog', href: '/compare/datadog' },
+  { label: 'vs Vercel', href: '/compare/vercel' },
+  { label: 'vs Laravel Forge', href: '/compare/laravel-forge' },
+  { label: 'vs Laravel Vapor', href: '/compare/laravel-vapor' },
+  { label: 'vs Laravel Cloud', href: '/compare/laravel-cloud' },
+  { label: 'vs Netlify', href: '/compare/netlify' },
+]
+
+const faqs = [
+  {
+    q: 'Can I self-host InfraHQ on my own server for free?',
+    a: 'Yes. InfraHQ is MIT-licensed open source. Deploy directly to your own Hetzner, AWS, or Google Cloud box with ./buddy deploy for $0 in license fees.',
+  },
+  {
+    q: 'How are AWS, Google Cloud, and Hetzner credentials protected?',
+    a: 'Cloud keys in the web workspace use HKDF-SHA256 AES-256-GCM envelope encryption at rest. The native macOS desktop app reads ~/.aws, ~/.config/gcloud, and ~/.config/hcloud locally without uploading raw secrets.',
+  },
+  {
+    q: 'How do hard spend caps prevent viral bandwidth bills?',
+    a: 'When projected spend reaches 100% of a workspace budget, InfraHQ automatically hibernates non-production preview environments and fires webhook alerts instead of letting overages pile up.',
+  },
+  {
+    q: 'Is the macOS app signed and notarized by Apple?',
+    a: 'Yes. InfraHQ.app compiles natively with Craft AppKit for Apple Silicon (no Electron), is signed with Developer ID Application (3JJRNQW6B7), notarized by Apple, and malware-scanned on Pantry via zav.',
+  },
+]
 </script>
 
 <script client>
@@ -27,7 +62,7 @@ const copiedInstall = state(false)
 async function runMcpDemo(tool: string) {
   mcpBusy.set(true)
   try {
-    const res = await fetch('/api/mcp', {
+    const res = await fetch('/api/public/mcp-demo', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: {} } }),
@@ -54,17 +89,17 @@ async function copyInstall() {
 
 @section('content')
 <section class="overflow-hidden relative border-b border-line">
-  <div class="mx-auto pb-20 pt-16 px-4 sm:px-6 lg:pb-24 lg:pt-24 max-w-7xl">
+  <div class="mx-auto pb-20 pt-14 px-4 sm:px-6 lg:pb-24 lg:pt-20 max-w-7xl">
     <div class="space-y-6 max-w-3xl">
-      <div class="inline-flex gap-2 items-center px-3 py-1 font-medium text-fg-muted text-xs bg-panel border border-line rounded-pill">
+      <div class="inline-flex gap-2 items-center px-3 py-1 font-mono text-fg-muted text-xs bg-panel border border-line rounded-pill">
         <span class="h-2 w-2 bg-success-solid rounded-full"></span>
-        <span>Open-source MIT cockpit built on ts-cloud, ts-charts, and ts-maps</span>
+        <span>Multi-cloud control plane for engineering teams</span>
       </div>
       <h1 class="font-bold leading-[1.06] text-4xl text-fg-strong tracking-tight sm:text-5xl">
-        {{ site.headline }}
+        One control plane for AWS, Google Cloud, and Hetzner.
       </h1>
       <p class="max-w-2xl leading-relaxed text-fg-muted text-lg">
-        {{ site.subheadline }}
+        Ship Git-push PR previews with Postgres branches, provision hardened Ubuntu servers on your own clouds, deploy AWS Lambda functions, cap monthly cloud bills, and catch open ports from one MIT-licensed UI.
       </p>
       <div class="flex flex-wrap gap-3 items-center pt-2">
         <a href="/dashboard" class="inline-flex gap-2 items-center px-5 py-2.5 font-semibold text-accent-ink text-sm bg-accent-solid hover:bg-accent-solid-hover rounded-control shadow-sm transition-colors">
@@ -83,6 +118,12 @@ async function copyInstall() {
           <span>pantry install infrahq.org</span>
           <span class="text-accent" :text="copiedInstall() ? 'Copied' : 'Copy'">Copy</span>
         </button>
+      </div>
+      <div class="flex flex-wrap gap-x-6 gap-y-2 items-center pt-1 font-mono text-fg-muted text-xs">
+        <span>MIT License ($0 self-hosted)</span>
+        <span>Zero per-seat tax</span>
+        <span>Apple-notarized Craft Mac app</span>
+        <span>20-tool DevOps MCP server</span>
       </div>
     </div>
 
@@ -154,10 +195,10 @@ async function copyInstall() {
   </div>
 </section>
 
-<section class="mx-auto px-4 py-20 sm:px-6 max-w-7xl">
-  <div class="mb-12 max-w-2xl">
-    <h2 class="font-bold text-3xl text-fg-strong tracking-tight">Built for teams running real hybrid clouds.</h2>
-    <p class="mt-3 text-base text-fg-muted">Most teams keep production databases on AWS, AI or Kubernetes workloads on Google Cloud, and high-value compute on Hetzner. InfraHQ treats all three as first-class citizens.</p>
+<section class="mx-auto px-4 py-20 sm:px-6 max-w-7xl border-b border-line">
+  <div class="mb-10 max-w-2xl">
+    <h2 class="font-bold text-3xl text-fg-strong tracking-tight">Hybrid infrastructure breaks single-cloud dashboards.</h2>
+    <p class="mt-3 text-base text-fg-muted">Most teams keep production Postgres on AWS, run AI or Kubernetes workloads on Google Cloud, and put high-margin app servers on Hetzner. InfraHQ treats all three as first-class clouds under one workspace.</p>
   </div>
   <div class="grid gap-6 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
     @foreach(corePillars as pillar)
@@ -170,31 +211,83 @@ async function copyInstall() {
       </article>
     @endforeach
   </div>
+
+  <div class="grid gap-6 grid-cols-1 lg:grid-cols-2 mt-10">
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="font-semibold text-fg-strong text-sm">Multi-Cloud Fleet CPU Telemetry (ts-charts)</h3>
+        <span class="font-mono text-danger text-xs">80% alert line</span>
+      </div>
+      <div class="p-3 bg-surface/60 border border-line rounded-control">
+        {!! telemetrySvg !!}
+      </div>
+    </div>
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="font-semibold text-fg-strong text-sm">Monthly Spend Flow (Sankey SVG)</h3>
+        <span class="font-mono text-fg-muted text-xs">Provider to category</span>
+      </div>
+      <div class="p-3 bg-surface/60 border border-line rounded-control">
+        {!! sankeySvg !!}
+      </div>
+    </div>
+  </div>
 </section>
 
-<section class="flex flex-col gap-8 mx-auto pb-8 px-4 sm:px-6 max-w-7xl">
+<section class="mx-auto px-4 py-16 sm:px-6 max-w-7xl border-b border-line">
+  <div class="flex flex-wrap gap-4 items-end justify-between mb-8">
+    <div class="max-w-2xl">
+      <h2 class="font-bold text-2xl text-fg-strong tracking-tight">Compare InfraHQ with single-purpose tools.</h2>
+      <p class="mt-2 text-fg-muted text-sm">Run honest side-by-side comparisons on bandwidth overages, seat pricing, BYOC servers, and open-source self-hosting.</p>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      @foreach(compareLinks as link)
+        <a href="{{ link.href }}" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control transition-colors">{{ link.label }} &rarr;</a>
+      @endforeach
+    </div>
+  </div>
+
   <div class="p-6 sm:p-8 bg-panel border border-line rounded-panel">
     <div class="flex flex-wrap gap-4 items-center justify-between mb-4">
       <div>
-        <p class="font-mono text-accent text-xs uppercase">Built-in MCP Server (/api/mcp)</p>
-        <h2 class="mt-1 font-bold text-fg-strong text-xl">Query your AWS, GCP, and Hetzner fleet from AI coding agents</h2>
+        <p class="font-mono text-accent text-xs">Built-in MCP server (/api/mcp)</p>
+        <h3 class="mt-1 font-bold text-fg-strong text-xl">Query your AWS, GCP, and Hetzner fleet from AI coding agents</h3>
       </div>
       <div class="flex flex-wrap gap-2">
         <button type="button" @click="runMcpDemo('fleet_overview')" :disabled="mcpBusy()" class="px-3 py-1.5 font-mono text-xs bg-surface hover:bg-accent-soft border border-line rounded-control">fleet_overview</button>
+        <button type="button" @click="runMcpDemo('list_deployments')" :disabled="mcpBusy()" class="px-3 py-1.5 font-mono text-xs bg-surface hover:bg-accent-soft border border-line rounded-control">list_deployments</button>
+        <button type="button" @click="runMcpDemo('list_servers')" :disabled="mcpBusy()" class="px-3 py-1.5 font-mono text-xs bg-surface hover:bg-accent-soft border border-line rounded-control">list_servers</button>
         <button type="button" @click="runMcpDemo('spend_breakdown')" :disabled="mcpBusy()" class="px-3 py-1.5 font-mono text-xs bg-surface hover:bg-accent-soft border border-line rounded-control">spend_breakdown</button>
-        <button type="button" @click="runMcpDemo('posture_findings')" :disabled="mcpBusy()" class="px-3 py-1.5 font-mono text-xs bg-surface hover:bg-accent-soft border border-line rounded-control">posture_findings</button>
+        <button type="button" @click="runMcpDemo('hq_integrations')" :disabled="mcpBusy()" class="px-3 py-1.5 font-mono text-xs bg-surface hover:bg-accent-soft border border-line rounded-control">hq_integrations</button>
       </div>
     </div>
     <pre class="overflow-x-auto p-4 max-h-56 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control" :text="mcpOutput() || 'Click any MCP tool above to execute a live JSON-RPC 2.0 call against /api/mcp'"></pre>
+  </div>
+</section>
+
+<section class="flex flex-col gap-10 mx-auto px-4 py-16 sm:px-6 max-w-7xl">
+  <div class="max-w-3xl">
+    <h2 class="font-bold text-2xl text-fg-strong tracking-tight">Frequently asked questions</h2>
+    <div class="mt-6 space-y-3">
+      @foreach(faqs as item)
+        <details class="p-5 bg-panel border border-line rounded-panel">
+          <summary class="flex gap-4 items-center justify-between font-semibold list-none text-fg-strong text-sm cursor-pointer">
+            <span>{{ item.q }}</span>
+            <span class="font-mono text-accent">+</span>
+          </summary>
+          <p class="mt-3 leading-relaxed text-fg-muted text-sm">{{ item.a }}</p>
+        </details>
+      @endforeach
+    </div>
   </div>
 
   <div class="flex flex-col gap-6 items-start justify-between lg:flex-row lg:items-center p-8 sm:p-10 bg-panel border border-line rounded-panel">
     <div class="space-y-2 max-w-xl">
       <h2 class="font-bold text-2xl text-fg-strong tracking-tight">Self-host under MIT or launch in minutes.</h2>
-      <p class="text-fg-muted text-sm">Deploy to your own server with one <code class="px-1.5 py-0.5 font-mono text-fg-strong bg-surface rounded">./buddy deploy</code> command, or use hosted InfraHQ with automated polling and alerts.</p>
+      <p class="text-fg-muted text-sm">Deploy to your own server with one <code class="px-1.5 py-0.5 font-mono text-fg-strong bg-surface rounded">./buddy deploy</code> command, or install the Apple-notarized macOS app with <code class="px-1.5 py-0.5 font-mono text-fg-strong bg-surface rounded">pantry install infrahq.org</code>.</p>
     </div>
     <div class="flex flex-wrap gap-3">
-      <a href="/dashboard" class="px-5 py-2.5 font-semibold text-accent-ink text-sm bg-accent-solid hover:bg-accent-solid-hover rounded-control">Launch Cockpit</a>
+      <a href="/dashboard" class="px-5 py-2.5 font-semibold text-accent-ink text-sm bg-accent-solid hover:bg-accent-solid-hover rounded-control">Open Live Cockpit</a>
       <a href="/pricing" class="px-5 py-2.5 font-semibold text-fg-strong text-sm bg-surface hover:bg-surface-raised border border-line-strong rounded-control">View Plans</a>
     </div>
   </div>

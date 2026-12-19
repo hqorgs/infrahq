@@ -1,0 +1,11 @@
+# Official GitLab CI Keyless OIDC Deploy Template for InfraHQ (#644)
+deploy_infrahq:
+  image: curlimages/curl:8.11.1
+  id_tokens:
+    INFRAHQ_OIDC_TOKEN:
+      aud: https://infrahq.org
+  script:
+    - 'TOKEN=$(curl -fsSL -X POST "$INFRAHQ_URL/api/auth/oidc/exchange" -H "content-type: application/json" -d "{\"token\":\"$INFRAHQ_OIDC_TOKEN\"}" | sed -n "s/.*\"token\":\"\([^\"]*\)\".*/\1/p")'
+    - 'curl -fsSL -X POST "$INFRAHQ_URL/api/deployments" -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" -d "{\"projectId\":\"$INFRAHQ_PROJECT\",\"branch\":\"$CI_COMMIT_REF_NAME\",\"commitSha\":\"$CI_COMMIT_SHORT_SHA\"}"'
+  only:
+    - main

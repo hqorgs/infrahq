@@ -1,0 +1,57 @@
+@extends('layouts/default')
+
+<script server>
+const pageTitle = 'InfraHQ OpenAPI 3.1 Reference & Interactive Playground'
+const canonicalPath = '/docs/api'
+</script>
+
+<script client>
+const spec = state<any>(null)
+const filter = state('')
+
+const endpoints = derived(() => {
+  const paths = spec()?.paths || {}
+  const q = filter().trim().toLowerCase()
+  return Object.entries(paths)
+    .flatMap(([path, methods]: [string, any]) =>
+      Object.entries(methods).map(([method, meta]: [string, any]) => ({
+        method: method.toUpperCase(),
+        path,
+        summary: meta.summary || '',
+      })))
+    .filter(e => !q || `${e.method} ${e.path} ${e.summary}`.toLowerCase().includes(q))
+})
+
+onMount(async () => {
+  const res = await fetch('/api/openapi.json')
+  if (res.ok)
+    spec.set(await res.json())
+})
+</script>
+
+@section('content')
+<section class="flex flex-col gap-6 mx-auto px-4 py-14 sm:px-6 max-w-5xl">
+  <div class="flex flex-wrap gap-4 items-end justify-between">
+    <div>
+      <p class="font-mono text-accent text-xs tracking-wider uppercase">OpenAPI 3.1 + MCP 2025-03-26</p>
+      <h1 class="mt-1 font-bold text-3xl text-fg-strong tracking-tight">InfraHQ API Reference</h1>
+      <p class="mt-1 text-fg-muted text-sm">Authenticate with `Authorization: Bearer ihq_pat_...` or exchange GitHub Actions OIDC tokens via `POST /api/auth/oidc/exchange`.</p>
+    </div>
+    <a href="/api/openapi.json" class="px-3.5 py-2 font-mono text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Raw openapi.json</a>
+  </div>
+
+  <input type="search" placeholder="Filter endpoints (e.g. deploy, server, mcp, billing, audit)..." :value="filter()" @input="filter.set($event.target.value)" class="px-3.5 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
+
+  <div class="flex flex-col gap-2">
+    <template :for="ep in endpoints()">
+      <div class="flex flex-wrap gap-3 items-center justify-between p-3.5 bg-panel border border-line rounded-control">
+        <div class="flex gap-3 items-center">
+          <span class="px-2 py-0.5 w-16 font-mono font-semibold text-[11px] text-accent-soft-ink text-center bg-accent-soft rounded" :text="ep.method"></span>
+          <code class="font-mono text-fg-strong text-xs" :text="`/api${ep.path}`"></code>
+        </div>
+        <span class="text-fg-muted text-xs" :text="ep.summary"></span>
+      </div>
+    </template>
+  </div>
+</section>
+@endsection

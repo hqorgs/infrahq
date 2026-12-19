@@ -1,0 +1,255 @@
+@extends('layouts/dashboard')
+
+<script server>
+const pageTitle = 'HQ Suite Federation & Add-Ons'
+const navActive = '/dashboard/integrations'
+</script>
+
+<script client>
+const catalog = state<any[]>([])
+const selfMatrix = state<{ configuredCount: number, totalCoreServices: number, rows: any[] }>({ configuredCount: 0, totalCoreServices: 8, rows: [] })
+const stackBusy = state(false)
+const verifyBusy = state(false)
+const notice = state('')
+const errorNotice = state('')
+const dnsDomain = state('infrahq.org')
+const dnsRecords = state<any[]>([])
+const connectingSlug = state('')
+const projectSlugInput = state('infrahq')
+const searchParams = useSearchParams()
+const cliConnectCode = state('')
+const cliConnectInfo = state<any>(null)
+const cliConfirmInput = state('')
+const cliApproving = state(false)
+
+async function loadCliConnect(code: string) {
+  cliConnectCode.set(code)
+  try {
+    const res = await fetch(`/api/cli/connect/${encodeURIComponent(code)}/describe`)
+    if (res.ok) {
+      cliConnectInfo.set(await res.json())
+    }
+    else {
+      const body = await res.json().catch(() => ({}))
+      errorNotice.set(body.error || 'CLI connect request expired or invalid.')
+    }
+  }
+  catch {
+    errorNotice.set('Could not reach CLI connect describe endpoint.')
+  }
+}
+
+async function approveCliConnect() {
+  if (!cliConnectCode())
+    return
+  cliApproving.set(true)
+  errorNotice.set('')
+  try {
+    const res = await fetch(`/api/cli/connect/${encodeURIComponent(cliConnectCode())}/approve`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        confirm: cliConfirmInput().trim().toUpperCase(),
+        project: projectSlugInput().trim() || cliConnectInfo()?.app || 'infrahq',
+      }),
+    })
+    const body = await res.json()
+    if (!res.ok || !body.ok) {
+      errorNotice.set(body.error || 'Could not approve CLI connection.')
+      return
+    }
+    notice.set(`Approved CLI device connection for ${cliConnectInfo()?.app || 'HQ App'} (${body.project}). You can return to your terminal now.`)
+    cliConnectCode.set('')
+    cliConnectInfo.set(null)
+    cliConfirmInput.set('')
+  }
+  finally {
+    cliApproving.set(false)
+  }
+}
+
+async function loadCatalog() {
+  const [catRes, selfRes] = await Promise.all([
+    fetch('/api/hq/catalog'),
+    fetch('/api/self/observability'),
+  ])
+  if (catRes.ok)
+    catalog.set((await catRes.json()).data || [])
+  if (selfRes.ok)
+    selfMatrix.set((await selfRes.json()).data || { configuredCount: 0, totalCoreServices: 8, rows: [] })
+}
+
+async function provisionFullStack() {
+  stackBusy.set(true)
+  errorNotice.set('')
+  try {
+    const res = await fetch('/api/hq/provision-stack', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ projectSlug: projectSlugInput().trim() || 'infrahq', domain: dnsDomain().trim() || 'infrahq.org' }),
+    })
+    const body = await res.json()
+    if (res.ok && body.ok) {
+      notice.set(`1-Click HQ Stack provisioned: ${body.summary.provisioned} services, ${body.summary.totalEnvKeys} env keys, ${body.summary.totalDnsRecords} DNS records.`)
+      await loadCatalog()
+    }
+    else {
+      errorNotice.set(body.error || 'Could not provision HQ stack.')
+    }
+  }
+  finally {
+    stackBusy.set(false)
+  }
+}
+
+async function verifyAllConnections() {
+  verifyBusy.set(true)
+  try {
+    const res = await fetch('/api/hq/verify-all', { method: 'POST' })
+    const body = await res.json()
+    if (res.ok && body.ok) {
+      notice.set(`Verified ${body.checked} HQ connections (${body.healthy} healthy).`)
+    }
+  }
+  finally {
+    verifyBusy.set(false)
+  }
+}
+
+async function connectService(slug: string, defaultUrl: string) {
+  connectingSlug.set(slug)
+  try {
+    const res = await fetch('/api/hq/provision', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ service: slug, url: defaultUrl, projectSlug: projectSlugInput().trim() || 'infrahq', domain: dnsDomain().trim() || 'infrahq.org' }),
+    })
+    const body = await res.json()
+    if (body.ok) {
+      notice.set(`Deep 1-click setup complete for ${slug.toUpperCase()} (${body.data?.injectedEnvKeys?.length || 0} env vars, ${body.data?.dnsRecordsCreated?.length || 0} DNS records).`)
+      await loadCatalog()
+    }
+  }
+  finally {
+    connectingSlug.set('')
+  }
+}
+
+async function previewCommsDns() {
+  const res = await fetch('/api/hq/commshq/dns-preview', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ domain: dnsDomain().trim() }),
+  })
+  const body = await res.json()
+  if (body.ok)
+    dnsRecords.set(body.data || [])
+}
+
+onMount(() => {
+  loadCatalog()
+  previewCommsDns()
+  const code = searchParams.get('connect')
+  if (code)
+    loadCliConnect(code)
+})
+</script>
+
+@section('content')
+<div class="flex flex-col gap-8">
+  <div class="flex flex-wrap gap-4 items-end justify-between">
+    <div class="flex flex-wrap gap-2 items-center">
+      <input type="text" placeholder="Project slug" :value="projectSlugInput()" @input="projectSlugInput.set($event.target.value)" class="px-3 py-1.5 w-32 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+      <button type="button" @click="provisionFullStack()" :disabled="stackBusy()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control" :text="stackBusy() ? 'Provisioning...' : '1-Click Provision Full HQ Stack'">1-Click Provision Full HQ Stack</button>
+      <button type="button" @click="verifyAllConnections()" :disabled="verifyBusy()" class="px-3 py-1.5 font-semibold text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control" :text="verifyBusy() ? 'Verifying...' : 'Verify All'">Verify All</button>
+    </div>
+  </div>
+
+  <div class="p-5 bg-panel border border-line rounded-panel">
+    <div class="flex flex-wrap gap-2 items-center justify-between mb-3">
+      <div>
+        <h2 class="font-semibold text-fg-strong text-sm">InfraHQ Self-Monitoring &amp; Own Usage Matrix</h2>
+        <p class="text-fg-muted text-xs">Tracks InfraHQ's own errors, logs, traffic, uptime, emails, search, backups, and support across the HQ Suite.</p>
+      </div>
+      <span class="px-2.5 py-1 font-mono text-xs bg-surface border border-line rounded-pill" :text="`${selfMatrix().configuredCount}/${selfMatrix().totalCoreServices} Active`"></span>
+    </div>
+    <div class="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4">
+      <template :for="row in selfMatrix().rows">
+        <div class="p-3 bg-surface border border-line rounded-control">
+          <div class="flex items-center justify-between">
+            <span class="font-semibold text-fg-strong text-xs" :text="row.name"></span>
+            <span class="px-1.5 py-0.5 font-mono text-[10px] uppercase rounded-pill" :class="row.active ? 'bg-success/15 text-success' : 'bg-panel text-fg-muted'" :text="row.active ? 'Active' : 'Ready'"></span>
+          </div>
+          <p class="mt-1 text-[11px] text-fg-muted" :text="row.role"></p>
+          <p class="mt-1 font-mono text-[10px] text-accent" :text="row.metricLabel"></p>
+        </div>
+      </template>
+    </div>
+  </div>
+
+  <div :show="notice() !== ''" role="status" aria-live="polite" class="px-4 py-2.5 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
+  <div :show="errorNotice() !== ''" role="alert" aria-live="assertive" class="px-4 py-2.5 font-mono text-danger text-xs bg-danger/10 border border-danger/30 rounded-control" :text="errorNotice()"></div>
+
+  <div :show="cliConnectInfo() !== null" class="p-6 bg-panel border-2 border-accent/60 rounded-panel">
+    <div class="flex flex-wrap gap-4 items-center justify-between">
+      <div>
+        <span class="px-2 py-0.5 font-mono text-[10px] text-accent-soft-ink uppercase bg-accent-soft rounded-pill">HQ CLI Device Approval</span>
+        <h2 class="mt-2 font-bold text-fg-strong text-lg" :text="`Authorize ${cliConnectInfo()?.app || 'CLI Client'}?`"></h2>
+        <p class="mt-1 text-fg-muted text-xs">Verify the confirmation code shown in your terminal before issuing scoped operator and read-only API keys.</p>
+      </div>
+      <div class="flex flex-wrap gap-2 items-center">
+        <input type="text" placeholder="XXXX-XXXX confirm code" :value="cliConfirmInput()" @input="cliConfirmInput.set($event.target.value)" class="px-3 py-2 w-48 font-mono text-fg-strong text-xs uppercase bg-surface border border-line rounded-control" />
+        <button type="button" @click="approveCliConnect()" :disabled="cliApproving()" class="px-4 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">
+          <span :text="cliApproving() ? 'Authorizing...' : 'Approve & Issue Keys'">Approve &amp; Issue Keys</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid gap-4 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
+    <template :for="svc in catalog()">
+      <article class="flex flex-col gap-4 justify-between p-5 bg-panel border border-line rounded-panel">
+        <div>
+          <div class="flex items-center justify-between">
+            <h2 class="font-semibold text-base text-fg-strong" :text="svc.name"></h2>
+            <span class="px-2 py-0.5 font-mono text-[10px] uppercase rounded-pill" :class="svc.connected ? 'bg-success/15 text-success' : 'bg-surface text-fg-muted border border-line'" :text="svc.connected ? 'Connected' : 'Available'"></span>
+          </div>
+          <p class="mt-1.5 leading-relaxed text-fg-muted text-xs" :text="svc.role"></p>
+          <ul class="mt-3 space-y-1 text-fg text-xs">
+            <template :for="cap in svc.autoCapabilities">
+              <li class="flex gap-1.5 items-center"><i class="h-3.5 w-3.5 text-success i-hugeicons-checkmark-circle-02"></i><span :text="cap"></span></li>
+            </template>
+          </ul>
+        </div>
+        <div class="flex items-center justify-between pt-3 border-line border-t">
+          <a :href="svc.url || svc.defaultUrl" target="_blank" rel="noopener" class="font-mono text-[11px] text-accent hover:underline" :text="(svc.url || svc.defaultUrl).replace(/^https?:\/\//, '')"></a>
+          <button type="button" @click="connectService(svc.slug, svc.defaultUrl)" :disabled="connectingSlug() === svc.slug" class="px-3 py-1 font-semibold text-xs rounded-control" :class="svc.connected ? 'bg-surface text-fg-strong border border-line' : 'bg-accent-solid text-accent-ink hover:bg-accent-solid-hover'" :text="svc.connected ? 'Reconnect' : 'Connect'"></button>
+        </div>
+      </article>
+    </template>
+  </div>
+
+  <div class="p-6 bg-panel border border-line rounded-panel">
+    <div class="flex flex-wrap gap-3 items-end justify-between mb-4">
+      <div>
+        <h2 class="font-semibold text-base text-fg-strong">CommsHQ Zero-Pain DNS Auto-Provisioning Preview</h2>
+        <p class="mt-1 text-fg-muted text-xs">When you connect a domain in InfraHQ + CommsHQ, ts-cloud writes SPF, DKIM, DMARC, and Return-Path records directly into Cloudflare or Route53.</p>
+      </div>
+      <div class="flex gap-2">
+        <input type="text" :value="dnsDomain()" @input="dnsDomain.set($event.target.value)" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        <button type="button" @click="previewCommsDns()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Generate Records</button>
+      </div>
+    </div>
+    <div class="flex flex-col gap-2">
+      <template :for="rec in dnsRecords()">
+        <div class="flex flex-wrap gap-3 items-center justify-between p-3 font-mono text-xs bg-surface border border-line rounded-control">
+          <span class="px-2 py-0.5 text-[10px] bg-panel border border-line rounded" :text="rec.type"></span>
+          <span class="font-semibold text-fg-strong" :text="rec.name"></span>
+          <span class="flex-1 text-fg-muted truncate" :text="rec.value"></span>
+          <span class="text-[11px] text-fg-subtle" :text="`TTL ${rec.ttl}`"></span>
+        </div>
+      </template>
+    </div>
+  </div>
+</div>
+@endsection

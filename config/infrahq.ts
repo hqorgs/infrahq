@@ -2,18 +2,18 @@
  * InfraHQ domain configuration and native Stacks team RBAC matrix.
  *
  * Roles follow least privilege:
- * - viewer:   read inventory, metrics, spend, posture findings, and alerts
- * - operator: acknowledge/resolve incidents, trigger manual syncs, run opt-in
- *             safe write actions (reboot/start/stop/snapshot) on approved accounts
- * - admin:    connect/remove cloud accounts, manage alert rules, API keys, audit log
- * - owner:    billing, team ownership, and destructive workspace operations
+ * - viewer:   read inventory, deployments, servers, metrics, spend, posture, and alerts
+ * - operator: deploy, rollback, ack/resolve incidents, trigger syncs, manage non-destructive ops
+ *             and opt-in write actions (reboot/start/stop/snapshot/remote CLI) on approved accounts
+ * - admin:    provision servers, connect cloud accounts, manage secrets/domains/WAF/freezes/HQ apps/keys
+ * - owner:    billing, team ownership, break-glass freeze overrides, and destructive workspace ops
  */
 export default {
   name: 'InfraHQ',
   domain: 'infrahq.org',
   repo: 'https://github.com/hqorgs/infrahq',
 
-  providers: ['aws', 'gcp', 'hetzner', 'cloudflare', 'ssh'] as const,
+  providers: ['aws', 'gcp', 'hetzner', 'cloudflare', 'digitalocean', 'vultr', 'ssh'] as const,
 
   polling: {
     inventorySeconds: 300,
@@ -28,13 +28,35 @@ export default {
     'spend.view': ['owner', 'admin', 'operator', 'viewer'],
     'posture.view': ['owner', 'admin', 'operator', 'viewer'],
     'alerts.view': ['owner', 'admin', 'operator', 'viewer'],
+    'deployments.view': ['owner', 'admin', 'operator', 'viewer'],
+    'servers.view': ['owner', 'admin', 'operator', 'viewer'],
+    'domains.view': ['owner', 'admin', 'operator', 'viewer'],
+    'deployments.create': ['owner', 'admin', 'operator'],
+    'deployments.rollback': ['owner', 'admin', 'operator'],
+    'deployments.promote': ['owner', 'admin', 'operator'],
     'incidents.manage': ['owner', 'admin', 'operator'],
     'accounts.sync': ['owner', 'admin', 'operator'],
     'resources.operate': ['owner', 'admin', 'operator'],
+    'servers.operate': ['owner', 'admin', 'operator'],
+    'servers.ssh': ['owner', 'admin', 'operator'],
+    'backups.manage': ['owner', 'admin', 'operator'],
+    'secrets.view': ['owner', 'admin'],
+    'secrets.manage': ['owner', 'admin'],
+    'secrets.export': ['owner', 'admin'],
+    'deployments.approve': ['owner', 'admin'],
+    'servers.provision': ['owner', 'admin'],
+    'databases.manage': ['owner', 'admin'],
+    'domains.manage': ['owner', 'admin'],
+    'waf.manage': ['owner', 'admin'],
+    'mesh.manage': ['owner', 'admin'],
+    'deployments.freeze': ['owner', 'admin'],
+    'integrations.manage': ['owner', 'admin'],
+    'hq.connect': ['owner', 'admin'],
     'accounts.manage': ['owner', 'admin'],
     'alerts.manage': ['owner', 'admin'],
     'keys.manage': ['owner', 'admin'],
     'members.manage': ['owner', 'admin'],
+    'teams.manage': ['owner', 'admin'],
     'audit.view': ['owner', 'admin'],
     'billing.manage': ['owner'],
   } as const,

@@ -1,0 +1,28 @@
+@extends('layouts/default')
+
+<script server>
+const pageTitle = 'InfraHQ vs Render'
+const pageDescription = 'Compare InfraHQ BYOC multi-cloud PaaS against Render: zero seat tax, 70% lower compute bills on Hetzner ARM64, and built-in Turborepo remote cache.'
+const canonicalPath = '/compare/render'
+const navActive = '/compare/vercel'
+</script>
+
+@section('content')
+<section class="mx-auto px-6 py-14 max-w-4xl">
+  <p class="font-mono text-accent text-xs uppercase">Comparison</p>
+  <h1 class="mt-2 font-bold text-3xl text-fg-strong tracking-tight">InfraHQ vs Render</h1>
+  <p class="mt-2 text-fg-muted text-sm">Keep Render's clean web/worker/cron/Postgres DX while paying raw Hetzner or AWS prices with zero per-seat tax.</p>
+  <div class="overflow-hidden mt-8 bg-panel border border-line rounded-panel">
+    <table class="w-full text-left text-xs">
+      <thead class="font-mono text-fg-muted uppercase bg-surface border-b border-line">
+        <tr><th class="p-4">Capability</th><th class="p-4">InfraHQ</th><th class="p-4">Render</th></tr>
+      </thead>
+      <tbody class="divide-line divide-y">
+        <tr><td class="p-4 font-semibold text-fg-strong">Team Seat Tax</td><td class="p-4 text-success">$0 per seat (flat team or MIT self-host)</td><td class="p-4 text-fg-muted">$19-$29/user/month</td></tr>
+        <tr><td class="p-4 font-semibold text-fg-strong">16 GB RAM / 4 vCPU Compute</td><td class="p-4 text-success">$14/mo on Hetzner CAX21</td><td class="p-4 text-fg-muted">$175+/mo managed tier</td></tr>
+        <tr><td class="p-4 font-semibold text-fg-strong">Turborepo / Bun Remote Build Cache</td><td class="p-4 text-success">Built-in (/v8/artifacts/:hash)</td><td class="p-4 text-fg-muted">External add-on</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+@endsection

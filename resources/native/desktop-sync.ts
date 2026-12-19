@@ -1,0 +1,279 @@
+/**
+ * Craft native desktop bridge for InfraHQ (matches bughq/resources/native/desktop-sync.ts).
+ */
+
+export interface NativeMenuItem {
+  id?: string
+  label?: string
+  shortcut?: string
+  icon?: string
+  separator?: boolean
+  disabled?: boolean
+  checked?: boolean
+}
+
+export interface NativeMenuDefinition {
+  title: string
+  items: NativeMenuItem[]
+}
+
+export interface DesktopUpdateStatus {
+  currentVersion: string
+  state: 'unavailable' | 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'installing' | 'installed' | 'error'
+  selfUpdating: boolean
+  reason?: string
+  version?: string
+  lastCheckedAt?: string
+}
+
+const REFRESH_KEY = 'ihq.native.refreshIntervalSec.v1'
+const TERMINAL_KEY = 'ihq.native.preferredTerminal.v1'
+const CURRENCY_KEY = 'ihq.native.currency.v1'
+
+function craftHandle(): any {
+  return (globalThis as Record<string, any>).craft ?? null
+}
+
+function nativeBridge(): Record<string, any> | null {
+  return (globalThis as Record<string, any>).__stxNativeBridge ?? null
+}
+
+export function readCraftStorage(key: string): string | null {
+  try {
+    const craft = craftHandle()
+    if (typeof craft?.storage?.getSync === 'function') {
+      const val = craft.storage.getSync(key)
+      if (typeof val === 'string' && val.length > 0)
+        return val
+      if (val && typeof val === 'object')
+        return JSON.stringify(val)
+    }
+    if (typeof localStorage !== 'undefined')
+      return localStorage.getItem(key)
+  }
+  catch {}
+  return null
+}
+
+export function writeCraftStorage(key: string, value: string): void {
+  try {
+    const craft = craftHandle()
+    if (typeof craft?.storage?.setSync === 'function')
+      craft.storage.setSync(key, value)
+    if (typeof localStorage !== 'undefined')
+      localStorage.setItem(key, value)
+  }
+  catch {}
+}
+
+export function getAppVersionLabel(): string {
+  const bridge = nativeBridge()
+  const ver = String(bridge?.appVersion ?? '').trim()
+  const build = String(bridge?.appBuild ?? '').trim()
+  return ver && build ? `${ver} (${build})` : (ver || '1.0.0-rc.4')
+}
+
+export function getInitialWindowParam(key: string): string {
+  try {
+    const params = (globalThis as Record<string, any>).__stxNativeParams
+    if (params && typeof params === 'object' && params[key] != null)
+      return String(params[key])
+  }
+  catch {}
+  return ''
+}
+
+export function getRefreshIntervalSec(): number {
+  const raw = readCraftStorage(REFRESH_KEY)
+  const parsed = raw == null ? 60 : Number(raw)
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 60
+}
+
+export function setRefreshIntervalSec(sec: number): void {
+  writeCraftStorage(REFRESH_KEY, String(Math.max(0, Math.round(sec))))
+}
+
+export function getPreferredTerminal(): 'terminal' | 'iterm' | 'ghostty' | 'warp' | 'rex' {
+  const raw = readCraftStorage(TERMINAL_KEY)
+  if (raw === 'iterm' || raw === 'ghostty' || raw === 'warp' || raw === 'rex')
+    return raw
+  return 'terminal'
+}
+
+export function setPreferredTerminal(term: 'terminal' | 'iterm' | 'ghostty' | 'warp' | 'rex'): void {
+  writeCraftStorage(TERMINAL_KEY, term)
+  notifyOtherWindows({ type: 'ihq:sync', reason: 'terminal', terminal: term })
+}
+
+export function getDisplayCurrency(): 'USD' | 'EUR' | 'GBP' {
+  const raw = readCraftStorage(CURRENCY_KEY)
+  if (raw === 'EUR' || raw === 'GBP')
+    return raw
+  return 'USD'
+}
+
+export function setDisplayCurrency(currency: 'USD' | 'EUR' | 'GBP'): void {
+  writeCraftStorage(CURRENCY_KEY, currency)
+  notifyOtherWindows({ type: 'ihq:sync', reason: 'currency', currency })
+}
+
+export function notifyOtherWindows(payload: Record<string, unknown>): void {
+  try {
+    const post = craftHandle()?.desktop?.post
+    if (typeof post === 'function')
+      void post(payload)
+  }
+  catch {}
+}
+
+export function openNativeSettingsWindow(pane?: string): boolean {
+  try {
+    const desktop = craftHandle()?.desktop
+    if (typeof desktop?.openWindow === 'function') {
+      void desktop.openWindow({
+        name: 'settings',
+        route: 'Settings',
+        title: 'InfraHQ Settings',
+        titlebarStyle: 'transparent',
+        width: 780,
+        height: 540,
+        minWidth: 660,
+        minHeight: 460,
+        ...(pane ? { params: { pane } } : {}),
+      })
+      if (pane)
+        notifyOtherWindows({ type: 'ihq:settings-pane', pane })
+      return true
+    }
+  }
+  catch {}
+  return false
+}
+
+export function setNativeAppMenus(menus: NativeMenuDefinition[]): void {
+  try {
+    const fn = craftHandle()?.desktop?.setMenus
+    if (typeof fn === 'function')
+      void fn(menus)
+  }
+  catch {}
+}
+
+export function onDesktopCommand(handler: (id: string) => void): () => void {
+  try {
+    const register = craftHandle()?.desktop?.onCommand
+    if (typeof register === 'function') {
+      const stop = register(handler)
+      if (typeof stop === 'function')
+        return stop
+    }
+  }
+  catch {}
+  return () => {}
+}
+
+export function onDesktopMessage(handler: (message: Record<string, any>, from: string) => void): () => void {
+  try {
+    const register = craftHandle()?.desktop?.onMessage
+    if (typeof register === 'function') {
+      const stop = register((msg: unknown, from: string) => {
+        if (msg && typeof msg === 'object')
+          handler(msg as Record<string, any>, from || '')
+      })
+      if (typeof stop === 'function')
+        return stop
+    }
+  }
+  catch {}
+  return () => {}
+}
+
+export function openExternalUrl(url: string): void {
+  if (!url)
+    return
+  try {
+    const open = craftHandle()?.desktop?.openExternal || craftHandle()?.openExternal
+    if (typeof open === 'function') {
+      void open(url)
+      return
+    }
+    if (typeof window !== 'undefined')
+      window.open(url, '_blank', 'noopener')
+  }
+  catch {}
+}
+
+export async function copyToClipboard(text: string): Promise<boolean> {
+  const value = String(text ?? '')
+  if (!value)
+    return false
+  try {
+    const clip = craftHandle()?.clipboard
+    if (typeof clip?.write === 'function') {
+      await clip.write(value)
+      return true
+    }
+    if (typeof clip?.writeText === 'function') {
+      await clip.writeText(value)
+      return true
+    }
+    if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+      await navigator.clipboard.writeText(value)
+      return true
+    }
+  }
+  catch {}
+  return false
+}
+
+export function triggerHaptic(style: 'selection' | 'success' | 'error' = 'selection'): void {
+  try {
+    const haptics = craftHandle()?.haptics
+    if (typeof haptics?.impact === 'function')
+      void haptics.impact(style)
+  }
+  catch {}
+}
+
+export async function getLaunchAtLogin(): Promise<boolean> {
+  try {
+    const fn = craftHandle()?.desktop?.getLaunchAtLogin
+    if (typeof fn === 'function') {
+      const res = await fn()
+      return Boolean(res === true || res?.enabled === true)
+    }
+  }
+  catch {}
+  return false
+}
+
+export async function setLaunchAtLogin(enabled: boolean): Promise<boolean> {
+  try {
+    const fn = craftHandle()?.desktop?.setLaunchAtLogin
+    if (typeof fn === 'function') {
+      const res = await fn(enabled)
+      return Boolean(res === true || res?.enabled === true)
+    }
+  }
+  catch {}
+  return false
+}
+
+export async function getDesktopUpdateStatus(): Promise<DesktopUpdateStatus> {
+  const currentVersion = getAppVersionLabel()
+  try {
+    const updater = craftHandle()?.updater
+    if (typeof updater?.status === 'function') {
+      const st = await updater.status()
+      if (st && typeof st.state === 'string')
+        return st as DesktopUpdateStatus
+    }
+  }
+  catch {}
+  return {
+    currentVersion,
+    state: 'current',
+    selfUpdating: false,
+    reason: 'Updates are delivered via Pantry, TestFlight, or GitHub Releases.',
+  }
+}

@@ -1,0 +1,385 @@
+@extends('layouts/dashboard')
+
+<script server>
+import { getForgeInventory } from '../../../app/Services/ForgeServerService'
+
+const pageTitle = 'Servers, Sites, Daemons & Databases (Forge)'
+const navActive = '/dashboard/servers'
+const initialForge = getForgeInventory()
+</script>
+
+<script client>
+const servers = state<any[]>([])
+const sites = state<any[]>([])
+const daemons = state<any[]>([])
+const cronJobs = state<any[]>([])
+const databases = state<any[]>([])
+const backups = state<any[]>([])
+const recipes = state<any[]>([])
+const notice = state('')
+const generatedScript = state('')
+
+// Provision server form
+const srvName = state('')
+const srvProvider = state('hetzner')
+const srvRegion = state('fsn1')
+const srvVcpus = state(4)
+const srvRam = state(16)
+
+// Site / Daemon / DB / Remote CLI forms
+const targetServerId = state('srv-aws-hq')
+const siteDomain = state('')
+const daemonName = state('')
+const daemonCmd = state('bun --smol node_modules/@stacksjs/buddy/dist/cli.js queue:work')
+const dbName = state('')
+const dbEngine = state('postgres')
+const remoteCmd = state('buddy doctor')
+const remoteOutput = state('')
+const meshPeers = state<any[]>([])
+const broadcastPlan = state<any>(null)
+
+async function loadMeshPeers() {
+  const res = await fetch('/api/mesh')
+  if (res.ok)
+    meshPeers.set((await res.json()).data || [])
+}
+
+async function handleMintSshCert() {
+  const res = await fetch(`/api/servers/${encodeURIComponent(targetServerId())}/ssh-cert`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ttlHours: 4 }),
+  })
+  const body = await res.json()
+  if (body.ok) {
+    generatedScript.set(body.data.sshConfigSnippet || '')
+    notice.set(`Minted 4h ephemeral SSH CA cert ${body.data.certId} (expires ${body.data.validBefore})`)
+  }
+}
+
+async function handleEnrollMesh() {
+  const res = await fetch(`/api/servers/${encodeURIComponent(targetServerId())}/mesh`, { method: 'POST' })
+  const body = await res.json()
+  if (body.ok) {
+    generatedScript.set(body.wgConfig || '')
+    notice.set(`Enrolled server into WireGuard private mesh at ${body.peer.meshIp}`)
+    await loadMeshPeers()
+  }
+}
+
+async function handleVpnProfile() {
+  const res = await fetch('/api/mesh/client-profile?device=macbook-pro')
+  const body = await res.json()
+  if (body.ok) {
+    generatedScript.set(body.data.config || '')
+    notice.set(`Generated HQ VPN / WireGuard client profile (${body.data.clientIp}, ${body.data.peerCount} peers)`)
+  }
+}
+
+async function handleRollingBroadcast() {
+  const res = await fetch('/api/servers/broadcast', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ command: remoteCmd().trim(), batchSize: 1 }),
+  })
+  const body = await res.json()
+  if (body.ok) {
+    broadcastPlan.set(body)
+    notice.set(`Planned ${body.batches.length}-batch rolling canary broadcast across fleet`)
+  }
+}
+
+async function refreshForge() {
+  const res = await fetch('/api/forge')
+  if (res.ok) {
+    const data = (await res.json()).data
+    servers.set(data.servers || [])
+    sites.set(data.sites || [])
+    daemons.set(data.daemons || [])
+    cronJobs.set(data.cronJobs || [])
+    databases.set(data.databases || [])
+    backups.set(data.backups || [])
+    recipes.set(data.recipes || [])
+    if (data.servers?.length && !targetServerId())
+      targetServerId.set(data.servers[0].id)
+  }
+}
+
+async function handleProvisionServer() {
+  if (!srvName().trim())
+    return
+  const res = await fetch('/api/servers', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: srvName().trim(),
+      provider: srvProvider(),
+      region: srvRegion().trim(),
+      vcpus: srvVcpus(),
+      memoryGb: srvRam(),
+    }),
+  })
+  const body = await res.json()
+  if (body.ok) {
+    srvName.set('')
+    generatedScript.set(body.data.hardeningScript || '')
+    notice.set(`Provisioned ${body.data.server.name} (${body.data.server.provider.toUpperCase()} ${body.data.server.ipv4}) · Est $${(body.data.server.monthlyCents / 100).toFixed(0)}/mo`)
+    await refreshForge()
+  }
+}
+
+async function handleAttachSite() {
+  if (!siteDomain().trim())
+    return
+  const res = await fetch(`/api/servers/${encodeURIComponent(targetServerId())}/sites`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ domain: siteDomain().trim() }),
+  })
+  const body = await res.json()
+  if (body.ok) {
+    siteDomain.set('')
+    generatedScript.set(`${body.data.proxyConfig}\n\n${body.data.deployScript}`)
+    notice.set(`Attached ${body.data.site.domain} on loopback :${body.data.site.loopbackPort} with ${body.data.site.sslMode}`)
+    await refreshForge()
+  }
+}
+
+async function handleCreateDaemon() {
+  if (!daemonName().trim() || !daemonCmd().trim())
+    return
+  const res = await fetch(`/api/servers/${encodeURIComponent(targetServerId())}/daemons`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: daemonName().trim(), command: daemonCmd().trim(), replicas: 2 }),
+  })
+  const body = await res.json()
+  if (body.ok) {
+    daemonName.set('')
+    generatedScript.set(body.data.systemdUnit || '')
+    notice.set(`Configured systemd daemon ${body.data.daemon.name}`)
+    await refreshForge()
+  }
+}
+
+async function handleCreateDb() {
+  if (!dbName().trim())
+    return
+  const res = await fetch('/api/databases', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: dbName().trim(), engine: dbEngine(), provider: 'hetzner', region: 'fsn1' }),
+  })
+  const body = await res.json()
+  if (body.ok) {
+    dbName.set('')
+    notice.set(`Provisioned managed ${body.data.engine} ${body.data.name} ($${(body.data.monthlyCents / 100).toFixed(0)}/mo)`)
+    await refreshForge()
+  }
+}
+
+async function handleTriggerBackup(db: any) {
+  const res = await fetch('/api/backups', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ targetType: 'database', targetId: db.id, targetName: db.name, destination: 'r2', verifyRestore: true }),
+  })
+  const body = await res.json()
+  if (body.ok) {
+    notice.set(`Encrypted R2 backup ${body.data.id} verified (${body.data.sizeMb} MB)`)
+    await refreshForge()
+  }
+}
+
+async function handleRunRemoteCmd() {
+  const res = await fetch(`/api/servers/${encodeURIComponent(targetServerId())}/command`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ command: remoteCmd().trim() }),
+  })
+  const body = await res.json()
+  remoteOutput.set(body.ok ? body.receipt.output : (body.error || 'Command rejected'))
+}
+
+onMount(() => {
+  refreshForge()
+  loadMeshPeers()
+})
+</script>
+
+@section('content')
+<div class="flex flex-col gap-8">
+  <div class="flex flex-wrap gap-4 items-end justify-between">
+    <span class="px-2.5 py-1 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">{{ initialForge.servers.length }} servers · {{ initialForge.sites.length }} sites · {{ initialForge.databases.length }} databases</span>
+  </div>
+
+  <div :show="notice() !== ''" class="px-4 py-2.5 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
+
+  <div class="grid gap-6 grid-cols-1 lg:grid-cols-12">
+    <div class="lg:col-span-5 p-5 bg-panel border border-line rounded-panel">
+      <h2 class="mb-3 font-semibold text-fg-strong text-sm">1-Click BYOC Server Provisioner</h2>
+      <div class="flex flex-col gap-3">
+        <input type="text" placeholder="Server hostname (e.g. prod-eu-worker-2)" :value="srvName()" @input="srvName.set($event.target.value)" class="px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        <div class="grid gap-2 grid-cols-2">
+          <select :value="srvProvider()" @change="srvProvider.set($event.target.value)" class="px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control">
+            <option value="hetzner">Hetzner Cloud (20 TB free egress)</option>
+            <option value="aws">AWS EC2</option>
+            <option value="gcp">Google Compute Engine</option>
+            <option value="digitalocean">DigitalOcean</option>
+            <option value="ssh">Custom SSH / Bare Metal</option>
+          </select>
+          <input type="text" placeholder="fsn1 / us-east-1" :value="srvRegion()" @input="srvRegion.set($event.target.value)" class="px-3 py-2 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        </div>
+        <div class="grid gap-2 grid-cols-2">
+          <div>
+            <label class="block mb-1 text-[11px] text-fg-muted">vCPUs</label>
+            <input type="number" min="1" max="64" :value="srvVcpus()" @input="srvVcpus.set(Number($event.target.value) || 4)" class="px-3 py-1.5 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          </div>
+          <div>
+            <label class="block mb-1 text-[11px] text-fg-muted">RAM (GB)</label>
+            <input type="number" min="2" max="256" :value="srvRam()" @input="srvRam.set(Number($event.target.value) || 16)" class="px-3 py-1.5 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          </div>
+        </div>
+        <button type="button" @click="handleProvisionServer()" class="px-4 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Provision Hardened Server</button>
+      </div>
+
+      <div class="mt-5 pt-4 border-line border-t">
+        <h3 class="mb-2 font-semibold text-fg-strong text-xs tracking-wider uppercase">Safe Remote CLI Runner</h3>
+        <div class="flex gap-2">
+          <input type="text" :value="remoteCmd()" @input="remoteCmd.set($event.target.value)" placeholder="buddy doctor | buddy migrate --diff | uptime" class="flex-1 px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          <button type="button" @click="handleRunRemoteCmd()" class="px-3 py-1.5 font-semibold text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Run</button>
+        </div>
+        <pre :show="remoteOutput() !== ''" class="overflow-x-auto mt-2 p-3 font-mono text-[11px] text-fg-strong bg-surface border border-line rounded-control" :text="remoteOutput()"></pre>
+      </div>
+    </div>
+
+    <div class="flex flex-col gap-4 lg:col-span-7 p-5 bg-panel border border-line rounded-panel">
+      <h2 class="font-semibold text-fg-strong text-sm">Managed Fleet Servers</h2>
+      <div class="flex flex-col gap-2.5">
+        <template :for="srv in servers()">
+          <div @click="targetServerId.set(srv.id)" class="flex flex-wrap gap-3 items-center justify-between p-3.5 bg-surface/70 border rounded-control cursor-pointer" :class="targetServerId() === srv.id ? 'border-accent' : 'border-line'">
+            <div>
+              <div class="flex gap-2 items-center">
+                <span class="px-2 py-0.5 font-mono text-[10px] uppercase bg-panel border border-line rounded-pill" :text="srv.provider"></span>
+                <span class="font-semibold text-fg-strong text-sm" :text="srv.name"></span>
+                <span class="px-2 py-0.5 font-mono text-[10px] text-success bg-success/10 rounded-pill" :text="srv.hardened ? 'CIS Hardened' : 'Standard'"></span>
+              </div>
+              <p class="mt-1 font-mono text-[11px] text-fg-muted" :text="`${srv.instanceType} (${srv.vcpus} vCPU · ${srv.memoryGb} GB) · ${srv.region} · ${srv.ipv4} · ${srv.proxyEngine} · Ports: ${(srv.firewallPorts || []).join(',')}`"></p>
+            </div>
+            <span class="font-bold font-mono text-fg-strong text-xs" :text="`$${(srv.monthlyCents / 100).toFixed(0)}/mo`"></span>
+          </div>
+        </template>
+      </div>
+
+      <div :show="generatedScript() !== ''" class="mt-2">
+        <p class="mb-1 font-mono text-[11px] text-accent uppercase">Generated Provisioning / rpx / Systemd Artifact</p>
+        <pre class="overflow-x-auto p-3 max-h-56 font-mono text-[11px] text-fg-strong bg-surface border border-line rounded-control" :text="generatedScript()"></pre>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid gap-6 grid-cols-1 lg:grid-cols-3">
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <h2 class="mb-3 font-semibold text-fg-strong text-sm">Sites &amp; Auto-SSL (rpx)</h2>
+      <div class="flex gap-2 mb-3">
+        <input type="text" placeholder="app.yourdomain.com" :value="siteDomain()" @input="siteDomain.set($event.target.value)" class="flex-1 px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        <button type="button" @click="handleAttachSite()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Add Site</button>
+      </div>
+      <div class="flex flex-col gap-2">
+        <template :for="st in sites()">
+          <div class="p-3 bg-surface/70 border border-line rounded-control">
+            <p class="font-mono font-semibold text-fg-strong text-xs" :text="st.domain"></p>
+            <p class="mt-0.5 font-mono text-[11px] text-fg-muted" :text="`127.0.0.1:${st.loopbackPort} · ${st.proxyEngine} · ${st.sslMode}`"></p>
+          </div>
+        </template>
+      </div>
+    </div>
+
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <h2 class="mb-3 font-semibold text-fg-strong text-sm">Systemd Daemons &amp; Cron Heartbeats</h2>
+      <div class="flex flex-col gap-2 mb-3">
+        <input type="text" placeholder="Daemon name (e.g. horizon-worker)" :value="daemonName()" @input="daemonName.set($event.target.value)" class="px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        <button type="button" @click="handleCreateDaemon()" class="px-3 py-1.5 font-semibold text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Add Worker Daemon</button>
+      </div>
+      <div class="flex flex-col gap-2">
+        <template :for="d in daemons()">
+          <div class="p-3 bg-surface/70 border border-line rounded-control">
+            <p class="font-semibold text-fg-strong text-xs" :text="`${d.name} (${d.replicas}x · ${d.memoryMaxMb}M cap)`"></p>
+            <p class="mt-0.5 font-mono text-[11px] text-fg-muted truncate" :text="d.command"></p>
+          </div>
+        </template>
+        <template :for="c in cronJobs()">
+          <div class="p-3 bg-surface/70 border border-line rounded-control">
+            <p class="font-semibold text-fg-strong text-xs" :text="`Cron: ${c.name} (${c.schedule})`"></p>
+            <p class="mt-0.5 font-mono text-[10px] text-success truncate" :text="c.statushqPingUrl || c.command"></p>
+          </div>
+        </template>
+      </div>
+    </div>
+
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <h2 class="mb-3 font-semibold text-fg-strong text-sm">Managed Databases &amp; Verified R2 Backups</h2>
+      <div class="flex gap-2 mb-3">
+        <input type="text" placeholder="orders-pg-eu" :value="dbName()" @input="dbName.set($event.target.value)" class="flex-1 px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        <select :value="dbEngine()" @change="dbEngine.set($event.target.value)" class="px-2 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">
+          <option value="postgres">Postgres</option>
+          <option value="valkey">Valkey</option>
+          <option value="mysql">MySQL</option>
+          <option value="sqlite-litestream">SQLite+Litestream</option>
+        </select>
+        <button type="button" @click="handleCreateDb()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Add</button>
+      </div>
+      <div class="flex flex-col gap-2">
+        <template :for="db in databases()">
+          <div class="flex items-center justify-between p-3 bg-surface/70 border border-line rounded-control">
+            <div>
+              <p class="font-semibold text-fg-strong text-xs" :text="`${db.name} (${db.engine} ${db.version})`"></p>
+              <p class="font-mono text-[11px] text-fg-muted" :text="`${db.provider.toUpperCase()} ${db.region} · ${db.sizeGb} GB · $${(db.monthlyCents / 100).toFixed(0)}/mo`"></p>
+            </div>
+            <button type="button" @click="handleTriggerBackup(db)" class="px-2 py-1 font-medium text-xs bg-panel border border-line rounded">Backup</button>
+          </div>
+        </template>
+        <template :for="bk in backups()">
+          <p class="px-2.5 py-1.5 font-mono text-[11px] text-success bg-success/10 rounded" :text="`Verified ${bk.destination.toUpperCase()} snapshot ${bk.id} (${bk.sizeMb} MB)`"></p>
+        </template>
+      </div>
+    </div>
+  </div>
+
+  <div class="p-5 bg-panel border border-line rounded-panel">
+    <div class="flex flex-wrap gap-3 items-center justify-between mb-3">
+      <div>
+        <h2 class="font-semibold text-fg-strong text-sm">Zero-Trust Ephemeral SSH CA, WireGuard Mesh &amp; Rolling Fleet Broadcast</h2>
+        <p class="mt-0.5 text-fg-muted text-xs">Mint 4-hour audited SSH certificates, connect multi-cloud nodes on 10.99.x.x WireGuard mesh, or download a client profile for HQ VPN.</p>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" @click="handleMintSshCert()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Mint 4h SSH Cert</button>
+        <button type="button" @click="handleEnrollMesh()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Enroll WireGuard Mesh</button>
+        <button type="button" @click="handleVpnProfile()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Download VPN Profile</button>
+        <button type="button" @click="handleRollingBroadcast()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Plan Rolling Broadcast</button>
+      </div>
+    </div>
+    <div :show="meshPeers().length > 0" class="flex flex-wrap gap-2">
+      <template :for="peer in meshPeers()">
+        <span class="px-2.5 py-1 font-mono text-[11px] bg-surface border border-line rounded-control" :text="`${peer.serverName} · ${peer.meshIp} (${peer.endpoint})`"></span>
+      </template>
+    </div>
+  </div>
+
+  <div class="p-5 bg-panel border border-line rounded-panel">
+    <h2 class="mb-3 font-semibold text-fg-strong text-sm">Reusable Team Provisioning Recipes</h2>
+    <div class="grid gap-3 grid-cols-1 md:grid-cols-2">
+      <template :for="rec in recipes()">
+        <div class="flex flex-col gap-2 justify-between p-4 bg-surface/70 border border-line rounded-control">
+          <div>
+            <span class="px-2 py-0.5 font-mono text-[10px] uppercase bg-panel border border-line rounded-pill" :text="rec.category"></span>
+            <h3 class="mt-1.5 font-semibold text-fg-strong text-sm" :text="rec.name"></h3>
+            <p class="mt-1 text-fg-muted text-xs" :text="rec.description"></p>
+          </div>
+          <button type="button" @click="generatedScript.set(rec.script)" class="self-start px-2.5 py-1 font-mono text-accent text-xs bg-panel border border-line rounded">Inspect Script</button>
+        </div>
+      </template>
+    </div>
+  </div>
+</div>
+@endsection

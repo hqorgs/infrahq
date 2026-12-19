@@ -1,0 +1,63 @@
+<script client>
+import {
+  activeProfile,
+  formatMoneyShort,
+  infraFetch,
+  verifyBiometricAction,
+} from '../infra-client'
+import { openExternalUrl } from '../desktop-sync'
+
+const profile = state(activeProfile())
+const projectedCents = keptState('ihq.desktop.projectedSpendCents', 0)
+const postureScore = keptState('ihq.desktop.postureScore', 100)
+const statusNotice = state('')
+const busy = state(false)
+
+async function quickDeployFromTray(): Promise<void> {
+  const p = profile()
+  if (!p || busy())
+    return
+  if (!await verifyBiometricAction('Confirm 1-click deploy from macOS Menu Bar'))
+    return
+  busy.set(true)
+  try {
+    const res = await infraFetch(p, '/api/deployments', {
+      method: 'POST',
+      body: JSON.stringify({ projectId: 'proj-infrahq-web', branch: 'main', commitMessage: 'Menu bar quick deploy' }),
+    })
+    const body = await res.json() as any
+    statusNotice.set(body.ok ? `Deployed ${body.deployment.id}` : (body.error || 'Blocked'))
+  }
+  finally {
+    busy.set(false)
+  }
+}
+</script>
+
+<view class="gap-3 p-4 bg-neutral-950">
+  <view class="flex-row items-center justify-between">
+    <text class="font-bold text-sm text-white">InfraHQ Menu Bar</text>
+    <text class="font-mono text-amber-400 text-xs" :text="profile()?.name || 'Control Plane'"></text>
+  </view>
+  <view class="flex-row gap-2">
+    <view class="flex-1 p-3 bg-neutral-900 rounded-xl">
+      <text class="text-[10px] text-neutral-400 uppercase">Projected MTD</text>
+      <text class="mt-0.5 font-bold text-lg text-white" :text="formatMoneyShort(projectedCents())"></text>
+    </view>
+    <view class="flex-1 p-3 bg-neutral-900 rounded-xl">
+      <text class="text-[10px] text-neutral-400 uppercase">Posture</text>
+      <text class="mt-0.5 font-bold text-emerald-400 text-lg" :text="postureScore() + '/100'"></text>
+    </view>
+  </view>
+  @if(statusNotice())
+    <text class="font-mono text-emerald-400 text-xs" :text="statusNotice()"></text>
+  @endif
+  <view class="flex-row gap-2">
+    <a class="flex-1 items-center py-2 bg-amber-600 rounded-xl" @click="quickDeployFromTray">
+      <text class="font-semibold text-white text-xs" :text="busy() ? 'Deploying...' : '1-Click Deploy'"></text>
+    </a>
+    <a class="items-center px-3 py-2 bg-neutral-800 rounded-xl" @click="openExternalUrl(profile()?.url || 'https://infrahq.org')">
+      <text class="font-medium text-neutral-200 text-xs">Open Web</text>
+    </a>
+  </view>
+</view>

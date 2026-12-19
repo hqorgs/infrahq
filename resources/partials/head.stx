@@ -12,14 +12,23 @@ interface InheritedContext {
 const appName = config.app.name || site.name
 const rawUrl = String(config.app.url || site.url).replace(/\/+$/, '')
 const siteUrl = rawUrl && !/^https?:\/\//.test(rawUrl) ? `https://${rawUrl}` : rawUrl
-const headTitle = typeof pageTitle !== 'undefined' && pageTitle ? `${pageTitle} - ${appName}` : `${appName} - Multi-Cloud Infrastructure Monitoring`
+const headTitle = typeof pageTitle !== 'undefined' && pageTitle ? `${pageTitle} - ${appName}` : `${appName} - Multi-Cloud Deploy, Servers, Serverless & FinOps`
 const headDescription = typeof pageDescription !== 'undefined' && pageDescription ? pageDescription : site.description
 const headPath = typeof canonicalPath !== 'undefined' && canonicalPath ? canonicalPath : '/'
 const canonicalUrl = siteUrl ? `${siteUrl}${headPath}` : ''
+const ogImageUrl = siteUrl ? `${siteUrl}/og-image.svg` : '/og-image.svg'
 const robots = typeof noindex !== 'undefined' && noindex ? 'noindex, nofollow' : 'index, follow'
 const jsonLd = structuredDataJson()
+const analyticsSiteId = (process.env.ANALYTICSHQ_SITE_ID || '').trim()
+const bugHqBrowserDsn = (process.env.BUGHQ_KEY || '').trim() ? `${(process.env.BUGHQ_HOST || 'https://bughq.org').replace(/\/+$/, '')}/api/v1/events` : ''
 </script>
 <title>{{ headTitle }}</title>
+<link rel="preload" href="/assets/fonts/geist/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/assets/fonts/geist/geist-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/x-icon" href="/favicon.ico">
+<link rel="apple-touch-icon" href="/assets/images/app-icon.png">
+<script>(function(){try{var r=document.documentElement;var d=localStorage.getItem('ihq-theme')||localStorage.getItem('stx-color-mode')||localStorage.getItem('theme');if(d==='dark'||(d!=='light'&&matchMedia('(prefers-color-scheme:dark)').matches)){r.classList.add('dark')}var c=localStorage.getItem('ihq.sidebar.collapsed')||localStorage.getItem('stx:kept:ihq.sidebar.collapsed');if(c==='true'||c==='"true"'||(c&&c.indexOf(':true')!==-1)){r.classList.add('ihq-sidebar-collapsed')}var w=window;var hasCraft=Boolean(w.__CRAFT__||w.craft||(w.webkit&&w.webkit.messageHandlers&&w.webkit.messageHandlers.craft));var frameless=typeof w.outerHeight==='number'&&typeof w.innerHeight==='number'?Math.abs(w.outerHeight-w.innerHeight)<36:false;var isMac=/Macintosh|Mac OS X/i.test(navigator.userAgent);var isBrowser=/Chrome|Firefox|Edg/i.test(navigator.userAgent);if(hasCraft||(isMac&&frameless&&!isBrowser)){r.classList.add('ihq-native')}}catch(e){}})()</script>
 <meta name="description" content="{{ headDescription }}">
 <meta name="robots" content="{{ robots }}">
 @if(canonicalUrl)
@@ -30,7 +39,11 @@ const jsonLd = structuredDataJson()
 <meta property="og:type" content="website">
 <meta property="og:title" content="{{ headTitle }}">
 <meta property="og:description" content="{{ headDescription }}">
+<meta property="og:image" content="{{ ogImageUrl }}">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="{{ headTitle }}">
 <meta name="twitter:description" content="{{ headDescription }}">
+<meta name="twitter:image" content="{{ ogImageUrl }}">
+<meta name="infrahq:bughq-endpoint" content="{{ bugHqBrowserDsn }}">
+<script defer src="/_hq/a.js" data-site="{{ analyticsSiteId || 'infrahq-local' }}" data-respect-dnt="true"></script>
 <script type="application/ld+json">{!! jsonLd !!}</script>

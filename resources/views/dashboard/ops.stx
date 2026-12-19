@@ -1,0 +1,216 @@
+@extends('layouts/dashboard')
+
+<script server>
+const pageTitle = 'SRE Automation, GPU Fleet, Edge KV & Sovereign Cloud'
+const navActive = '/dashboard/ops'
+</script>
+
+<script client>
+const copilotQuestion = state('How much can we save by moving x86 nodes to ARM64 and Hetzner?')
+const copilotReply = state<any>(null)
+const sovereign = state<any>(null)
+const gpuFleet = state<any[]>([])
+const runbooks = state<any[]>([])
+const tunnels = state<any[]>([])
+const postmortems = state<any[]>([])
+const sqlInput = state('CREATE INDEX idx_users_email ON users(email);\nALTER TABLE orders ADD COLUMN tax_cents INTEGER NOT NULL;')
+const sqlResult = state<any>(null)
+const failoverPlan = state<any>(null)
+const unitEcon = state<any>(null)
+const notice = state('')
+
+async function loadAll() {
+  try {
+    const [sovRes, gpuRes, rbkRes, tunRes, pmRes, finRes] = await Promise.all([
+      fetch('/api/sovereign'),
+      fetch('/api/gpu'),
+      fetch('/api/runbooks'),
+      fetch('/api/tunnels'),
+      fetch('/api/postmortems'),
+      fetch('/api/finops/unit-economics'),
+    ])
+    if (sovRes.ok) sovereign.set(await sovRes.json())
+    if (gpuRes.ok) gpuFleet.set((await gpuRes.json()).data?.nodes || [])
+    if (rbkRes.ok) runbooks.set((await rbkRes.json()).data || [])
+    if (tunRes.ok) tunnels.set((await tunRes.json()).data || [])
+    if (pmRes.ok) postmortems.set((await pmRes.json()).data || [])
+    if (finRes.ok) unitEcon.set(await finRes.json())
+  }
+  catch {
+    // ignore offline error
+  }
+}
+
+async function askCopilot() {
+  const res = await fetch('/api/copilot/query', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ question: copilotQuestion() }),
+  })
+  const body = await res.json()
+  if (body.ok)
+    copilotReply.set(body.data)
+}
+
+async function toggleEuSovereign() {
+  const next = !sovereign()?.data?.euOnly
+  const res = await fetch('/api/sovereign', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ euOnly: next }),
+  })
+  if (res.ok) {
+    notice.set(next ? 'Enabled Sovereign EU-Only Data Residency Mode.' : 'Disabled EU-Only Residency Lock.')
+    await loadAll()
+  }
+}
+
+async function addGpuWorker() {
+  const res = await fetch('/api/gpu', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: `vllm-coder-${gpuFleet().length + 1}`, provider: 'hetzner', runtime: 'vllm' }),
+  })
+  if (res.ok) {
+    notice.set('Provisioned GPU AI Inference Worker with 15m idle auto-stop.')
+    await loadAll()
+  }
+}
+
+async function createTunnel() {
+  const res = await fetch('/api/tunnels', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ localPort: 3000, requireSso: true }),
+  })
+  const body = await res.json()
+  if (body.ok) {
+    notice.set(`Opened HTTPS tunnel: ${body.data.publicUrl} -> localhost:3000`)
+    await loadAll()
+  }
+}
+
+async function runSqlLint() {
+  const res = await fetch('/api/migrations/lint', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sql: sqlInput() }),
+  })
+  const body = await res.json()
+  if (body.ok)
+    sqlResult.set(body.data)
+}
+
+async function planDrEject() {
+  const res = await fetch('/api/dr/failover', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ projectId: 'proj-infrahq-web', targetProvider: 'gcp', targetRegion: 'europe-west3' }),
+  })
+  const body = await res.json()
+  if (body.ok)
+    failoverPlan.set(body)
+}
+
+onMount(() => {
+  loadAll()
+  runSqlLint()
+})
+</script>
+
+@section('content')
+<div class="flex flex-col gap-6">
+  <div class="flex flex-wrap gap-4 items-end justify-between">
+    <div class="flex flex-wrap gap-2">
+      <button type="button" @click="toggleEuSovereign()" class="px-3 py-1.5 font-semibold text-xs border rounded-control" :class="sovereign()?.data?.euOnly ? 'bg-success/15 text-success border-success/40' : 'bg-surface text-fg-strong border-line'" :text="sovereign()?.data?.euOnly ? 'EU Sovereign Mode: ON' : 'Enable EU Sovereign Mode'"></button>
+      <button type="button" @click="planDrEject()" class="px-3 py-1.5 font-semibold text-danger text-xs bg-danger/10 hover:bg-danger/20 border border-danger/30 rounded-control">Plan Multi-Cloud DR Eject</button>
+    </div>
+  </div>
+
+  <div :show="notice() !== ''" role="status" aria-live="polite" class="px-4 py-2.5 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
+
+  <div class="p-5 bg-panel border border-line rounded-panel">
+    <h2 class="font-semibold text-base text-fg-strong">FinOps &amp; Fleet AI Copilot</h2>
+    <div class="flex flex-wrap gap-2 mt-3">
+      <input type="text" :value="copilotQuestion()" @input="copilotQuestion.set($event.target.value)" class="flex-1 px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+      <button type="button" @click="askCopilot()" class="px-4 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Ask Copilot</button>
+    </div>
+    <div :show="copilotReply() !== null" class="mt-3 p-3.5 text-fg text-xs bg-surface border border-line rounded-control">
+      <p class="leading-relaxed" :text="copilotReply()?.answer || ''"></p>
+      <p class="mt-2 font-mono text-[11px] text-fg-muted" :text="`Citations: ${(copilotReply()?.citations || []).join(' · ')}`"></p>
+    </div>
+  </div>
+
+  <div class="grid gap-6 grid-cols-1 lg:grid-cols-2">
+    <div class="flex flex-col gap-3 p-5 bg-panel border border-line rounded-panel">
+      <div class="flex items-center justify-between">
+        <h2 class="font-semibold text-base text-fg-strong">Zero-Downtime SQL Migration Safety Linter</h2>
+        <button type="button" @click="runSqlLint()" class="px-3 py-1 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Lint SQL</button>
+      </div>
+      <textarea rows="3" :value="sqlInput()" @input="sqlInput.set($event.target.value)" class="p-3 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control"></textarea>
+      <div :show="sqlResult() !== null" class="flex flex-col gap-2">
+        <p class="font-mono text-xs" :class="sqlResult()?.safe ? 'text-success' : 'text-danger'" :text="sqlResult()?.safe ? 'SAFE: Zero table locks detected' : `BLOCKED: ${(sqlResult()?.issues || []).length} lock-unsafe DDL issue(s) found`"></p>
+        <template :for="iss in (sqlResult()?.issues || [])">
+          <div class="p-2.5 text-xs bg-surface border border-line rounded-control">
+            <p class="font-mono font-semibold text-danger" :text="`${iss.severity.toUpperCase()} · ${iss.rule}`"></p>
+            <p class="mt-0.5 text-fg-strong" :text="iss.message"></p>
+            <p class="mt-0.5 text-fg-muted" :text="`Fix: ${iss.remediation}`"></p>
+          </div>
+        </template>
+      </div>
+    </div>
+
+    <div class="flex flex-col gap-3 p-5 bg-panel border border-line rounded-panel">
+      <div class="flex items-center justify-between">
+        <h2 class="font-semibold text-base text-fg-strong">GPU &amp; AI Inference Fleet (Scale-to-Zero)</h2>
+        <button type="button" @click="addGpuWorker()" class="px-3 py-1 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Provision vLLM Node</button>
+      </div>
+      <div class="flex flex-col gap-2">
+        <template :for="g in gpuFleet()">
+          <div class="flex flex-wrap gap-2 items-center justify-between p-3 bg-surface border border-line rounded-control">
+            <div>
+              <p class="font-semibold text-fg-strong text-xs" :text="`${g.name} · ${g.gpuModel} (${g.vramGb} GB VRAM)`"></p>
+              <p class="font-mono text-[11px] text-fg-muted" :text="`${g.runtime} · ${g.modelId} · ${g.tokensPerSec} tok/s · Auto-stop ${g.autoStopIdleMinutes}m`"></p>
+            </div>
+            <span class="px-2 py-0.5 font-mono text-[11px] text-success bg-success/10 rounded-pill" :text="`$${(g.hourlyCents / 100).toFixed(2)}/hr`"></span>
+          </div>
+        </template>
+      </div>
+      <div class="pt-3 border-line border-t">
+        <div class="flex items-center justify-between mb-2">
+          <h3 class="font-semibold text-fg-strong text-xs">Local HTTPS Tunnels &amp; Webhook Replay</h3>
+          <button type="button" @click="createTunnel()" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Open Tunnel :3000</button>
+        </div>
+        <div class="flex flex-col gap-1.5">
+          <template :for="t in tunnels()">
+            <div class="p-2.5 font-mono text-[11px] bg-surface border border-line rounded-control" :text="`${t.publicUrl} -> localhost:${t.localPort} (${t.requireSso ? 'Team SSO' : 'Public'})`"></div>
+          </template>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div :show="failoverPlan() !== null" class="p-5 bg-panel border border-danger/40 rounded-panel">
+    <h2 class="font-semibold text-base text-fg-strong" :text="`Multi-Cloud Failover Plan (Est. RTO: ${failoverPlan()?.estimatedRtoSeconds}s)`"></h2>
+    <div class="flex flex-col gap-1.5 mt-3 font-mono text-fg text-xs">
+      <template :for="step in (failoverPlan()?.steps || [])">
+        <div class="p-2 bg-surface border border-line rounded-control" :text="step"></div>
+      </template>
+    </div>
+  </div>
+
+  <div :show="unitEcon() !== null" class="p-5 bg-panel border border-line rounded-panel">
+    <h2 class="font-semibold text-base text-fg-strong">Unit Economics &amp; ARM64 / Spot Savings Advisor</h2>
+    <p class="mt-1 font-mono text-fg-muted text-xs" :text="`Cost / 1M req: $${unitEcon()?.unitEconomics?.costPerMillionRequestsUsd ?? 0} · ARM64/Spot Savings Available: $${((unitEcon()?.arm64Advisor?.totalMonthlySavingsCents ?? 0) / 100).toFixed(0)}/mo`"></p>
+    <div class="grid gap-2 grid-cols-1 md:grid-cols-2 mt-3">
+      <template :for="rec in (unitEcon()?.arm64Advisor?.recommendations || [])">
+        <div class="p-3 bg-surface border border-line rounded-control">
+          <p class="font-semibold text-fg-strong text-xs" :text="`${rec.resourceName}: ${rec.currentTier} -> ${rec.recommendedTier}`"></p>
+          <p class="mt-1 font-mono text-success text-xs" :text="`Save $${(rec.monthlySavingsCents / 100).toFixed(0)}/mo (${rec.strategy})`"></p>
+          <p class="mt-0.5 text-fg-muted text-xs" :text="rec.compatibilityNote"></p>
+        </div>
+      </template>
+    </div>
+  </div>
+</div>
+@endsection

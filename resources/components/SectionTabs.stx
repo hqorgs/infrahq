@@ -1,0 +1,27 @@
+<script server>
+import { getBreadcrumbForPath, getSectionTabsForPath } from '../../resources/data/site'
+
+interface Props {
+  activePath?: string
+}
+
+const currentPath = typeof activePath !== 'undefined' && activePath ? activePath : '/dashboard'
+const tabs = getSectionTabsForPath(currentPath)
+const crumb = getBreadcrumbForPath(currentPath)
+</script>
+
+@if(tabs.length > 1)
+  <nav aria-label="Section navigation" class="flex overflow-x-auto gap-1 items-center">
+    @foreach(tabs as tab)
+      <a
+        href="{{ tab.href }}"
+        @if(currentPath === tab.href) aria-current="page" @endif
+        class="shrink-0 px-2.5 py-1 text-[13px] font-medium rounded-control transition-colors whitespace-nowrap {{ currentPath === tab.href ? 'bg-accent-soft text-accent-soft-ink font-semibold' : 'text-fg-muted hover:text-fg-strong hover:bg-surface' }}"
+      >
+        {{ tab.label }}
+      </a>
+    @endforeach
+  </nav>
+@else
+  <span class="font-semibold text-[13px] text-fg-strong whitespace-nowrap">{{ crumb.section }}</span>
+@endif

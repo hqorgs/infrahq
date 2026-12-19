@@ -1,0 +1,224 @@
+<script client>
+import type { InfraWorkspaceProfile } from '../infra-client'
+import { DEFAULT_INFRAHQ_URL, loadWorkspaceProfiles, readEventText, saveWorkspaceProfiles } from '../infra-client'
+import {
+  getAppVersionLabel,
+  getDisplayCurrency,
+  getInitialWindowParam,
+  getLaunchAtLogin,
+  getPreferredTerminal,
+  getRefreshIntervalSec,
+  notifyOtherWindows,
+  onDesktopMessage,
+  setDisplayCurrency,
+  setLaunchAtLogin,
+  setPreferredTerminal,
+  setRefreshIntervalSec,
+} from '../desktop-sync'
+
+const currentPane = state(getInitialWindowParam('pane') || 'workspaces')
+const storeInit = loadWorkspaceProfiles()
+const profiles = state<InfraWorkspaceProfile[]>(storeInit.profiles)
+const activeId = state(storeInit.activeId)
+const formName = state('')
+const formUrl = state(DEFAULT_INFRAHQ_URL)
+const formToken = state('')
+const notice = state('')
+const preferredTerminal = state(getPreferredTerminal())
+const preferredEditor = state<'cursor' | 'zed' | 'vscode' | 'neovim'>('cursor')
+const currency = state(getDisplayCurrency())
+const refreshSec = state(getRefreshIntervalSec())
+const launchAtLogin = state(false)
+const touchIdLock = state(true)
+const selfTelemetryEnabled = state(true)
+const pairingCode = state(`IHQ-${Math.random().toString(36).slice(2, 6).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`)
+const appVersion = getAppVersionLabel()
+
+function rotatePairingCode(): void {
+  const next = `IHQ-${Math.random().toString(36).slice(2, 6).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
+  pairingCode.set(next)
+  notice.set(`Rotated mobile QR pairing code: ${next}`)
+}
+
+function chooseEditor(ed: 'cursor' | 'zed' | 'vscode' | 'neovim'): void {
+  preferredEditor.set(ed)
+  notice.set(`Preferred editor set to ${ed}`)
+}
+
+function launchBrowserSignIn(): void {
+  const base = (formUrl().trim() || DEFAULT_INFRAHQ_URL).replace(/\/+$/, '')
+  notice.set(`Open ${base}/login?desktop_callback=infrahq://auth to complete OAuth sign-in`)
+}
+
+function addWorkspace(): void {
+  if (!formName().trim())
+    return
+  const next: InfraWorkspaceProfile = {
+    id: `ws-${Date.now().toString(36)}`,
+    name: formName().trim(),
+    url: (formUrl().trim() || DEFAULT_INFRAHQ_URL).replace(/\/+$/, ''),
+    token: formToken().trim() || undefined,
+    source: 'saved',
+  }
+  const updated = [...profiles(), next]
+  profiles.set(updated)
+  activeId.set(next.id)
+  saveWorkspaceProfiles(updated, next.id)
+  formName.set('')
+  formToken.set('')
+  notice.set(`Saved workspace ${next.name}`)
+  notifyOtherWindows({ type: 'ihq:sync', reason: 'workspaces' })
+}
+
+function chooseTerminal(term: 'terminal' | 'iterm' | 'ghostty' | 'warp' | 'rex'): void {
+  preferredTerminal.set(term)
+  setPreferredTerminal(term)
+  notice.set(`Terminal set to ${term}`)
+}
+
+function chooseCurrency(nextCur: 'USD' | 'EUR' | 'GBP'): void {
+  currency.set(nextCur)
+  setDisplayCurrency(nextCur)
+  notice.set(`Display currency set to ${nextCur}`)
+}
+
+function chooseRefresh(sec: number): void {
+  refreshSec.set(sec)
+  setRefreshIntervalSec(sec)
+  notice.set(sec === 0 ? 'Auto-refresh set to Manual' : `Auto-refresh every ${sec}s`)
+}
+
+async function toggleLogin(nextVal: boolean): Promise<void> {
+  launchAtLogin.set(await setLaunchAtLogin(nextVal))
+}
+
+onMount(() => {
+  void getLaunchAtLogin().then(v => launchAtLogin.set(v))
+  const stopMsg = onDesktopMessage((msg) => {
+    if (msg.type === 'ihq:settings-pane' && typeof msg.pane === 'string')
+      currentPane.set(msg.pane)
+  })
+  return () => stopMsg()
+})
+</script>
+
+<SettingsWindow title="InfraHQ Settings" :pane="currentPane()" initialPane="workspaces" storageKey="infrahq-settings">
+  <template #sidebar>
+    <SettingsSidebarGroup>
+      <SettingsSidebarItem id="workspaces" label="Workspaces" symbol="server.rack" tone="orange" keywords="workspaces teams cloud switch" />
+      <SettingsSidebarItem id="connect" label="Connect" symbol="key.fill" tone="blue" keywords="token host browser sign in api" />
+      <SettingsSidebarItem id="discovery" label="Local Discovery" symbol="magnifyingglass.circle.fill" tone="green" keywords="aws gcloud hcloud stacks local" />
+      <SettingsSidebarItem id="terminal-ai" label="Terminal & AI" symbol="terminal.fill" tone="purple" keywords="rex ghostty iterm warp terminal ssh" />
+    </SettingsSidebarGroup>
+    <SettingsSidebarGroup>
+      <SettingsSidebarItem id="general" label="General" symbol="gearshape.fill" tone="grey" keywords="currency eur usd refresh login updates" />
+    </SettingsSidebarGroup>
+  </template>
+
+  <SettingsPane id="workspaces" title="Workspaces" :active="true" keywords="workspaces switch">
+    <SettingsPaneHeader symbol="server.rack" tone="orange" title="InfraHQ Workspaces" description="Switch between hosted InfraHQ workspaces and local self-hosted control planes." />
+    <SettingsGroup header="Saved Workspaces">
+      <SettingsRow :for="p in profiles()" :key="p.id" :label="p.name" :description="p.url + ' · ' + p.source" setting="workspace-item">
+        <Pressable class="px-[10px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="activeId.set(p.id); saveWorkspaceProfiles(profiles(), p.id); notifyOtherWindows({ type: 'ihq:sync' })">
+          <Text class="text-[11px]" style="color: label" :text="p.id === activeId() ? 'Active' : 'Use'" />
+        </Pressable>
+      </SettingsRow>
+    </SettingsGroup>
+  </SettingsPane>
+
+  <SettingsPane id="connect" title="Connect" keywords="api token host">
+    <SettingsPaneHeader symbol="key.fill" tone="blue" title="Connect Workspace" description="Attach a hosted or self-hosted InfraHQ URL with a scoped API token." />
+    <SettingsGroup header="Add Workspace">
+      <SettingsRow label="Workspace Name" setting="ws-name">
+        <TextInput class="px-[8px] h-[26px] w-[200px] text-[12px] border rounded-[6px]" style="border-color: separator" placeholder="Production Fleet" :value="formName()" @input="formName.set(readEventText($event))" />
+      </SettingsRow>
+      <SettingsRow label="Host URL" setting="ws-url">
+        <TextInput class="px-[8px] h-[26px] w-[200px] text-[12px] border rounded-[6px]" style="border-color: separator" placeholder="https://infrahq.org" :value="formUrl()" @input="formUrl.set(readEventText($event))" />
+      </SettingsRow>
+      <SettingsRow label="API Token" setting="ws-token">
+        <TextInput class="px-[8px] h-[26px] w-[200px] text-[12px] border rounded-[6px]" style="border-color: separator" placeholder="ihq_pat_..." :value="formToken()" @input="formToken.set(readEventText($event))" />
+      </SettingsRow>
+      <SettingsRow :label="notice() || 'Save connection'" setting="ws-save">
+        <View class="flex-row gap-[6px]">
+          <Pressable class="px-[10px] py-[5px] border rounded-[6px]" style="border-color: separator" @click="launchBrowserSignIn()">
+            <Text class="text-[12px]" style="color: label" :text="'Browser Sign-In'" />
+          </Pressable>
+          <Pressable class="px-[12px] py-[5px] rounded-[6px]" style="background-color: #D97706" @click="addWorkspace()">
+            <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="'Connect'" />
+          </Pressable>
+        </View>
+      </SettingsRow>
+    </SettingsGroup>
+    <SettingsGroup header="Pair iOS / Android Mobile App">
+      <SettingsRow label="QR Pairing Token" :description="'Deep link: infrahq://pair?code=' + pairingCode()" setting="mobile-qr-pair">
+        <View class="flex-row gap-[6px]">
+          <Text class="font-mono text-[11px]" style="color: #D97706" :text="pairingCode()" />
+          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="rotatePairingCode()">
+            <Text class="text-[11px]" style="color: label" :text="'Rotate'" />
+          </Pressable>
+        </View>
+      </SettingsRow>
+    </SettingsGroup>
+  </SettingsPane>
+
+  <SettingsPane id="discovery" title="Local Discovery" keywords="aws gcloud hcloud stacks">
+    <SettingsPaneHeader symbol="magnifyingglass.circle.fill" tone="green" title="Read-Only Local Discovery" description="InfraHQ inspects ~/.aws/credentials, ~/.config/gcloud, ~/.config/hcloud/cli.toml, and ~/Code/Apps/*/config/cloud.ts without uploading secrets." />
+  </SettingsPane>
+
+  <SettingsPane id="terminal-ai" title="Terminal & AI" keywords="terminal ssh rex ghostty iterm">
+    <SettingsPaneHeader symbol="terminal.fill" tone="purple" title="SSH / SSM Terminal Preference" description="Choose which terminal InfraHQ launches for one-click SSH and AWS SSM sessions." />
+    <SettingsGroup header="Preferred Terminal">
+      <SettingsRow label="Terminal App" :description="'Current: ' + preferredTerminal()" setting="pref-terminal">
+        <View class="flex-row gap-[6px]">
+          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseTerminal('terminal')"><Text class="text-[11px]" style="color: label" :text="'Terminal'" /></Pressable>
+          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseTerminal('iterm')"><Text class="text-[11px]" style="color: label" :text="'iTerm'" /></Pressable>
+          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseTerminal('ghostty')"><Text class="text-[11px]" style="color: label" :text="'Ghostty'" /></Pressable>
+          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseTerminal('rex')"><Text class="text-[11px]" style="color: label" :text="'Rex'" /></Pressable>
+        </View>
+      </SettingsRow>
+      <SettingsRow label="Preferred Editor" :description="'Current: ' + preferredEditor()" setting="pref-editor">
+        <View class="flex-row gap-[6px]">
+          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseEditor('cursor')"><Text class="text-[11px]" style="color: label" :text="'Cursor'" /></Pressable>
+          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseEditor('zed')"><Text class="text-[11px]" style="color: label" :text="'Zed'" /></Pressable>
+          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseEditor('vscode')"><Text class="text-[11px]" style="color: label" :text="'VS Code'" /></Pressable>
+          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseEditor('neovim')"><Text class="text-[11px]" style="color: label" :text="'Neovim'" /></Pressable>
+        </View>
+      </SettingsRow>
+    </SettingsGroup>
+  </SettingsPane>
+
+  <SettingsPane id="general" title="General" keywords="currency refresh login version">
+    <SettingsPaneHeader symbol="gearshape.fill" tone="grey" title="General Preferences" :description="'InfraHQ macOS App v' + appVersion" />
+    <SettingsGroup header="Display & Sync">
+      <SettingsRow label="Spend Currency" :description="'Active: ' + currency()" setting="pref-currency">
+        <View class="flex-row gap-[6px]">
+          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseCurrency('USD')"><Text class="text-[11px]" style="color: label" :text="'USD'" /></Pressable>
+          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseCurrency('EUR')"><Text class="text-[11px]" style="color: label" :text="'EUR'" /></Pressable>
+          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseCurrency('GBP')"><Text class="text-[11px]" style="color: label" :text="'GBP'" /></Pressable>
+        </View>
+      </SettingsRow>
+      <SettingsRow label="Auto-Refresh Interval" :description="refreshSec() === 0 ? 'Manual' : ('Every ' + refreshSec() + 's')" setting="pref-refresh">
+        <View class="flex-row gap-[6px]">
+          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseRefresh(30)"><Text class="text-[11px]" style="color: label" :text="'30s'" /></Pressable>
+          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseRefresh(60)"><Text class="text-[11px]" style="color: label" :text="'60s'" /></Pressable>
+          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseRefresh(0)"><Text class="text-[11px]" style="color: label" :text="'Manual'" /></Pressable>
+        </View>
+      </SettingsRow>
+      <SettingsRow label="Launch at Login" :description="launchAtLogin() ? 'Enabled' : 'Disabled'" setting="pref-login">
+        <Pressable class="px-[10px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="toggleLogin(!launchAtLogin())">
+          <Text class="text-[11px]" style="color: label" :text="launchAtLogin() ? 'Disable' : 'Enable'" />
+        </Pressable>
+      </SettingsRow>
+      <SettingsRow label="Touch ID Gate for Production Actions" :description="touchIdLock() ? 'Required before prod rollbacks & secret reveals' : 'Disabled'" setting="pref-touchid">
+        <Pressable class="px-[10px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="touchIdLock.set(!touchIdLock())">
+          <Text class="text-[11px]" style="color: label" :text="touchIdLock() ? 'Disable' : 'Enable'" />
+        </Pressable>
+      </SettingsRow>
+      <SettingsRow label="Self-Dogfooding Telemetry" :description="selfTelemetryEnabled() ? 'Streaming anonymous product metrics to AnalyticsHQ' : 'Paused'" setting="pref-telemetry">
+        <Pressable class="px-[10px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="selfTelemetryEnabled.set(!selfTelemetryEnabled())">
+          <Text class="text-[11px]" style="color: label" :text="selfTelemetryEnabled() ? 'Pause' : 'Enable'" />
+        </Pressable>
+      </SettingsRow>
+    </SettingsGroup>
+  </SettingsPane>
+</SettingsWindow>

@@ -9,12 +9,12 @@ import { env } from '@stacksjs/env'
  * you have any questions, feel free to reach out via Discord or GitHub Discussions.
  */
 export default {
-  name: env.APP_NAME ?? 'Infrahq',
+  name: env.APP_NAME ?? 'InfraHQ',
   // Shown on the starter page, the coming-soon page, and any page that sets
   // no description of its own.
-  description: '',
+  description: 'Multi-cloud deployment, BYOC server management, serverless control plane, FinOps, and security posture across AWS, Google Cloud, Hetzner, and Cloudflare.',
   env: env.APP_ENV ?? 'local',
-  url: env.APP_URL ?? 'infrahq.localhost',
+  url: env.APP_URL ?? 'infrahq.org',
   redirectUrls: [],
   debug: env.DEBUG ?? false,
   key: env.APP_KEY,
@@ -38,8 +38,19 @@ export default {
   seo: {
     sitemap: {
       // Concrete URLs for dynamic routes, e.g. '/products/blue-mug'.
-      include: [],
-      exclude: [],
+      include: [
+        '/compare/datadog',
+        '/compare/vercel',
+        '/compare/laravel-forge',
+        '/compare/laravel-vapor',
+        '/compare/laravel-cloud',
+        '/compare/netlify',
+        '/tools/cloud-cost-compare',
+        '/tools/vercel-cost-calculator',
+        '/tools/config-converter',
+        '/templates',
+      ],
+      exclude: ['/dashboard/*'],
     },
     robots: {
       // Added to the default '/api/'.

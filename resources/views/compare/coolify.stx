@@ -1,0 +1,30 @@
+@extends('layouts/default')
+
+<script server>
+const pageTitle = 'InfraHQ vs Coolify'
+const pageDescription = 'Compare InfraHQ against Coolify: unified TypeScript/Bun/Stacks architecture, AWS/GCP/Hetzner FinOps, SOC 2 posture, Craft native mobile/desktop apps, and 15-app HQ Suite.'
+const canonicalPath = '/compare/coolify'
+const navActive = '/compare/vercel'
+</script>
+
+@section('content')
+<section class="mx-auto px-6 py-14 max-w-4xl">
+  <p class="font-mono text-accent text-xs uppercase">Comparison</p>
+  <h1 class="mt-2 font-bold text-3xl text-fg-strong tracking-tight">InfraHQ vs Coolify</h1>
+  <p class="mt-2 text-fg-muted text-sm">Both love open-source self-hosting. InfraHQ adds multi-cloud FinOps, serverless Lambda/Edge targets, SOC 2 posture, Guarded DB Studio, Craft native apps, and 1-click HQ Suite federation.</p>
+  <div class="overflow-hidden mt-8 bg-panel border border-line rounded-panel">
+    <table class="w-full text-left text-xs">
+      <thead class="font-mono text-fg-muted uppercase bg-surface border-b border-line">
+        <tr><th class="p-4">Capability</th><th class="p-4">InfraHQ</th><th class="p-4">Coolify</th></tr>
+      </thead>
+      <tbody class="divide-line divide-y">
+        <tr><td class="p-4 font-semibold text-fg-strong">Self-Host Footprint</td><td class="p-4 text-success">~115 MB RSS Bun + SQLite/Postgres 17</td><td class="p-4 text-fg-muted">PHP + Docker multi-container stack</td></tr>
+        <tr><td class="p-4 font-semibold text-fg-strong">Multi-Cloud Spend, FinOps Caps &amp; SOC 2 OSCAL</td><td class="p-4 text-success">Built-in across AWS, GCP &amp; Hetzner</td><td class="p-4 text-fg-muted">Not included</td></tr>
+        <tr><td class="p-4 font-semibold text-fg-strong">Native macOS + iOS/Android Pocket Ops</td><td class="p-4 text-success">Craft AppKit + iOS/Android with Touch ID</td><td class="p-4 text-fg-muted">Browser only</td></tr>
+        <tr><td class="p-4 font-semibold text-fg-strong">1-Click BugHQ, LogHQ, StatusHQ &amp; CommsHQ</td><td class="p-4 text-success">Automatic remote provisioning &amp; DNS</td><td class="p-4 text-fg-muted">Manual third-party wiring</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="mt-8"><a href="/tools/migrate" class="px-5 py-2.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Plan Coolify Migration</a></div>
+</section>
+@endsection

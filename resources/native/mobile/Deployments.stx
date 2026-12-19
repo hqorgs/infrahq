@@ -1,0 +1,309 @@
+<script client>
+import type { DeploySortMode, InfraWorkspaceProfile, NativeDeploymentItem } from '../infra-client'
+import {
+  activeProfile,
+  buildDeploysDigestMarkdown,
+  DEFAULT_INFRAHQ_URL,
+  formatCount,
+  formatRelativeTime,
+  infraFetch,
+  readEventText,
+  reportNativeUsageEvent,
+  triggerHaptic,
+  verifyBiometricAction,
+} from '../infra-client'
+import { copyToClipboard, openExternalUrl } from '../desktop-sync'
+
+const profile = state<InfraWorkspaceProfile | null>(activeProfile())
+const deployments = keptState<NativeDeploymentItem[]>('ihq.mobile.deploys.list', [])
+const fetchedAt = keptState('ihq.mobile.deploys.fetchedAt', '')
+const loading = state(false)
+const busy = state(false)
+const errorText = state('')
+const actionNotice = state('')
+const statusFilter = state<'all' | 'live' | 'failed' | 'preview'>('all')
+const sortBy = state<DeploySortMode>('recent')
+const searchQuery = state('')
+const selectedDeployId = state('')
+const digestCopied = state(false)
+const resetDigest = useTimeout(() => digestCopied.set(false), 1800)
+resetDigest.stop()
+
+const liveCount = derived(() => deployments().filter(d => d.status === 'live').length)
+const failedCount = derived(() => deployments().filter(d => d.status === 'failed').length)
+const previewCount = derived(() => deployments().filter(d => Boolean(d.previewUrl)).length)
+
+const filteredDeploys = derived(() => {
+  const st = statusFilter()
+  const q = searchQuery().trim().toLowerCase()
+  const list = deployments().filter((d) => {
+    if (st === 'live' && d.status !== 'live')
+      return false
+    if (st === 'failed' && d.status !== 'failed')
+      return false
+    if (st === 'preview' && !d.previewUrl)
+      return false
+    if (q && !`${d.commitMessage} ${d.commitSha} ${d.branch} ${d.author} ${d.status}`.toLowerCase().includes(q))
+      return false
+    return true
+  })
+  if (sortBy() === 'duration')
+    return [...list].sort((a, b) => b.durationMs - a.durationMs)
+  if (sortBy() === 'status')
+    return [...list].sort((a, b) => a.status.localeCompare(b.status))
+  return list
+})
+
+async function refresh(): Promise<void> {
+  triggerHaptic('selection')
+  const current = activeProfile()
+  profile.set(current)
+  if (!current)
+    return
+  loading.set(true)
+  errorText.set('')
+  try {
+    const res = await infraFetch(current, '/api/deployments')
+    if (!res.ok)
+      throw new Error(`Unable to load deployments (HTTP ${res.status})`)
+    const body = await res.json() as { data?: NativeDeploymentItem[] }
+    deployments.set(body.data || [])
+    fetchedAt.set(new Date().toISOString())
+    triggerHaptic('success')
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Unable to sync deployments.')
+    triggerHaptic('error')
+  }
+  finally {
+    loading.set(false)
+  }
+}
+
+async function triggerQuickDeploy(): Promise<void> {
+  const current = profile()
+  if (!current || busy())
+    return
+  if (!await verifyBiometricAction('Confirm production deploy from InfraHQ Mobile')) {
+    actionNotice.set('Biometric check cancelled.')
+    return
+  }
+  triggerHaptic('selection')
+  busy.set(true)
+  actionNotice.set('')
+  try {
+    const res = await infraFetch(current, '/api/deployments', {
+      method: 'POST',
+      body: JSON.stringify({ projectId: 'proj-infrahq-web', branch: 'main', commitMessage: 'Mobile quick deploy' }),
+    })
+    const body = await res.json() as any
+    if (res.ok && body.ok) {
+      actionNotice.set(`Deployed ${body.deployment.id}`)
+      triggerHaptic('success')
+      void reportNativeUsageEvent(current, 'mobile.deploy.triggered', { deploymentId: body.deployment.id })
+      await refresh()
+    }
+    else {
+      actionNotice.set(body.error || 'Deploy blocked by policy or freeze.')
+      triggerHaptic('error')
+    }
+  }
+  finally {
+    busy.set(false)
+  }
+}
+
+async function rollbackDeploy(d: NativeDeploymentItem): Promise<void> {
+  const current = profile()
+  if (!current || busy())
+    return
+  if (!await verifyBiometricAction(`Confirm instant rollback to ${d.commitSha}`)) {
+    actionNotice.set('Biometric rollback cancelled.')
+    return
+  }
+  triggerHaptic('selection')
+  busy.set(true)
+  try {
+    const res = await infraFetch(current, `/api/deployments/${encodeURIComponent(d.id)}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ reason: 'Mobile biometric 1-tap rollback' }),
+    })
+    const body = await res.json() as any
+    if (res.ok && body.ok) {
+      actionNotice.set(`Rolled back -> ${body.rollback.id}`)
+      triggerHaptic('success')
+      void reportNativeUsageEvent(current, 'mobile.deploy.rolled_back', { targetId: d.id })
+      await refresh()
+    }
+    else {
+      actionNotice.set(body.error || 'Rollback failed.')
+      triggerHaptic('error')
+    }
+  }
+  finally {
+    busy.set(false)
+  }
+}
+
+function toggleDeploy(id: string): void {
+  triggerHaptic('selection')
+  selectedDeployId.set(selectedDeployId() === id ? '' : id)
+}
+
+function cycleSort(): void {
+  triggerHaptic('selection')
+  const cur = sortBy()
+  sortBy.set(cur === 'recent' ? 'status' : (cur === 'status' ? 'duration' : 'recent'))
+}
+
+async function copyDigest(): Promise<void> {
+  const md = buildDeploysDigestMarkdown(profile()?.name || 'InfraHQ', filteredDeploys())
+  if (await copyToClipboard(md)) {
+    digestCopied.set(true)
+    resetDigest.start()
+    triggerHaptic('success')
+  }
+}
+
+onMount(() => {
+  if (profile())
+    void refresh()
+})
+</script>
+
+<scroll-view class="flex-1 bg-stone-100 dark:bg-neutral-950">
+  <view class="pb-5 pt-5 px-4 bg-gradient-to-br from-[#0C0B0A] to-[#D97706] via-[#78350F]">
+    <view class="flex-row items-center justify-between">
+      <view class="flex-1 pr-3">
+        <text class="font-bold text-2xl text-white">Deployments</text>
+        <text class="text-white/80 text-xs" :text="fetchedAt() ? ('Updated ' + formatRelativeTime(fetchedAt())) : 'Zero-downtime releases, previews & rollbacks'"></text>
+      </view>
+      <view class="flex-row gap-2">
+        <a class="px-3.5 py-2 bg-white rounded-full" @click="triggerQuickDeploy">
+          <text class="font-bold text-amber-800 text-xs" :text="busy() ? 'Working...' : 'Deploy'"></text>
+        </a>
+        <a class="px-3 py-2 bg-white/20 rounded-full" @click="refresh">
+          <text class="font-semibold text-white text-xs" :text="loading() ? '...' : 'Sync'"></text>
+        </a>
+      </view>
+    </view>
+
+    @if(profile())
+      <view class="flex-row gap-2.5 mt-4">
+        <view class="flex-1 p-3.5 bg-white/15 rounded-2xl">
+          <text class="text-white/75 text-xs">Live</text>
+          <text class="mt-1 font-bold text-2xl text-white" :text="formatCount(liveCount())"></text>
+        </view>
+        <view class="flex-1 p-3.5 bg-white/15 rounded-2xl">
+          <text class="text-white/75 text-xs">Previews</text>
+          <text class="mt-1 font-bold text-2xl text-white" :text="formatCount(previewCount())"></text>
+        </view>
+        <view class="flex-1 p-3.5 bg-white/15 rounded-2xl">
+          <text class="text-white/75 text-xs">Failed</text>
+          <text class="mt-1 font-bold text-2xl text-white" :text="formatCount(failedCount())"></text>
+        </view>
+      </view>
+    @endif
+  </view>
+
+  <view class="pb-8 pt-4 px-4">
+    @if(errorText())
+      <view class="mb-3 p-3.5 bg-rose-50 dark:bg-rose-950 border border-rose-200 rounded-2xl dark:border-rose-800">
+        <text class="text-rose-700 text-xs dark:text-rose-200" :text="errorText()"></text>
+      </view>
+    @endif
+
+    @if(actionNotice())
+      <view class="mb-3 p-3 bg-emerald-50 dark:bg-emerald-950 border border-emerald-200 rounded-2xl dark:border-emerald-800">
+        <text class="font-medium text-emerald-800 text-xs dark:text-emerald-200" :text="actionNotice()"></text>
+      </view>
+    @endif
+
+    @if(!profile())
+      <view class="gap-2.5 p-5 bg-white dark:bg-neutral-900 rounded-2xl">
+        <text class="font-semibold text-base text-neutral-900 dark:text-white">Connect InfraHQ to view deploys</text>
+        <text class="text-neutral-500 text-sm dark:text-neutral-400">Sign in via Settings to trigger biometric deploys, inspect build logs, and roll back releases.</text>
+        <a class="items-center mt-2 py-3 bg-amber-600 rounded-xl" @click="openExternalUrl(DEFAULT_INFRAHQ_URL)">
+          <text class="font-semibold text-sm text-white">Open infrahq.org</text>
+        </a>
+      </view>
+    @else
+      <view class="flex-row flex-wrap gap-2 mb-3">
+        <a class="px-3.5 py-2 rounded-full" :class="statusFilter() === 'all' ? 'bg-amber-600' : 'bg-white dark:bg-neutral-900'" @click="statusFilter.set('all')">
+          <text class="font-semibold text-xs" :class="statusFilter() === 'all' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'" :text="'All (' + deployments().length + ')'"></text>
+        </a>
+        <a class="px-3.5 py-2 rounded-full" :class="statusFilter() === 'live' ? 'bg-emerald-600' : 'bg-white dark:bg-neutral-900'" @click="statusFilter.set('live')">
+          <text class="font-semibold text-xs" :class="statusFilter() === 'live' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'" :text="'Live (' + liveCount() + ')'"></text>
+        </a>
+        <a class="px-3.5 py-2 rounded-full" :class="statusFilter() === 'preview' ? 'bg-sky-600' : 'bg-white dark:bg-neutral-900'" @click="statusFilter.set('preview')">
+          <text class="font-semibold text-xs" :class="statusFilter() === 'preview' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'" :text="'Previews (' + previewCount() + ')'"></text>
+        </a>
+        <a class="px-3.5 py-2 rounded-full" :class="statusFilter() === 'failed' ? 'bg-rose-600' : 'bg-white dark:bg-neutral-900'" @click="statusFilter.set('failed')">
+          <text class="font-semibold text-xs" :class="statusFilter() === 'failed' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'" :text="'Failed (' + failedCount() + ')'"></text>
+        </a>
+      </view>
+
+      <view class="flex-row gap-1.5 mb-3">
+        <a class="px-3 py-1.5 bg-white dark:bg-neutral-900 rounded-lg" @click="cycleSort()">
+          <text class="font-medium text-[11px] text-neutral-700 dark:text-neutral-200" :text="'Sort: ' + sortBy()"></text>
+        </a>
+        <a class="px-3 py-1.5 bg-white dark:bg-neutral-900 rounded-lg" @click="copyDigest()">
+          <text class="font-medium text-[11px]" :class="digestCopied() ? 'text-emerald-600' : 'text-neutral-700 dark:text-neutral-200'" :text="digestCopied() ? 'Digest Copied' : 'Copy Digest'"></text>
+        </a>
+      </view>
+
+      <text-input class="mb-3 px-3.5 py-2.5 text-neutral-900 text-sm dark:text-neutral-100 bg-white dark:bg-neutral-900 rounded-xl" placeholder="Search commit SHA, branch, or message..." :value="searchQuery()" @input="searchQuery.set(readEventText($event))"></text-input>
+
+      <view class="overflow-hidden bg-white dark:bg-neutral-900 rounded-2xl">
+        @if(filteredDeploys().length === 0)
+          <view class="items-center p-5">
+            <text class="text-neutral-500 text-sm dark:text-neutral-400">No matching deployments.</text>
+          </view>
+        @else
+          @foreach(filteredDeploys() as d)
+            <view class="px-4 py-3.5 border-b border-neutral-100 dark:border-neutral-800">
+              <a class="flex-row items-center justify-between" @click="toggleDeploy(d.id)">
+                <view class="flex-1 gap-0.5 pr-3">
+                  <text class="font-semibold text-neutral-900 text-sm dark:text-white" :numberOfLines="2" :text="d.commitMessage"></text>
+                  <text class="text-neutral-500 text-xs dark:text-neutral-400" :numberOfLines="1" :text="d.branch + ' · ' + d.commitSha + ' · ' + formatRelativeTime(d.createdAt)"></text>
+                </view>
+                <InfraStatusBadge kind="status" :value="d.status" />
+              </a>
+
+              @if(selectedDeployId() === d.id)
+                <view class="gap-3 mt-3 pt-3 border-neutral-100 border-t dark:border-neutral-800">
+                  <view class="flex-row gap-2">
+                    <a class="flex-1 items-center py-2 bg-amber-600 rounded-xl" @click="rollbackDeploy(d)">
+                      <text class="font-semibold text-white text-xs">Biometric Rollback</text>
+                    </a>
+                    @if(d.previewUrl)
+                      <a class="items-center px-3.5 py-2 bg-stone-100 dark:bg-neutral-800 rounded-xl" @click="openExternalUrl(d.previewUrl || '')">
+                        <text class="font-semibold text-neutral-800 text-xs dark:text-neutral-200">Open Preview</text>
+                      </a>
+                    @endif
+                    <a class="items-center px-3 py-2 bg-stone-100 dark:bg-neutral-800 rounded-xl" @click="openExternalUrl('bughq://releases/' + encodeURIComponent(d.commitSha))">
+                      <text class="font-semibold text-neutral-800 text-xs dark:text-neutral-200">BugHQ</text>
+                    </a>
+                  </view>
+
+                  @if(d.status === 'failed')
+                    <InfraAiAssist
+                      :title="d.commitMessage"
+                      diagnosis="Build failed before healthcheck switchover."
+                      suggestedFix="Inspect error lines below and verify env parity or missing peer dependencies."
+                    />
+                  @endif
+
+                  <InfraLogViewer
+                    :lines="d.buildLogs || []"
+                    :loghqUrl="'loghq://stream?deployId=' + encodeURIComponent(d.id)"
+                  />
+                </view>
+              @endif
+            </view>
+          @endforeach
+        @endif
+      </view>
+    @endif
+  </view>
+</scroll-view>

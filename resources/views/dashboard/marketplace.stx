@@ -1,0 +1,85 @@
+@extends('layouts/dashboard')
+
+<script server>
+const pageTitle = 'Apps'
+const navActive = '/dashboard/marketplace'
+</script>
+
+<script client>
+const blueprints = state<any[]>([])
+const category = state('All')
+const search = state('')
+const notice = state('')
+
+const filtered = derived(() => {
+  const cat = category()
+  const q = search().trim().toLowerCase()
+  return blueprints().filter((b) => {
+    if (cat !== 'All' && b.category !== cat)
+      return false
+    if (q && !`${b.name} ${b.replacesSaas} ${b.category} ${b.slug}`.toLowerCase().includes(q))
+      return false
+    return true
+  })
+})
+
+onMount(async () => {
+  try {
+    const res = await fetch('/api/marketplace/blueprints')
+    if (res.ok) {
+      const json = await res.json()
+      blueprints.set(Array.isArray(json.data) ? json.data : [])
+    }
+  }
+  catch {}
+})
+
+async function deployBlueprint(bp: any) {
+  const res = await fetch('/api/deployments', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ projectId: 'proj-infrahq-web', branch: 'main', commitMessage: `1-Click Marketplace deploy: ${bp.name} (${bp.image})` }),
+  })
+  const data = await res.json()
+  notice.set(data.ok ? `Launched ${bp.name} on Hetzner ${bp.recommendedServer} ($${bp.monthlyHetznerUsd}/mo) -> ${data.deployment?.id}` : (data.error || 'Deploy queued'))
+}
+</script>
+
+@section('content')
+<div class="flex flex-col gap-4">
+  <div class="flex flex-wrap gap-2 items-center justify-between">
+    <div class="flex flex-wrap gap-1.5">
+      <template :for="cat in ['All', 'Analytics', 'CMS', 'Automation', 'Database', 'DevTools', 'Storage', 'Collaboration', 'Security']">
+        <button type="button" @click="category.set(cat)" class="px-2.5 py-1 font-medium text-xs rounded-control" :class="category() === cat ? 'bg-accent-soft text-accent-soft-ink' : 'bg-panel text-fg-muted border border-line'" :text="cat === 'All' ? `All (${blueprints().length})` : `${cat} (${blueprints().filter(b => b.category === cat).length})`"></button>
+      </template>
+    </div>
+    <input type="text" placeholder="Search 30 blueprints..." :value="search()" @input="search.set($event.target.value)" class="px-3 py-1.5 w-56 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+  </div>
+
+  <div :show="notice() !== ''" class="px-4 py-2.5 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
+
+  <div class="grid gap-4 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
+    <template :for="bp in filtered()">
+      <article class="flex flex-col gap-3 justify-between p-5 bg-panel border border-line rounded-panel">
+        <div>
+          <div class="flex items-center justify-between">
+            <h2 class="font-semibold text-base text-fg-strong" :text="bp.name"></h2>
+            <span class="px-2 py-0.5 font-mono text-[10px] text-success bg-success/15 rounded-pill" :text="`$${bp.monthlyHetznerUsd}/mo`"></span>
+          </div>
+          <p class="mt-1 text-fg-muted text-xs" :text="`Replaces ${bp.replacesSaas} · ${bp.category}`"></p>
+          <p class="mt-2 font-mono text-[11px] text-fg-subtle truncate" :text="bp.image"></p>
+          <div class="flex flex-wrap gap-1 mt-3">
+            <template :for="inc in bp.autoIncludes">
+              <span class="px-2 py-0.5 font-mono text-[10px] text-fg-muted bg-surface border border-line rounded" :text="inc"></span>
+            </template>
+          </div>
+        </div>
+        <div class="flex items-center justify-between pt-3 border-line border-t">
+          <span class="font-mono text-[11px] text-fg-muted" :text="`Node: ${bp.recommendedServer}`"></span>
+          <button type="button" @click="deployBlueprint(bp)" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">1-Click Deploy</button>
+        </div>
+      </article>
+    </template>
+  </div>
+</div>
+@endsection

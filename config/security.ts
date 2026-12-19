@@ -35,14 +35,13 @@ export default {
     scale: 1,
   },
 
-  // Proxies whose forwarding headers name the client. Unset trusts loopback
-  // and private networks; list your load balancer's ranges instead when other
-  // hosts share that network, or [] when nothing sits in front of the app.
-  // trustedProxies: ['10.0.0.0/8'],
+  // Proxies whose forwarding headers name the client. InfraHQ deploys behind
+  // loopback rpx and private VPC load balancers.
+  trustedProxies: ['127.0.0.1', '::1', '10.0.0.0/8'],
 
   firewall: {
     enabled: true,
-    countryCodes: ['RU', 'IR'],
+    countryCodes: [],
     ipAddresses: [],
     // Per-IP request ceiling. Kept low enough to blunt online brute force /
     // enumeration against auth, password-reset, and 2FA endpoints (the

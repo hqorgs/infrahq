@@ -1,0 +1,86 @@
+@extends('layouts/dashboard')
+
+<script server>
+const pageTitle = 'Service & Infrastructure Topology'
+const navActive = '/dashboard/topology'
+</script>
+
+<script client>
+const nodes = state<any[]>([])
+const edges = state<any[]>([])
+const selectedNode = state<any>(null)
+const kindFilter = state('all')
+
+const filteredNodes = derived(() => {
+  if (kindFilter() === 'all')
+    return nodes()
+  return nodes().filter(n => n.kind === kindFilter())
+})
+
+async function loadTopology() {
+  try {
+    const res = await fetch('/api/topology')
+    if (res.ok) {
+      const body = await res.json()
+      nodes.set(body.data?.nodes || [])
+      edges.set(body.data?.edges || [])
+    }
+  }
+  catch {
+    // ignore offline error
+  }
+}
+
+onMount(() => {
+  loadTopology()
+})
+</script>
+
+@section('content')
+<div class="flex flex-col gap-6">
+  <div class="flex flex-wrap gap-4 items-end justify-between">
+    <div class="flex flex-wrap gap-1.5">
+      <button type="button" @click="kindFilter.set('all')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="kindFilter() === 'all' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">All</button>
+      <button type="button" @click="kindFilter.set('cloud')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="kindFilter() === 'cloud' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">Clouds</button>
+      <button type="button" @click="kindFilter.set('server')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="kindFilter() === 'server' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">Servers</button>
+      <button type="button" @click="kindFilter.set('database')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="kindFilter() === 'database' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">Databases</button>
+      <button type="button" @click="kindFilter.set('project')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="kindFilter() === 'project' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">Projects</button>
+      <button type="button" @click="kindFilter.set('hq')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="kindFilter() === 'hq' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">HQ Suite</button>
+    </div>
+  </div>
+
+  <div class="grid gap-6 grid-cols-1 lg:grid-cols-12">
+    <div class="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:col-span-8">
+      <template :for="node in filteredNodes()">
+        <button
+          type="button"
+          @click="selectedNode.set(node)"
+          class="flex flex-col gap-1.5 p-4 text-left bg-panel hover:bg-surface border rounded-panel transition-colors cursor-pointer"
+          :class="selectedNode()?.id === node.id ? 'border-accent' : 'border-line'"
+        >
+          <div class="flex items-center justify-between w-full">
+            <span class="px-2 py-0.5 font-mono text-[10px] uppercase bg-surface border border-line rounded-pill" :text="node.kind"></span>
+            <span class="px-2 py-0.5 font-mono text-[10px] text-success bg-success/10 rounded-pill" :text="node.status"></span>
+          </div>
+          <p class="mt-1 font-semibold text-fg-strong text-sm" :text="node.label"></p>
+          <p class="font-mono text-fg-muted text-xs" :text="node.sublabel"></p>
+        </button>
+      </template>
+    </div>
+
+    <div class="flex flex-col gap-4 lg:col-span-4 p-5 bg-panel border border-line rounded-panel">
+      <h2 class="font-semibold text-base text-fg-strong">Active Connections</h2>
+      <p class="text-fg-muted text-xs" :text="`${nodes().length} nodes · ${edges().length} directed links`"></p>
+      <div class="flex flex-col gap-2">
+        <template :for="edge in edges()">
+          <div class="p-2.5 font-mono text-[11px] bg-surface border border-line rounded-control">
+            <span class="text-fg-strong" :text="edge.from"></span>
+            <span class="mx-1.5 text-accent" :text="`--${edge.label}-->`"></span>
+            <span class="text-fg-muted" :text="edge.to"></span>
+          </div>
+        </template>
+      </div>
+    </div>
+  </div>
+</div>
+@endsection

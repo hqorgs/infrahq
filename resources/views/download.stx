@@ -1,11 +1,11 @@
 @extends('layouts/default')
 
 <script server>
-const pageTitle = 'InfraHQ for macOS'
-const pageDescription = 'Notarized pure-native macOS desktop app for InfraHQ built on Craft AppKit and STX. Zero Electron, zero WebView, live on Pantry and GitHub Releases.'
+const pageTitle = 'InfraHQ Native Apps (macOS, iOS & Android)'
+const pageDescription = 'Notarized pure-native macOS desktop app plus BugHQ-grade Craft STX iOS and Android pocket incident-commander apps with Touch ID / Face ID.'
 const canonicalPath = '/download'
 const navActive = '/download'
-const releaseVersion = '1.0.0-rc.3'
+const releaseVersion = '1.0.0-rc.4'
 const dmgUrl = `https://github.com/hqorgs/infrahq/releases/download/v${releaseVersion}/InfraHQ-${releaseVersion}-darwin-arm64.dmg`
 </script>
 
@@ -30,8 +30,8 @@ async function copyPantryCmd() {
       <i class="h-3.5 w-3.5 i-hugeicons-apple"></i>
       <span>Craft Native AppKit · Apple Silicon (macOS 13+) · Developer ID Notarized</span>
     </div>
-    <h1 class="font-bold text-4xl tracking-tight">InfraHQ.app for macOS</h1>
-    <p class="max-w-2xl leading-relaxed text-amber-100/85">Zero Electron. Zero Chromium WebView. InfraHQ for macOS compiles directly against native macOS AppKit with Craft and STX, discovers local AWS profiles, gcloud ADC, and Hetzner contexts read-only, and opens SSH or AWS SSM sessions straight in Terminal.</p>
+    <h1 class="font-bold text-4xl tracking-tight">InfraHQ Native Apps for macOS, iOS &amp; Android</h1>
+    <p class="max-w-2xl leading-relaxed text-amber-100/85">Zero Electron. Zero Chromium WebView. InfraHQ compiles natively with Craft and STX across macOS AppKit, iOS, and Android with Touch ID / Face ID approval gates, 5-tab pocket ops (Fleet, Deploys, Ops &amp; HQ, Spend, Settings), QR workspace pairing, and 1-click HQ Suite deep links.</p>
     <div class="flex flex-wrap gap-3 items-center pt-2">
       <a href="{{ dmgUrl }}" class="px-5 py-2.5 font-semibold text-sm text-stone-950 bg-amber-400 hover:bg-amber-300 rounded-control transition-colors">Download InfraHQ {{ releaseVersion }} (.dmg)</a>
       <button type="button" @click="copyPantryCmd()" class="inline-flex gap-2 items-center px-4 py-2.5 font-mono text-amber-100 text-sm bg-black/40 hover:bg-black/60 border border-white/15 rounded-control transition-colors">

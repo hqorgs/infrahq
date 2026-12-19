@@ -2,11 +2,20 @@
 const href = String($props.href ?? '/')
 const compact = Boolean($props.compact ?? false)
 </script>
-<a href="{{ href }}" class="inline-flex gap-2.5 items-center text-fg-strong hover:opacity-90 transition-opacity">
-  <span class="inline-flex items-center justify-center h-8 w-8 rounded-lg shadow-sm" style="background: linear-gradient(135deg, #14100c 0%, #45210a 52%, #c2590a 100%);">
-    <i class="h-4 w-4 text-amber-200 i-hugeicons-server-stack-01"></i>
-  </span>
+<a href="{{ href }}" class="inline-flex gap-2.5 items-center text-fg-strong hover:opacity-90 transition-opacity select-none">
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" class="shrink-0 h-7 w-7 rounded-[8px] shadow-sm" aria-hidden="true">
+    <defs>
+      <linearGradient id="ihqLogoBg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#F59E0B" />
+        <stop offset="56%" stop-color="#EA580C" />
+        <stop offset="100%" stop-color="#B45309" />
+      </linearGradient>
+    </defs>
+    <rect width="64" height="64" rx="16" fill="url(#ihqLogoBg)" />
+    <rect x="1" y="1" width="62" height="62" rx="15" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.5" />
+    <path d="M21.5 44A8.5 8.5 0 0 1 22.55 27.06A11 11 0 0 1 43.89 29.01A7.5 7.5 0 0 1 43.5 44Z" fill="#FFFFFF" />
+  </svg>
   @if(!compact)
-    <span class="font-semibold text-base tracking-tight">Infra<span class="text-accent">HQ</span></span>
+    <span class="font-semibold text-[15px] tracking-[-0.02em]">Infra<span class="text-accent">HQ</span></span>
   @endif
 </a>

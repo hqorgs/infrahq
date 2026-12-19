@@ -8,6 +8,8 @@ const navActive = '/dashboard/accounts'
 <script client>
 const accounts = state<any[]>([])
 const webhooks = state<any[]>([])
+const deliveries = state<any[]>([])
+const tokens = state<any[]>([])
 const provider = state('aws')
 const name = state('')
 const credential = state('')
@@ -19,15 +21,76 @@ const whChannel = state('slack')
 const whLabel = state('')
 const whUrl = state('')
 const whNotice = state('')
+const newSigningSecret = state('')
+const tokLabel = state('')
+const tokRole = state('operator')
+const tokExpiry = state(90)
+const newPlainToken = state('')
+const tokNotice = state('')
 
 async function loadAccounts() {
   try {
-    const [accRes, whRes] = await Promise.all([fetch('/api/accounts'), fetch('/api/webhooks')])
+    const [accRes, whRes, tokRes] = await Promise.all([fetch('/api/accounts'), fetch('/api/webhooks'), fetch('/api/tokens')])
     if (accRes.ok) accounts.set((await accRes.json()).data || [])
-    if (whRes.ok) webhooks.set((await whRes.json()).data || [])
+    if (whRes.ok) {
+      const whData = await whRes.json()
+      webhooks.set(whData.data || [])
+      deliveries.set(whData.deliveries || [])
+    }
+    if (tokRes.ok) tokens.set((await tokRes.json()).data || [])
   }
   catch {
     // ignore offline error
+  }
+}
+
+async function toggleWriteConsent(acc: any) {
+  const res = await fetch(`/api/accounts/${encodeURIComponent(acc.id)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ allowWriteActions: !acc.allowWriteActions }),
+  })
+  if (res.ok) {
+    feedback.set(`Updated ${acc.label} to ${!acc.allowWriteActions ? 'Read + Gated Write' : 'Read-Only'}.`)
+    await loadAccounts()
+  }
+}
+
+async function disconnectAccount(acc: any) {
+  const ok = await stxConfirm(`Disconnect cloud account ${acc.label} (${acc.provider.toUpperCase()})?`)
+  if (!ok)
+    return
+  const res = await fetch(`/api/accounts/${encodeURIComponent(acc.id)}`, { method: 'DELETE' })
+  if (res.ok) {
+    feedback.set(`Disconnected ${acc.label}.`)
+    await loadAccounts()
+  }
+}
+
+async function createApiToken() {
+  tokNotice.set('')
+  newPlainToken.set('')
+  const res = await fetch('/api/tokens', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ label: tokLabel().trim() || 'CLI / MCP Token', role: tokRole(), expiryDays: Number(tokExpiry()) }),
+  })
+  const body = await res.json()
+  if (!res.ok || !body.ok) {
+    tokNotice.set(body.error || 'Could not create API token')
+    return
+  }
+  tokLabel.set('')
+  newPlainToken.set(body.token)
+  tokNotice.set(`Created ${body.role} token (expires ${body.expiresAt.slice(0, 10)}). Copy it now; it will not be shown again.`)
+  await loadAccounts()
+}
+
+async function revokeToken(id: string) {
+  const res = await fetch(`/api/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  if (res.ok) {
+    tokNotice.set(`Revoked token ${id}`)
+    await loadAccounts()
   }
 }
 
@@ -42,12 +105,15 @@ async function addWebhook() {
     body: JSON.stringify({ channel: whChannel(), label: whLabel().trim() || undefined, url: whUrl().trim() }),
   })
   const body = await res.json()
-  if (body.ok) {
-    whLabel.set('')
-    whUrl.set('')
-    whNotice.set(`Added ${body.data.channel} channel ${body.data.label}`)
-    await loadAccounts()
+  if (!res.ok || !body.ok) {
+    whNotice.set(body.error || 'Could not add webhook channel')
+    return
   }
+  whLabel.set('')
+  whUrl.set('')
+  newSigningSecret.set(body.signingSecret || '')
+  whNotice.set(`Added ${body.data.channel} channel ${body.data.label}`)
+  await loadAccounts()
 }
 
 async function testWebhook(id: string) {
@@ -100,10 +166,6 @@ async function connectAccount() {
 
 @section('content')
 <div class="flex flex-col gap-8">
-  <div>
-    <h1 class="font-bold text-2xl text-fg-strong tracking-tight">Connect Cloud Accounts</h1>
-    <p class="mt-1 text-fg-muted text-sm">Read-only by default. Credentials are envelope-encrypted at rest with AES-256-GCM keyed from APP_KEY and gated by Stacks team RBAC.</p>
-  </div>
 
   <div class="grid gap-6 grid-cols-1 md:grid-cols-3">
     <div class="flex flex-col gap-3 items-start p-6 bg-panel border border-line rounded-panel">
@@ -180,7 +242,11 @@ async function connectAccount() {
               </div>
               <p class="mt-1 font-mono text-fg-muted text-xs" :text="`Region: ${acc.region} · Mode: ${acc.allowWriteActions ? 'Read + Gated Write' : 'Read-Only'} · Status: ${acc.status}`"></p>
             </div>
-            <span class="px-2 py-0.5 font-mono text-[11px] text-success bg-success/10 rounded-pill">AES-256-GCM</span>
+            <div class="flex flex-wrap gap-2 items-center">
+              <span class="px-2 py-0.5 font-mono text-[11px] text-success bg-success/10 rounded-pill">AES-256-GCM</span>
+              <button type="button" @click="toggleWriteConsent(acc)" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control" :text="acc.allowWriteActions ? 'Lock Read-Only' : 'Enable Write'"></button>
+              <button type="button" @click="disconnectAccount(acc)" class="px-2.5 py-1 font-medium text-danger text-xs bg-panel hover:bg-danger/10 border border-line rounded-control">Disconnect</button>
+            </div>
           </div>
         </template>
       </div>
@@ -206,6 +272,10 @@ async function connectAccount() {
       <input type="url" placeholder="https://hooks.slack.com/services/..." :value="whUrl()" @input="whUrl.set($event.target.value)" class="md:col-span-5 px-3 py-2 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
       <button type="button" @click="addWebhook()" class="md:col-span-2 px-3 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Add Channel</button>
     </div>
+    <div :show="newSigningSecret() !== ''" class="mb-4 p-3 font-mono text-xs bg-accent-soft/50 border border-accent/40 rounded-control">
+      <p class="font-semibold text-fg-strong">One-Time Webhook HMAC Signing Secret (copy now):</p>
+      <p class="mt-1 text-accent select-all" :text="newSigningSecret()"></p>
+    </div>
     <div class="flex flex-col gap-2">
       <template :for="wh in webhooks()">
         <div class="flex flex-wrap gap-3 items-center justify-between p-3 bg-surface/70 border border-line rounded-control">
@@ -215,6 +285,59 @@ async function connectAccount() {
             <span class="ml-2 font-mono text-[11px] text-fg-muted" :text="wh.targetMasked"></span>
           </div>
           <button type="button" @click="testWebhook(wh.id)" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control">Send Test Alert</button>
+        </div>
+      </template>
+    </div>
+    <div :show="deliveries().length > 0" class="mt-5 pt-4 border-line border-t">
+      <h3 class="mb-2 font-semibold text-fg-strong text-xs tracking-wider uppercase">Recent Webhook Deliveries</h3>
+      <div class="flex flex-col gap-1.5">
+        <template :for="d in deliveries()">
+          <div class="flex flex-wrap gap-3 items-center justify-between px-3 py-2 font-mono text-[11px] bg-surface/60 border border-line rounded-control">
+            <span :class="d.ok ? 'text-success' : 'text-danger'" :text="`HTTP ${d.statusCode} · ${d.ok ? 'OK' : 'FAILED'}`"></span>
+            <span class="text-fg-strong" :text="d.event"></span>
+            <span class="text-fg-muted" :text="`${d.latencyMs}ms · ${d.deliveredAt}`"></span>
+          </div>
+        </template>
+      </div>
+    </div>
+  </div>
+
+  <div class="p-6 bg-panel border border-line rounded-panel">
+    <div class="flex flex-wrap gap-4 items-end justify-between mb-4">
+      <div>
+        <h2 class="font-semibold text-base text-fg-strong">Personal &amp; MCP API Tokens</h2>
+        <p class="mt-0.5 text-fg-muted text-xs">Mint least-privilege Bearer tokens for `buddy`, CI/CD, and the InfraHQ DevOps MCP server. Tokens are stored as SHA-256 hashes and capped to your role.</p>
+      </div>
+      <span :show="tokNotice() !== ''" class="font-mono text-success text-xs" :text="tokNotice()"></span>
+    </div>
+    <div class="grid gap-3 grid-cols-1 md:grid-cols-12 mb-4">
+      <input type="text" placeholder="e.g. Claude Desktop MCP or GitHub CI" :value="tokLabel()" @input="tokLabel.set($event.target.value)" class="md:col-span-5 px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+      <select :value="tokRole()" @change="tokRole.set($event.target.value)" class="md:col-span-3 px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control">
+        <option value="viewer">Viewer (Read-Only)</option>
+        <option value="operator">Operator (Deploy &amp; Ops)</option>
+        <option value="admin">Admin (Provision &amp; Secrets)</option>
+        <option value="owner">Owner (Full Workspace)</option>
+      </select>
+      <select :value="tokExpiry()" @change="tokExpiry.set(Number($event.target.value))" class="md:col-span-2 px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control">
+        <option value="7">7 days</option>
+        <option value="30">30 days</option>
+        <option value="90">90 days</option>
+      </select>
+      <button type="button" @click="createApiToken()" class="md:col-span-2 px-3 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Mint Token</button>
+    </div>
+    <div :show="newPlainToken() !== ''" class="mb-4 p-3 font-mono text-xs bg-success/10 border border-success/40 rounded-control">
+      <p class="font-semibold text-fg-strong">New Bearer Token (copy now; stored as SHA-256 hash):</p>
+      <p class="mt-1 text-success select-all" :text="newPlainToken()"></p>
+    </div>
+    <div class="flex flex-col gap-2">
+      <template :for="tok in tokens()">
+        <div class="flex flex-wrap gap-3 items-center justify-between p-3 bg-surface/70 border border-line rounded-control">
+          <div>
+            <span class="font-semibold text-fg-strong text-xs" :text="tok.label"></span>
+            <span class="ml-2 px-2 py-0.5 font-mono text-[10px] uppercase bg-panel border border-line rounded-pill" :text="tok.role"></span>
+            <span class="ml-2 font-mono text-[11px] text-fg-muted" :text="tok.revokedAt ? 'Revoked' : `Expires ${(tok.expiresAt || '').slice(0, 10)}`"></span>
+          </div>
+          <button type="button" :show="!tok.revokedAt" @click="revokeToken(tok.id)" class="px-2.5 py-1 font-medium text-danger text-xs bg-panel hover:bg-danger/10 border border-line rounded-control">Revoke</button>
         </div>
       </template>
     </div>

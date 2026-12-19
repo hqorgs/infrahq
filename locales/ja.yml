@@ -1,0 +1,19 @@
+app:
+  name: InfraHQ
+  tagline: マルチクラウド・デプロイ、サーバー、サーバーレス、FinOps
+nav:
+  fleet: フリート
+  deploys: デプロイ
+  servers: サーバー
+  ops: 運用とHQ
+  spend: コスト
+  posture: セキュリティ
+  integrations: HQスイート
+  docs: ドキュメント
+actions:
+  deploy: デプロイ
+  rollback: ロールバック
+  refresh: 更新
+  approve: 承認
+  reject: 却下
+  connect_all: HQスタックを一括構築

@@ -1,0 +1,123 @@
+@extends('layouts/dashboard')
+
+<script server>
+const pageTitle = 'Enterprise Governance, Policy-as-Code & OSCAL Compliance'
+const navActive = '/dashboard/governance'
+</script>
+
+<script client>
+const envName = state<'production' | 'staging' | 'preview'>('production')
+const region = state('us-east-1')
+const stagingUsd = state(120)
+const policyResult = state<any>(null)
+
+const secretsProvider = state('1password')
+const syncPlan = state<any>(null)
+
+const licenseResult = state<any>(null)
+
+async function evaluatePolicies() {
+  const res = await fetch('/api/policy/evaluate', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      rules: [
+        { id: 'eu-prod', effect: 'deny', kind: 'require-eu-prod' },
+        { id: 'staging-budget', effect: 'deny', kind: 'max-staging-usd', limitUsd: 150 },
+        { id: 'no-public-db', effect: 'deny', kind: 'no-public-db' },
+      ],
+      environment: envName(),
+      region: region(),
+      estimatedMonthlyUsd: stagingUsd(),
+    }),
+  })
+  const body = await res.json()
+  if (body.ok)
+    policyResult.set(body.data)
+}
+
+async function previewSecretsSync() {
+  const res = await fetch('/api/secrets/sync-plan', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      provider: secretsProvider(),
+      localKeys: ['APP_KEY', 'DATABASE_URL', 'BUGHQ_KEY'],
+      remoteKeys: ['DATABASE_URL', 'BUGHQ_KEY', 'STRIPE_SECRET_KEY', 'COMMSHQ_KEY'],
+      direction: 'two-way',
+    }),
+  })
+  const body = await res.json()
+  if (body.ok)
+    syncPlan.set(body.data)
+}
+
+async function runLicenseAudit() {
+  const res = await fetch('/api/compliance/license-gate', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      packages: [
+        { name: '@stacksjs/orm', license: 'MIT' },
+        { name: 'bun-query-builder', license: 'MIT' },
+        { name: 'legacy-gpl-driver', license: 'GPL-3.0' },
+      ],
+    }),
+  })
+  const body = await res.json()
+  if (body.ok)
+    licenseResult.set(body.data)
+}
+
+onMount(() => {
+  void evaluatePolicies()
+  void previewSecretsSync()
+})
+</script>
+
+@section('content')
+<div class="flex flex-col gap-8">
+  <div class="flex flex-wrap gap-4 items-end justify-between">
+    <a href="/api/compliance/oscal.json" download="infrahq-oscal-assessment.json" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Compliance Export</a>
+  </div>
+
+  <div class="grid gap-6 grid-cols-1 lg:grid-cols-2">
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <h2 class="font-semibold text-fg-strong text-sm">Policy-as-Code Admission Simulator</h2>
+      <div class="flex flex-wrap gap-3 items-end mt-3">
+        <div>
+          <label class="block mb-1 text-fg-muted text-xs">Environment</label>
+          <select :value="envName()" @change="envName.set($event.target.value)" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control">
+            <option value="production">production</option>
+            <option value="staging">staging</option>
+            <option value="preview">preview</option>
+          </select>
+        </div>
+        <div>
+          <label class="block mb-1 text-fg-muted text-xs">Target Region</label>
+          <input type="text" :value="region()" @input="region.set($event.target.value)" class="px-3 py-1.5 w-32 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        </div>
+        <button type="button" @click="evaluatePolicies()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Evaluate Admission</button>
+      </div>
+      <pre :show="policyResult() !== null" class="overflow-x-auto mt-4 p-3 font-mono text-fg text-xs bg-surface border border-line rounded-control" :text="JSON.stringify(policyResult(), null, 2)"></pre>
+    </div>
+
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <h2 class="font-semibold text-fg-strong text-sm">External Secrets Manager 2-Way Sync</h2>
+      <div class="flex flex-wrap gap-3 items-end mt-3">
+        <select :value="secretsProvider()" @change="secretsProvider.set($event.target.value)" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control">
+          <option value="1password">1Password Connect</option>
+          <option value="doppler">Doppler</option>
+          <option value="vault">HashiCorp Vault</option>
+          <option value="aws-secrets-manager">AWS Secrets Manager</option>
+          <option value="infisical">Infisical</option>
+        </select>
+        <button type="button" @click="previewSecretsSync()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Preview Sync Diff</button>
+        <button type="button" @click="runLicenseAudit()" class="px-3.5 py-1.5 font-semibold text-fg-strong text-xs bg-surface border border-line rounded-control">Run SBOM License Gate</button>
+      </div>
+      <pre :show="syncPlan() !== null" class="overflow-x-auto mt-4 p-3 font-mono text-fg text-xs bg-surface border border-line rounded-control" :text="JSON.stringify(syncPlan(), null, 2)"></pre>
+      <pre :show="licenseResult() !== null" class="overflow-x-auto mt-3 p-3 font-mono text-fg text-xs bg-surface border border-line rounded-control" :text="JSON.stringify(licenseResult(), null, 2)"></pre>
+    </div>
+  </div>
+</div>
+@endsection

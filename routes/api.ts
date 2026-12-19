@@ -1,102 +1,355 @@
-import type { StoredAccountRecord, WebhookChannelRecord } from '../app/Support/state-store'
+import type { SupportedCurrency } from '../app/Billing/limits'
+import type { HqServiceSlug, ProviderType, StoredAccountRecord, WebhookChannelRecord } from '../app/Support/state-store'
 import { response, route } from '@stacksjs/router'
 import { INFRA_PLAN_LIST } from '../app/Billing/limits'
-import { compareDatadogMonthlyBill, compareMultiCloudCost, exportSpendCsv, getFleetSnapshot } from '../app/Services/InfraInventoryService'
-import { encryptSecretJson } from '../app/Support/crypto'
+import { getTeamJobsOverview } from '../app/Jobs/JobDispatcher'
+import { computePgTuneConfig } from '../app/Services/CloudRuntimeEngineService'
+import { clusterLogPatterns, diffEnvironmentsSideBySide, evaluatePolicyAdmission, executeGuardedStudioQuery } from '../app/Services/DevDatabaseAndAiService'
+import { estimateRegionCarbonFootprint, planCompetitorMigration, SELF_HOSTED_MARKETPLACE_BLUEPRINTS } from '../app/Services/EnterpriseAndEcosystemService'
+import { provisionSingleHqService } from '../app/Services/HqProvisioningService'
+import { trackOwnUsageEvent } from '../app/Services/SelfTelemetryService'
 import {
+  createStripeCheckoutIntent,
+  enforceWorkspaceQuota,
+  getWorkspaceBillingSnapshot,
+  handleStripeWebhookEvent,
+} from '../app/Services/BillingService'
+import {
+  compareLaravelCloudMonthlyBill,
+  compareVercelMonthlyBill,
+  convertCompetitorConfig,
+} from '../app/Services/ConfigConverterService'
+import {
+  bulkImportDotEnvSecrets,
+  captureFormSubmission,
+  compileEdgeRulesForTarget,
+  createDeployFreeze,
+  createEdgeRule,
+  createOrUpdatePrPreview,
+  createProject,
+  diffProjectSecretsParity,
+  endDeployFreeze,
+  exportProjectDotEnv,
+  getDeploymentHubSnapshot,
+  getSecretHistory,
+  handleGitWebhookPayload,
+  listPendingDeployApprovals,
+  removeProjectSecret,
+  requestDeployApproval,
+  resolveDeployApproval,
+  rollbackDeployment,
+  rollbackSecretVersion,
+  setProjectSecret,
+  teardownPrPreview,
+  testEdgeRuleMatch,
+  triggerDeployment,
+  updateEnvironmentRuntime,
+} from '../app/Services/DeploymentEngineService'
+import {
+  attachSiteToServer,
+  configureServerFirewall,
+  createCronJobWithHeartbeat,
+  createOrUpdateDaemon,
+  getForgeInventory,
+  provisionManagedDatabase,
+  provisionServer,
+  runEncryptedBackup,
+  runSafeRemoteCommand,
+  validateCloudAccountCredentials,
+} from '../app/Services/ForgeServerService'
+import { processInboundHqWebhook } from '../app/Services/HqFederationClient'
+import {
+  buildServiceTopologyGraph,
+  compareDatadogMonthlyBill,
+  compareMultiCloudCost,
+  executeGatedResourceAction,
+  exportSpendCsv,
+  getFleetSnapshot,
+} from '../app/Services/InfraInventoryService'
+import { enrollServerInPrivateMesh } from '../app/Services/MeshNetworkService'
+import {
+  buildCommsHqDnsRecords,
+  buildSoc2EvidenceBundle,
+  connectHqService,
+  diagnoseDeploymentById,
+  enforceBudgetCircuitBreaker,
+  listHqEcosystemCatalog,
+  previewTsCloudPlanDiff,
+} from '../app/Services/ServerlessAndAiService'
+import { mintEphemeralSshCertificate } from '../app/Services/SshExecutorService'
+import { enforceSovereignRegion } from '../app/Services/MigrationAndSecurityGateService'
+import { createEncryptedWebhookChannel, testWebhookChannel } from '../app/Services/WebhookService'
+import { encryptSecretJson, generateId, generateOpaqueToken, hashApiToken } from '../app/Support/crypto'
+import { getRealtimeChannelHistory, subscribeRealtimeChannel } from '../app/Support/realtime-bus'
+import {
+  createTeamInvite,
+  createTeamRecord,
+  deleteStoredAccount,
+  findCronByHeartbeatToken,
+  findProjectByDeployHook,
   getBudgetSettings,
+  getDeployment,
   getOverrideMap,
+  insertAlertRule,
+  insertApiToken,
   insertStoredAccount,
-  insertWebhook,
+  listAlertRules,
+  listApiTokens,
+  listAuditLogs,
+  listCronHeartbeats,
+  listDeployments,
+  listEdgeRules,
+  listEnvSecrets,
+  listFormSubmissions,
+  listMeshPeers,
+  listProjects,
+  listServers,
   listStoredAccounts,
+  listTeamInvites,
+  listTeamMembers,
+  listTeams,
+  listWebhookDeliveries,
   listWebhooks,
-  markWebhookTested,
+  recordAuditLog,
+  recordCronHeartbeat,
+  registerPushToken,
+  removeTeamMember,
+  revokeApiToken,
+  revokeTeamInvite,
   saveBudgetSettings,
   setOverride,
+  updateProjectAddons,
+  updateStoredAccount,
+  updateTeamMemberRole,
+  verifyAuditLogChain,
 } from '../app/Support/state-store'
+import {
+  authorizeRequest,
+  canIssueTokenWith,
+  type InfraPermission,
+  readRequestHeader,
+  verifyOidcWorkloadJwt,
+} from '../app/Support/team-permissions'
 
-route.get('/health', () => response.json({ ok: true, service: 'infrahq', version: '1.0.0-rc.3', storage: 'sqlite-wal' }))
+function readBody(request: any): Record<string, any> {
+  if (typeof request?.all === 'function')
+    return request.all() as Record<string, any>
+  if (request?.jsonBody && typeof request.jsonBody === 'object')
+    return request.jsonBody as Record<string, any>
+  return {}
+}
+
+async function readRawBody(request: any): Promise<string> {
+  if (typeof request?.rawBody === 'string')
+    return request.rawBody
+  if (typeof request?.text === 'function') {
+    try {
+      return await request.text()
+    }
+    catch {
+      // fall back to serialized body
+    }
+  }
+  return JSON.stringify(readBody(request))
+}
+
+function readParam(request: any, key: string): string {
+  return decodeURIComponent(String(request?.param?.(key) || request?.params?.[key] || ''))
+}
+
+function jsonStatus(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8' },
+  })
+}
+
+function guard(request: any, permission: InfraPermission) {
+  const auth = authorizeRequest(request, permission)
+  if (!auth.ok) {
+    return { denied: jsonStatus({ ok: false, error: auth.error }, auth.status) }
+  }
+  return { ctx: auth.ctx }
+}
+
+function computeAdjustedPosture(
+  findings: Array<{ id: string, severity: string, [k: string]: any }>,
+  overrides: Map<string, string>,
+) {
+  const mapped = findings.map(p => ({
+    ...p,
+    status: (overrides.get(p.id) as 'open' | 'fixed' | 'muted' | undefined) ?? 'open',
+  }))
+  const active = mapped.filter(f => f.status === 'open')
+  const crit = active.filter(f => f.severity === 'critical').length
+  const high = active.filter(f => f.severity === 'high').length
+  const score = Math.max(0, 100 - crit * 14 - high * 8 - active.length * 2)
+  return { score, findings: mapped }
+}
+
+// --- Public Health, Plans, Calculators, OpenAPI & LLMs ---
+
+route.get('/health', () => response.json({
+  ok: true,
+  service: 'infrahq',
+  version: '1.0.0-rc.4',
+  storage: 'sqlite-wal',
+  capabilities: ['byoc-forge', 'git-previews', 'vapor-serverless', 'finops-guardrails', 'soc2-posture', 'hq-suite', 'mcp'],
+}))
 
 route.get('/plans', () => response.json({ data: INFRA_PLAN_LIST }))
 
+route.post('/tools/cost-compare', (request: any) => {
+  const body = readBody(request)
+  return response.json({
+    data: compareMultiCloudCost({
+      vcpus: Number(body.vcpus ?? 4),
+      memoryGb: Number(body.memoryGb ?? 16),
+      diskGb: Number(body.diskGb ?? 160),
+      egressTb: Number(body.egressTb ?? 2),
+    }),
+  })
+})
+
+route.post('/tools/datadog-compare', (request: any) => {
+  const body = readBody(request)
+  return response.json({
+    data: compareDatadogMonthlyBill({
+      hosts: Number(body.hosts ?? 15),
+      containers: Number(body.containers ?? 80),
+      logGb: Number(body.logGb ?? 100),
+    }),
+  })
+})
+
+route.post('/tools/vercel-compare', (request: any) => {
+  const body = readBody(request)
+  return response.json({
+    data: compareVercelMonthlyBill({
+      seats: Number(body.seats ?? 6),
+      bandwidthTb: Number(body.bandwidthTb ?? 4),
+      functionGbHours: Number(body.functionGbHours ?? 1500),
+      previewProtection: Boolean(body.previewProtection),
+    }),
+  })
+})
+
+route.post('/tools/laravel-cloud-compare', (request: any) => {
+  const body = readBody(request)
+  return response.json({
+    data: compareLaravelCloudMonthlyBill({
+      environments: Number(body.environments ?? 3),
+      vcpusPerEnv: Number(body.vcpusPerEnv ?? 2),
+      egressTb: Number(body.egressTb ?? 2),
+      managedDbGb: Number(body.managedDbGb ?? 100),
+    }),
+  })
+})
+
+route.post('/tools/convert-config', (request: any) => {
+  const body = readBody(request)
+  const format = String(body.format || 'vercel') as 'vercel' | 'netlify' | 'vapor' | 'fly' | 'render'
+  if (!['vercel', 'netlify', 'vapor', 'fly', 'render'].includes(format)) {
+    return response.json({ ok: false, error: 'Unsupported format. Use vercel, netlify, vapor, fly, or render.' }, 400)
+  }
+  return response.json({
+    ok: true,
+    data: convertCompetitorConfig(format, String(body.content || '')),
+  })
+})
+
+// --- Fleet, Spend, Budgets, Posture & Compliance ---
+
 route.get('/overview', async (request: any) => {
+  const g = guard(request, 'inventory.view')
+  if (g.denied)
+    return g.denied
   const snapshot = await getFleetSnapshot({
+    teamId: g.ctx.teamId,
     provider: request?.get?.('provider') ?? undefined,
     kind: request?.get?.('kind') ?? undefined,
     region: request?.get?.('region') ?? undefined,
     query: request?.get?.('q') ?? undefined,
+    refresh: request?.get?.('refresh') === '1',
   })
-  const alertOverrides = getOverrideMap('alert')
-  const postureOverrides = getOverrideMap('posture')
+  const alertOverrides = getOverrideMap('alert', g.ctx.teamId)
+  const postureOverrides = getOverrideMap('posture', g.ctx.teamId)
   const alerts = snapshot.alerts.map(a => ({
     ...a,
     status: (alertOverrides.get(a.id) as 'open' | 'acknowledged' | 'resolved' | undefined) ?? a.status,
   }))
-  const posture = snapshot.posture.map(p => ({
-    ...p,
-    status: (postureOverrides.get(p.id) as 'open' | 'fixed' | 'muted' | undefined) ?? 'open',
-  }))
-  const activePosture = posture.filter(p => p.status === 'open')
-  const crit = activePosture.filter(p => p.severity === 'critical').length
-  const high = activePosture.filter(p => p.severity === 'high').length
-  const postureScore = Math.max(0, 100 - crit * 14 - high * 8 - activePosture.length * 2)
+  const { score: postureScore, findings: posture } = computeAdjustedPosture(snapshot.posture, postureOverrides)
+  const budget = getBudgetSettings(g.ctx.teamId)
+  const deployHub = getDeploymentHubSnapshot(g.ctx.teamId)
+  const forge = getForgeInventory(g.ctx.teamId)
   return response.json({
     data: {
       ...snapshot,
       alerts,
       posture,
-      budget: getBudgetSettings(),
+      budget,
+      deployments: deployHub.deployments.slice(0, 10),
+      projects: deployHub.projects,
+      servers: forge.servers,
+      activeFreeze: deployHub.activeFreeze,
+      hqConnections: listHqEcosystemCatalog(g.ctx.teamId),
       totals: {
         ...snapshot.totals,
         postureScore,
         openAlerts: alerts.filter(a => a.status === 'open').length,
+        projects: deployHub.projects.length,
+        deployments: deployHub.deployments.length,
+        servers: forge.servers.length,
       },
     },
   })
 })
 
 route.get('/resources', async (request: any) => {
+  const g = guard(request, 'inventory.view')
+  if (g.denied)
+    return g.denied
   const snapshot = await getFleetSnapshot({
+    teamId: g.ctx.teamId,
     provider: request?.get?.('provider') ?? undefined,
     kind: request?.get?.('kind') ?? undefined,
     region: request?.get?.('region') ?? undefined,
     query: request?.get?.('q') ?? undefined,
+    refresh: request?.get?.('refresh') === '1',
   })
   return response.json({ data: snapshot.resources, total: snapshot.resources.length })
 })
 
 route.post('/resources/{id}/action', async (request: any) => {
-  const id = decodeURIComponent(String(request?.param?.('id') || request?.params?.id || ''))
-  const body = (typeof request?.all === 'function' ? request.all() : {}) as Record<string, any>
+  const body = readBody(request)
   const action = String(body.action || 'healthcheck')
   if (!['healthcheck', 'snapshot', 'reboot'].includes(action)) {
     return response.json({ ok: false, error: 'Allowed actions: healthcheck, snapshot, reboot' }, 400)
   }
-  const snap = await getFleetSnapshot()
-  const node = snap.resources.find(r => r.id === id)
-  return response.json({
-    ok: true,
-    receipt: {
-      id: `act-${Date.now().toString(36)}`,
-      resourceId: id,
-      resourceName: node?.name || id,
-      action,
-      rbacScope: action === 'healthcheck' ? 'team:owner,admin,operator,viewer' : 'team:owner,admin,operator',
-      latencyMs: 18 + Math.floor(Math.random() * 24),
-      status: action === 'healthcheck' ? 'healthy' : 'queued',
-      executedAt: new Date().toISOString(),
-    },
-  })
+  const g = guard(request, action === 'healthcheck' ? 'inventory.view' : 'resources.operate')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id')
+  const res = await executeGatedResourceAction(id, action as 'healthcheck' | 'snapshot' | 'reboot', g.ctx)
+  if (!res.ok)
+    return jsonStatus({ ok: false, error: res.error }, res.status)
+  return response.json(res)
 })
 
-route.get('/spend', async () => {
-  const snapshot = await getFleetSnapshot()
+route.get('/spend', async (request: any) => {
+  const g = guard(request, 'spend.view')
+  if (g.denied)
+    return g.denied
+  const snapshot = await getFleetSnapshot({ teamId: g.ctx.teamId })
+  const budget = getBudgetSettings(g.ctx.teamId)
+  const breaker = enforceBudgetCircuitBreaker(snapshot.totals.projectedSpendCents, g.ctx.teamId)
   return response.json({
     data: {
       mtdSpendCents: snapshot.totals.mtdSpendCents,
       projectedSpendCents: snapshot.totals.projectedSpendCents,
       potentialSavingsCents: snapshot.totals.potentialSavingsCents,
-      budget: getBudgetSettings(),
+      budget,
+      circuitBreaker: breaker,
       byProvider: snapshot.byProvider,
       services: snapshot.spend,
       daily: snapshot.dailySpend,
@@ -104,21 +357,43 @@ route.get('/spend', async () => {
   })
 })
 
-route.get('/budgets', () => response.json({ data: getBudgetSettings() }))
+route.get('/budgets', (request: any) => {
+  const g = guard(request, 'spend.view')
+  if (g.denied)
+    return g.denied
+  return response.json({ data: getBudgetSettings(g.ctx.teamId) })
+})
 
 route.post('/budgets', (request: any) => {
-  const body = (typeof request?.all === 'function' ? request.all() : {}) as Record<string, any>
-  const cur = getBudgetSettings()
-  const next = {
-    monthlyBudgetUsd: Math.max(50, Math.min(500_000, Number(body.monthlyBudgetUsd ?? cur.monthlyBudgetUsd))),
-    budgetAlertPct: Math.max(25, Math.min(100, Number(body.budgetAlertPct ?? cur.budgetAlertPct))),
-  }
-  saveBudgetSettings(next)
+  const g = guard(request, 'alerts.manage')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  const cur = getBudgetSettings(g.ctx.teamId)
+  const next = saveBudgetSettings({
+    monthlyBudgetUsd: Number(body.monthlyBudgetUsd ?? cur.monthlyBudgetUsd),
+    budgetAlertPct: Number(body.budgetAlertPct ?? cur.budgetAlertPct),
+    hardCapEnabled: body.hardCapEnabled !== undefined ? Boolean(body.hardCapEnabled) : cur.hardCapEnabled,
+    autoHibernateOnCap: body.autoHibernateOnCap !== undefined ? Boolean(body.autoHibernateOnCap) : cur.autoHibernateOnCap,
+    currency: body.currency === 'EUR' || body.currency === 'GBP' || body.currency === 'USD' ? body.currency : cur.currency,
+  }, g.ctx.teamId)
+  recordAuditLog({
+    teamId: g.ctx.teamId,
+    actor: g.ctx.actorEmail,
+    role: g.ctx.role,
+    action: 'budget.updated',
+    targetType: 'budget',
+    targetId: g.ctx.teamId,
+    metadata: { ...next },
+  })
   return response.json({ ok: true, data: next })
 })
 
-route.get('/export/spend.csv', async () => {
-  const snapshot = await getFleetSnapshot()
+route.get('/export/spend.csv', async (request: any) => {
+  const g = guard(request, 'spend.view')
+  if (g.denied)
+    return g.denied
+  const snapshot = await getFleetSnapshot({ teamId: g.ctx.teamId })
   return new Response(exportSpendCsv(snapshot), {
     status: 200,
     headers: {
@@ -128,48 +403,54 @@ route.get('/export/spend.csv', async () => {
   })
 })
 
-route.get('/posture', async () => {
-  const snapshot = await getFleetSnapshot()
-  const overrides = getOverrideMap('posture')
-  const findings = snapshot.posture.map(p => ({
-    ...p,
-    status: (overrides.get(p.id) as 'open' | 'fixed' | 'muted' | undefined) ?? 'open',
-  }))
-  const active = findings.filter(f => f.status === 'open')
-  const crit = active.filter(f => f.severity === 'critical').length
-  const high = active.filter(f => f.severity === 'high').length
-  const score = Math.max(0, 100 - crit * 14 - high * 8 - active.length * 2)
+route.get('/posture', async (request: any) => {
+  const g = guard(request, 'posture.view')
+  if (g.denied)
+    return g.denied
+  const snapshot = await getFleetSnapshot({ teamId: g.ctx.teamId })
+  const overrides = getOverrideMap('posture', g.ctx.teamId)
+  const { score, findings } = computeAdjustedPosture(snapshot.posture, overrides)
   return response.json({ data: { score, findings } })
 })
 
 route.post('/posture/{id}/status', async (request: any) => {
-  const id = decodeURIComponent(String(request?.param?.('id') || request?.params?.id || ''))
-  const body = (typeof request?.all === 'function' ? request.all() : {}) as Record<string, any>
+  const g = guard(request, 'incidents.manage')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id')
+  const body = readBody(request)
   const status = String(body.status || 'fixed') as 'open' | 'fixed' | 'muted'
   if (!['open', 'fixed', 'muted'].includes(status)) {
     return response.json({ ok: false, error: 'Invalid status' }, 400)
   }
-  setOverride('posture', id, status)
-  const snapshot = await getFleetSnapshot()
-  const overrides = getOverrideMap('posture')
-  const active = snapshot.posture.filter(p => (overrides.get(p.id) ?? 'open') === 'open')
-  const crit = active.filter(f => f.severity === 'critical').length
-  const high = active.filter(f => f.severity === 'high').length
-  const score = Math.max(0, 100 - crit * 14 - high * 8 - active.length * 2)
+  setOverride('posture', id, status, g.ctx.teamId)
+  recordAuditLog({
+    teamId: g.ctx.teamId,
+    actor: g.ctx.actorEmail,
+    role: g.ctx.role,
+    action: 'posture.status_changed',
+    targetType: 'posture_finding',
+    targetId: id,
+    metadata: { status },
+  })
+  const snapshot = await getFleetSnapshot({ teamId: g.ctx.teamId })
+  const overrides = getOverrideMap('posture', g.ctx.teamId)
+  const { score } = computeAdjustedPosture(snapshot.posture, overrides)
   return response.json({ ok: true, id, status, score })
 })
 
-route.get('/export/posture.json', async () => {
-  const snapshot = await getFleetSnapshot()
-  const overrides = getOverrideMap('posture')
-  const findings = snapshot.posture.map(p => ({
-    ...p,
-    status: overrides.get(p.id) ?? 'open',
-  }))
+route.get('/export/posture.json', async (request: any) => {
+  const g = guard(request, 'posture.view')
+  if (g.denied)
+    return g.denied
+  const snapshot = await getFleetSnapshot({ teamId: g.ctx.teamId })
+  const overrides = getOverrideMap('posture', g.ctx.teamId)
+  const { score, findings } = computeAdjustedPosture(snapshot.posture, overrides)
   return new Response(JSON.stringify({
     exportedAt: new Date().toISOString(),
     service: 'InfraHQ',
-    score: snapshot.totals.postureScore,
+    teamId: g.ctx.teamId,
+    score,
     findings,
   }, null, 2), {
     status: 200,
@@ -180,51 +461,122 @@ route.get('/export/posture.json', async () => {
   })
 })
 
-route.get('/alerts', async () => {
-  const snapshot = await getFleetSnapshot()
-  const overrides = getOverrideMap('alert')
+route.get('/export/compliance.json', async (request: any) => {
+  const g = guard(request, 'audit.view')
+  if (g.denied)
+    return g.denied
+  const snapshot = await getFleetSnapshot({ teamId: g.ctx.teamId })
+  const overrides = getOverrideMap('posture', g.ctx.teamId)
+  const { score, findings } = computeAdjustedPosture(snapshot.posture, overrides)
+  const bundle = buildSoc2EvidenceBundle(score, findings, g.ctx.teamId)
+  return new Response(JSON.stringify(bundle, null, 2), {
+    status: 200,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'content-disposition': 'attachment; filename="infrahq-soc2-evidence-bundle.json"',
+    },
+  })
+})
+
+route.get('/alerts', async (request: any) => {
+  const g = guard(request, 'alerts.view')
+  if (g.denied)
+    return g.denied
+  const snapshot = await getFleetSnapshot({ teamId: g.ctx.teamId })
+  const overrides = getOverrideMap('alert', g.ctx.teamId)
   const alerts = snapshot.alerts.map(a => ({
     ...a,
     status: (overrides.get(a.id) as 'open' | 'acknowledged' | 'resolved' | undefined) ?? a.status,
   }))
-  return response.json({ data: alerts })
+  return response.json({ data: alerts, rules: listAlertRules(g.ctx.teamId) })
+})
+
+route.post('/alert-rules', (request: any) => {
+  const g = guard(request, 'alerts.manage')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  const rule = {
+    id: `rule-${Date.now().toString(36)}`,
+    teamId: g.ctx.teamId,
+    name: String(body.name || 'Custom Threshold Alert').trim(),
+    provider: String(body.provider || 'all'),
+    metric: String(body.metric || 'cpu_pct'),
+    operator: (['gt', 'lt', 'gte', 'lte'].includes(String(body.operator)) ? String(body.operator) : 'gt') as 'gt' | 'lt' | 'gte' | 'lte',
+    threshold: Number(body.threshold ?? 85),
+    windowMinutes: Math.max(1, Number(body.windowMinutes ?? 5)),
+    enabled: body.enabled !== false,
+    createdAt: new Date().toISOString(),
+  }
+  insertAlertRule(rule)
+  return response.json({ ok: true, data: rule }, 201)
 })
 
 route.post('/alerts/{id}/ack', (request: any) => {
-  const id = String(request?.param?.('id') || request?.params?.id || 'inc-101')
-  setOverride('alert', id, 'acknowledged')
+  const g = guard(request, 'incidents.manage')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id') || 'inc-101'
+  setOverride('alert', id, 'acknowledged', g.ctx.teamId)
+  recordAuditLog({ teamId: g.ctx.teamId, actor: g.ctx.actorEmail, role: g.ctx.role, action: 'alert.acknowledged', targetType: 'incident', targetId: id, metadata: {} })
   return response.json({ ok: true, id, status: 'acknowledged' })
 })
 
 route.post('/alerts/{id}/resolve', (request: any) => {
-  const id = String(request?.param?.('id') || request?.params?.id || 'inc-101')
-  setOverride('alert', id, 'resolved')
+  const g = guard(request, 'incidents.manage')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id') || 'inc-101'
+  setOverride('alert', id, 'resolved', g.ctx.teamId)
+  recordAuditLog({ teamId: g.ctx.teamId, actor: g.ctx.actorEmail, role: g.ctx.role, action: 'alert.resolved', targetType: 'incident', targetId: id, metadata: {} })
   return response.json({ ok: true, id, status: 'resolved' })
 })
 
-route.get('/accounts', () => response.json({
-  data: listStoredAccounts().map(acc => ({
-    id: acc.id,
-    provider: acc.provider,
-    label: acc.label,
-    region: acc.region,
-    allowWriteActions: acc.allowWriteActions,
-    status: acc.status,
-    createdAt: acc.createdAt,
-  })),
-}))
+// --- Cloud Accounts, Webhooks, Tokens & Audit Trail ---
+
+route.get('/accounts', (request: any) => {
+  const g = guard(request, 'inventory.view')
+  if (g.denied)
+    return g.denied
+  return response.json({
+    data: listStoredAccounts(g.ctx.teamId).map(acc => ({
+      id: acc.id,
+      provider: acc.provider,
+      label: acc.label,
+      region: acc.region,
+      allowWriteActions: acc.allowWriteActions,
+      status: acc.status,
+      lastSyncedAt: acc.lastSyncedAt,
+      createdAt: acc.createdAt,
+    })),
+  })
+})
 
 route.post('/accounts', (request: any) => {
-  const body = (typeof request?.all === 'function' ? request.all() : {}) as Record<string, any>
-  const provider = String(body.provider || 'hetzner') as StoredAccountRecord['provider']
+  const g = guard(request, 'accounts.manage')
+  if (g.denied)
+    return g.denied
+  const quota = enforceWorkspaceQuota(g.ctx.teamId, 'cloudAccounts')
+  if (!quota.allowed)
+    return response.json({ ok: false, error: quota.error, upgradeUrl: quota.upgradeUrl }, 402)
+
+  const body = readBody(request)
+  const provider = String(body.provider || 'hetzner') as ProviderType
   const label = String(body.label || body.name || `${provider}-account`).trim()
   const region = String(body.region || (provider === 'hetzner' ? 'fsn1' : provider === 'gcp' ? 'us-central1' : 'us-east-1'))
+  const rawCredential = String(body.credential || '').trim()
+  const credCheck = validateCloudAccountCredentials(provider, rawCredential)
+  if (!credCheck.ok)
+    return response.json({ ok: false, error: credCheck.error }, 400)
+
   const encryptedCreds = encryptSecretJson({
     provider,
-    credential: String(body.credential || 'read-only-placeholder'),
+    credentialType: credCheck.credentialType,
+    credential: rawCredential,
   })
   const account: StoredAccountRecord = {
-    id: `acc-${provider}-${Date.now()}`,
+    id: generateId(`acc-${provider}`),
+    teamId: g.ctx.teamId,
     provider,
     label,
     region,
@@ -234,6 +586,15 @@ route.post('/accounts', (request: any) => {
     createdAt: new Date().toISOString(),
   }
   insertStoredAccount(account)
+  recordAuditLog({
+    teamId: g.ctx.teamId,
+    actor: g.ctx.actorEmail,
+    role: g.ctx.role,
+    action: 'account.connected',
+    targetType: 'cloud_account',
+    targetId: account.id,
+    metadata: { provider: account.provider, label: account.label, credentialType: credCheck.credentialType, allowWriteActions: account.allowWriteActions },
+  })
   return response.json({
     ok: true,
     data: {
@@ -246,106 +607,1318 @@ route.post('/accounts', (request: any) => {
       createdAt: account.createdAt,
     },
   }, 201)
+}).rateLimit(20, 'minute')
+
+route.patch('/accounts/{id}', (request: any) => {
+  const g = guard(request, 'accounts.manage')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id')
+  const body = readBody(request)
+  const updated = updateStoredAccount(id, g.ctx.teamId, {
+    allowWriteActions: body.allowWriteActions !== undefined ? Boolean(body.allowWriteActions) : undefined,
+    status: body.status,
+  })
+  if (!updated)
+    return response.json({ ok: false, error: 'Account not found' }, 404)
+  recordAuditLog({
+    teamId: g.ctx.teamId,
+    actor: g.ctx.actorEmail,
+    role: g.ctx.role,
+    action: 'account.updated',
+    targetType: 'cloud_account',
+    targetId: id,
+    metadata: { allowWriteActions: body.allowWriteActions },
+  })
+  return response.json({ ok: true, id })
 })
 
-route.get('/webhooks', () => response.json({ data: listWebhooks() }))
+route.delete('/accounts/{id}', (request: any) => {
+  const g = guard(request, 'accounts.manage')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id')
+  const deleted = deleteStoredAccount(id, g.ctx.teamId)
+  if (!deleted)
+    return response.json({ ok: false, error: 'Account not found' }, 404)
+  recordAuditLog({ teamId: g.ctx.teamId, actor: g.ctx.actorEmail, role: g.ctx.role, action: 'account.deleted', targetType: 'cloud_account', targetId: id, metadata: {} })
+  return response.json({ ok: true, id })
+})
+
+route.get('/webhooks', (request: any) => {
+  const g = guard(request, 'alerts.view')
+  if (g.denied)
+    return g.denied
+  return response.json({
+    data: listWebhooks(g.ctx.teamId).map(wh => ({
+      id: wh.id,
+      teamId: wh.teamId,
+      channel: wh.channel,
+      label: wh.label,
+      targetMasked: wh.targetMasked,
+      events: wh.events,
+      lastTestedAt: wh.lastTestedAt,
+      lastStatus: wh.lastStatus,
+    })),
+    deliveries: listWebhookDeliveries(g.ctx.teamId, 20),
+  })
+})
 
 route.post('/webhooks', (request: any) => {
-  const body = (typeof request?.all === 'function' ? request.all() : {}) as Record<string, any>
-  const channel = String(body.channel || 'slack') as WebhookChannelRecord['channel']
-  const label = String(body.label || `#${channel}-alerts`).trim()
-  const url = String(body.url || '').trim()
-  if (!url.startsWith('https://')) {
-    return response.json({ ok: false, error: 'Webhook URL must use https://' }, 400)
-  }
-  const masked = `${url.slice(0, Math.min(34, url.length))}***`
-  const item: WebhookChannelRecord = {
-    id: `wh-${Date.now().toString(36)}`,
-    channel,
-    label,
-    targetMasked: masked,
-    events: Array.isArray(body.events) && body.events.length ? body.events.map(String) : ['alert.critical', 'budget.80pct'],
-  }
-  insertWebhook(item)
-  return response.json({ ok: true, data: item }, 201)
+  const g = guard(request, 'alerts.manage')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  const created = createEncryptedWebhookChannel({
+    channel: String(body.channel || 'slack') as WebhookChannelRecord['channel'],
+    label: body.label ? String(body.label) : undefined,
+    url: String(body.url || ''),
+    events: Array.isArray(body.events) ? body.events.map(String) : undefined,
+  }, g.ctx)
+  if (!created.ok)
+    return response.json({ ok: false, error: created.error }, 400)
+  return response.json({ ok: true, data: created.data, signingSecret: created.signingSecret }, 201)
 })
 
-route.post('/webhooks/{id}/test', (request: any) => {
-  const id = String(request?.param?.('id') || request?.params?.id || '')
-  const deliveredAt = new Date().toISOString()
-  if (!markWebhookTested(id, deliveredAt)) {
-    return response.json({ ok: false, error: 'Webhook not found' }, 404)
-  }
-  return response.json({ ok: true, id, deliveredAt })
+route.post('/webhooks/{id}/test', async (request: any) => {
+  const g = guard(request, 'alerts.manage')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id')
+  const result = await testWebhookChannel(id, g.ctx)
+  if (!result.ok)
+    return jsonStatus({ ok: false, error: result.error }, result.status)
+  return response.json({ ok: true, id, deliveredAt: result.delivery.deliveredAt, delivery: result.delivery })
 })
 
-route.post('/tools/cost-compare', async (request: any) => {
-  const body = (typeof request?.all === 'function' ? request.all() : {}) as Record<string, unknown>
-  const estimates = compareMultiCloudCost({
-    vcpus: Number(body.vcpus ?? 4),
-    memoryGb: Number(body.memoryGb ?? 16),
-    diskGb: Number(body.diskGb ?? 160),
-    egressTb: Number(body.egressTb ?? 2),
+route.get('/tokens', (request: any) => {
+  const g = guard(request, 'keys.manage')
+  if (g.denied)
+    return g.denied
+  return response.json({ data: listApiTokens(g.ctx.teamId) })
+})
+
+route.post('/tokens', (request: any) => {
+  const g = guard(request, 'keys.manage')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  const requestedRole = String(body.role || 'operator')
+  const requestedScopes = Array.isArray(body.scopes) && body.scopes.length ? body.scopes.map(String) : ['*']
+  const escalationCheck = canIssueTokenWith(g.ctx, requestedRole, requestedScopes)
+  if (!escalationCheck.ok)
+    return response.json({ ok: false, error: escalationCheck.error }, 403)
+
+  const plainToken = generateOpaqueToken('ihq_pat')
+  const id = generateId('tok')
+  const expiresAt = new Date(Date.now() + Math.min(90, Math.max(1, Number(body.expiryDays ?? 90))) * 86_400_000).toISOString()
+  insertApiToken({
+    id,
+    teamId: g.ctx.teamId,
+    label: String(body.label || 'CLI / MCP Token').trim(),
+    tokenHash: hashApiToken(plainToken),
+    role: escalationCheck.role,
+    scopes: escalationCheck.scopes,
+    expiresAt,
+    createdAt: new Date().toISOString(),
   })
-  return response.json({ data: estimates })
+  recordAuditLog({ teamId: g.ctx.teamId, actor: g.ctx.actorEmail, role: g.ctx.role, action: 'token.created', targetType: 'api_token', targetId: id, metadata: { role: escalationCheck.role, scopes: escalationCheck.scopes, expiresAt } })
+  return response.json({ ok: true, id, token: plainToken, role: escalationCheck.role, scopes: escalationCheck.scopes, expiresAt }, 201)
+}).rateLimit(20, 'minute')
+
+route.delete('/tokens/{id}', (request: any) => {
+  const g = guard(request, 'keys.manage')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id')
+  if (!revokeApiToken(id, g.ctx.teamId))
+    return response.json({ ok: false, error: 'Token not found' }, 404)
+  return response.json({ ok: true, id })
 })
 
-route.post('/tools/datadog-compare', (request: any) => {
-  const body = (typeof request?.all === 'function' ? request.all() : {}) as Record<string, unknown>
+route.get('/audit', (request: any) => {
+  const g = guard(request, 'audit.view')
+  if (g.denied)
+    return g.denied
   return response.json({
-    data: compareDatadogMonthlyBill({
-      hosts: Number(body.hosts ?? 15),
-      containers: Number(body.containers ?? 80),
-      logGb: Number(body.logGb ?? 100),
-    }),
+    data: listAuditLogs(g.ctx.teamId, 100),
+    chain: verifyAuditLogChain(g.ctx.teamId),
   })
 })
+
+route.get('/audit/verify', (request: any) => {
+  const g = guard(request, 'audit.view')
+  if (g.denied)
+    return g.denied
+  return response.json({ ok: true, data: verifyAuditLogChain(g.ctx.teamId) })
+})
+
+// --- Forge BYOC Servers, Sites, Daemons, Crons, Databases & Backups ---
+
+route.get('/forge', (request: any) => {
+  const g = guard(request, 'servers.view')
+  if (g.denied)
+    return g.denied
+  return response.json({ data: getForgeInventory(g.ctx.teamId) })
+})
+
+route.post('/servers', (request: any) => {
+  const g = guard(request, 'servers.provision')
+  if (g.denied)
+    return g.denied
+  const quota = enforceWorkspaceQuota(g.ctx.teamId, 'servers')
+  if (!quota.allowed)
+    return response.json({ ok: false, error: quota.error, upgradeUrl: quota.upgradeUrl }, 402)
+  const body = readBody(request)
+  if (!body.name)
+    return response.json({ ok: false, error: 'Server name is required' }, 400)
+  const targetRegion = String(body.region || 'fsn1')
+  const sovCheck = enforceSovereignRegion(g.ctx.teamId, targetRegion)
+  if (!sovCheck.allowed)
+    return response.json({ ok: false, error: sovCheck.error }, 403)
+  const result = provisionServer({
+    name: String(body.name),
+    provider: (body.provider || 'hetzner') as ProviderType,
+    region: String(body.region || 'fsn1'),
+    instanceType: body.instanceType ? String(body.instanceType) : undefined,
+    vcpus: body.vcpus !== undefined ? Number(body.vcpus) : undefined,
+    memoryGb: body.memoryGb !== undefined ? Number(body.memoryGb) : undefined,
+    diskGb: body.diskGb !== undefined ? Number(body.diskGb) : undefined,
+    ipv4: body.ipv4 ? String(body.ipv4) : undefined,
+    proxyEngine: body.proxyEngine || 'rpx',
+    autoSleepCron: body.autoSleepCron ? String(body.autoSleepCron) : undefined,
+  }, g.ctx)
+  return response.json({ ok: true, data: result }, 201)
+}).rateLimit(15, 'minute')
+
+route.post('/servers/{id}/sites', (request: any) => {
+  const g = guard(request, 'servers.operate')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id')
+  const body = readBody(request)
+  if (!body.domain)
+    return response.json({ ok: false, error: 'Domain is required' }, 400)
+  try {
+    const result = attachSiteToServer(id, {
+      domain: String(body.domain),
+      projectId: body.projectId ? String(body.projectId) : undefined,
+      proxyEngine: body.proxyEngine,
+      sslMode: body.sslMode,
+    }, g.ctx)
+    return response.json({ ok: true, data: result }, 201)
+  }
+  catch (err: any) {
+    return response.json({ ok: false, error: err?.message || 'Could not attach site' }, 404)
+  }
+})
+
+route.post('/servers/{id}/daemons', (request: any) => {
+  const g = guard(request, 'servers.operate')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id')
+  const body = readBody(request)
+  if (!body.name || !body.command)
+    return response.json({ ok: false, error: 'Daemon name and command are required' }, 400)
+  try {
+    const result = createOrUpdateDaemon(id, {
+      name: String(body.name),
+      command: String(body.command),
+      replicas: body.replicas !== undefined ? Number(body.replicas) : undefined,
+      memoryHighMb: body.memoryHighMb !== undefined ? Number(body.memoryHighMb) : undefined,
+      memoryMaxMb: body.memoryMaxMb !== undefined ? Number(body.memoryMaxMb) : undefined,
+    }, g.ctx)
+    return response.json({ ok: true, data: result }, 201)
+  }
+  catch (err: any) {
+    return response.json({ ok: false, error: err?.message || 'Could not create daemon' }, 404)
+  }
+})
+
+route.post('/servers/{id}/firewall', (request: any) => {
+  const g = guard(request, 'waf.manage')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id')
+  const body = readBody(request)
+  const ports = Array.isArray(body.ports) ? body.ports.map(Number) : [22, 80, 443]
+  const res = configureServerFirewall(id, ports, g.ctx)
+  if (!res.ok)
+    return response.json(res, 404)
+  return response.json(res)
+})
+
+route.post('/servers/{id}/command', (request: any) => {
+  const g = guard(request, 'servers.ssh')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id')
+  const body = readBody(request)
+  const res = runSafeRemoteCommand(id, String(body.command || ''), g.ctx)
+  if (!res.ok)
+    return response.json(res, 400)
+  return response.json(res)
+})
+
+route.post('/crons', (request: any) => {
+  const g = guard(request, 'servers.operate')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  if (!body.name || !body.schedule || !body.command)
+    return response.json({ ok: false, error: 'name, schedule, and command are required' }, 400)
+  const res = createCronJobWithHeartbeat({
+    serverId: body.serverId ? String(body.serverId) : undefined,
+    environmentId: body.environmentId ? String(body.environmentId) : undefined,
+    name: String(body.name),
+    schedule: String(body.schedule),
+    command: String(body.command),
+    attachStatusHq: body.attachStatusHq !== false,
+  }, g.ctx)
+  return response.json({ ok: true, data: res }, 201)
+})
+
+route.post('/databases', (request: any) => {
+  const g = guard(request, 'databases.manage')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  if (!body.name)
+    return response.json({ ok: false, error: 'Database name is required' }, 400)
+  const db = provisionManagedDatabase({
+    name: String(body.name),
+    provider: (body.provider || 'hetzner') as ProviderType,
+    engine: body.engine || 'postgres',
+    version: body.version ? String(body.version) : undefined,
+    region: String(body.region || 'fsn1'),
+    tier: body.tier ? String(body.tier) : undefined,
+    sizeGb: body.sizeGb !== undefined ? Number(body.sizeGb) : undefined,
+    parentDbId: body.parentDbId ? String(body.parentDbId) : undefined,
+    branchName: body.branchName ? String(body.branchName) : undefined,
+  }, g.ctx)
+  return response.json({ ok: true, data: db }, 201)
+})
+
+route.post('/backups', (request: any) => {
+  const g = guard(request, 'backups.manage')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  const snap = runEncryptedBackup({
+    targetType: body.targetType === 'server' ? 'server' : 'database',
+    targetId: String(body.targetId || 'db-pg-primary'),
+    targetName: String(body.targetName || 'stacks-pg-primary'),
+    destination: body.destination || 'r2',
+    verifyRestore: body.verifyRestore !== false,
+  }, g.ctx)
+  return response.json({ ok: true, data: snap }, 201)
+})
+
+// --- Vercel/Netlify Git Projects, Previews, Deployments, SSE Logs, Secrets, Edge & Freezes ---
+
+route.get('/deployments-hub', (request: any) => {
+  const g = guard(request, 'deployments.view')
+  if (g.denied)
+    return g.denied
+  return response.json({ data: getDeploymentHubSnapshot(g.ctx.teamId) })
+})
+
+route.get('/projects', (request: any) => {
+  const g = guard(request, 'deployments.view')
+  if (g.denied)
+    return g.denied
+  return response.json({ data: listProjects(g.ctx.teamId) })
+})
+
+route.post('/projects', (request: any) => {
+  const g = guard(request, 'deployments.create')
+  if (g.denied)
+    return g.denied
+  const quota = enforceWorkspaceQuota(g.ctx.teamId, 'projects')
+  if (!quota.allowed)
+    return response.json({ ok: false, error: quota.error, upgradeUrl: quota.upgradeUrl }, 402)
+  const body = readBody(request)
+  if (!body.name || !body.repoUrl)
+    return response.json({ ok: false, error: 'Project name and repoUrl are required' }, 400)
+  const created = createProject({
+    name: String(body.name),
+    slug: body.slug ? String(body.slug) : undefined,
+    repoUrl: String(body.repoUrl),
+    gitProvider: body.gitProvider || 'github',
+    defaultBranch: body.defaultBranch ? String(body.defaultBranch) : undefined,
+    framework: body.framework || 'stacks',
+    deployTarget: body.deployTarget || 'vps',
+    provider: (body.provider || 'hetzner') as ProviderType,
+    region: body.region ? String(body.region) : undefined,
+    customDomain: body.customDomain ? String(body.customDomain) : undefined,
+    hqAddons: Array.isArray(body.hqAddons) ? body.hqAddons.map(String) : undefined,
+  }, g.ctx)
+  return response.json({ ok: true, data: created }, 201)
+}).rateLimit(20, 'minute')
+
+route.patch('/projects/{id}/addons', (request: any) => {
+  const g = guard(request, 'integrations.manage')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id')
+  const body = readBody(request)
+  const addons = Array.isArray(body.addons) ? body.addons.map(String) : []
+  if (!updateProjectAddons(id, addons, g.ctx.teamId))
+    return response.json({ ok: false, error: 'Project not found' }, 404)
+  return response.json({ ok: true, id, addons })
+})
+
+route.get('/deployments', (request: any) => {
+  const g = guard(request, 'deployments.view')
+  if (g.denied)
+    return g.denied
+  const projectId = request?.get?.('projectId') ?? undefined
+  return response.json({ data: listDeployments(g.ctx.teamId, projectId, 50) })
+})
+
+route.post('/deployments', (request: any) => {
+  const g = guard(request, 'deployments.create')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  if (!body.projectId)
+    return response.json({ ok: false, error: 'projectId is required' }, 400)
+  const res = triggerDeployment({
+    projectId: String(body.projectId),
+    environmentId: body.environmentId ? String(body.environmentId) : undefined,
+    branch: body.branch ? String(body.branch) : undefined,
+    commitSha: body.commitSha ? String(body.commitSha) : undefined,
+    commitMessage: body.commitMessage ? String(body.commitMessage) : undefined,
+    canaryPct: body.canaryPct !== undefined ? Number(body.canaryPct) : undefined,
+    breakGlassReason: body.breakGlassReason ? String(body.breakGlassReason) : undefined,
+  }, g.ctx)
+  if (!res.ok)
+    return jsonStatus({ ok: false, error: res.error, freeze: res.freeze }, res.status)
+  return response.json(res, 201)
+})
+
+route.post('/deployments/{id}/rollback', (request: any) => {
+  const g = guard(request, 'deployments.rollback')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id')
+  const body = readBody(request)
+  const res = rollbackDeployment(id, g.ctx, body.reason ? String(body.reason) : undefined)
+  if (!res.ok)
+    return jsonStatus({ ok: false, error: res.error }, res.status)
+  return response.json(res)
+})
+
+route.get('/deployments/{id}/diagnose', (request: any) => {
+  const g = guard(request, 'deployments.view')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id')
+  const diag = diagnoseDeploymentById(id, g.ctx.teamId)
+  if (!diag)
+    return response.json({ ok: false, error: 'Deployment not found' }, 404)
+  return response.json({ ok: true, data: diag })
+})
+
+route.get('/deployments/{id}/logs/stream', (request: any) => {
+  const g = guard(request, 'deployments.view')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id')
+  const dep = getDeployment(id, g.ctx.teamId)
+  if (!dep)
+    return response.json({ ok: false, error: 'Deployment not found' }, 404)
+
+  const lastEventId = readRequestHeader(request, 'last-event-id') || undefined
+  const encoder = new TextEncoder()
+  const channel = `deploy:${dep.id}:logs`
+  const terminal = dep.status === 'live' || dep.status === 'failed' || dep.status === 'rolled_back' || dep.status === 'cancelled'
+
+  const stream = new ReadableStream({
+    start(controller) {
+      const history = getRealtimeChannelHistory(channel, lastEventId)
+      if (history.length > 0) {
+        for (const msg of history) {
+          controller.enqueue(encoder.encode(`id: ${msg.id}\nevent: ${msg.event}\ndata: ${JSON.stringify(msg.data)}\n\n`))
+        }
+      }
+      else {
+        dep.buildLogs.forEach((line, i) => {
+          controller.enqueue(encoder.encode(`id: ${i + 1}\nevent: log\ndata: ${JSON.stringify({ line, status: dep.status })}\n\n`))
+        })
+      }
+
+      if (terminal) {
+        controller.enqueue(encoder.encode(`event: done\ndata: ${JSON.stringify({ id: dep.id, status: dep.status, durationMs: dep.durationMs })}\n\n`))
+        controller.close()
+        return
+      }
+
+      const unsubscribe = subscribeRealtimeChannel(channel, (msg) => {
+        try {
+          controller.enqueue(encoder.encode(`id: ${msg.id}\nevent: ${msg.event}\ndata: ${JSON.stringify(msg.data)}\n\n`))
+          if (msg.event === 'done') {
+            unsubscribe()
+            controller.close()
+          }
+        }
+        catch {
+          unsubscribe()
+        }
+      })
+    },
+  })
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      'x-accel-buffering': 'no',
+    },
+  })
+})
+
+route.post('/previews', (request: any) => {
+  const g = guard(request, 'deployments.create')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  if (!body.projectId || !body.prNumber)
+    return response.json({ ok: false, error: 'projectId and prNumber are required' }, 400)
+  const res = createOrUpdatePrPreview({
+    projectId: String(body.projectId),
+    prNumber: Number(body.prNumber),
+    branch: String(body.branch || `pr-${body.prNumber}`),
+    commitSha: String(body.commitSha || 'prhead01'),
+    commitMessage: body.commitMessage ? String(body.commitMessage) : undefined,
+    forkDatabaseId: body.forkDatabaseId ? String(body.forkDatabaseId) : undefined,
+  }, g.ctx)
+  if (!res.ok)
+    return jsonStatus({ ok: false, error: res.error }, res.status)
+  return response.json(res, 201)
+})
+
+route.delete('/previews/{projectId}/{prNumber}', (request: any) => {
+  const g = guard(request, 'deployments.create')
+  if (g.denied)
+    return g.denied
+  const projectId = readParam(request, 'projectId')
+  const prNumber = Number(readParam(request, 'prNumber'))
+  const res = teardownPrPreview(projectId, prNumber, g.ctx)
+  if (!res.ok)
+    return response.json(res, 404)
+  return response.json(res)
+})
+
+route.post('/webhooks/git', async (request: any) => {
+  // Real GitHub/GitLab webhook endpoint: authenticates via raw-body HMAC signature
+  // (never requires interactive user session cookie / PAT)
+  const raw = await readRawBody(request)
+  const eventName = readRequestHeader(request, 'x-github-event') || 'push'
+  const sig = readRequestHeader(request, 'x-hub-signature-256')
+  const secret = process.env.GITHUB_WEBHOOK_SECRET || ''
+
+  if (!secret) {
+    return response.json({ ok: false, error: 'GITHUB_WEBHOOK_SECRET is not configured on the server' }, 500)
+  }
+
+  let parsedTeamId = 'team-default'
+  try {
+    const parsed = JSON.parse(raw) as Record<string, any>
+    const fullName = String(parsed.repository?.full_name || '').toLowerCase()
+    if (fullName) {
+      const allProjects = listProjects('team-default')
+      const matched = allProjects.find(p => p.repoUrl.toLowerCase().includes(fullName))
+      if (matched)
+        parsedTeamId = matched.teamId
+    }
+  }
+  catch {
+    return response.json({ ok: false, error: 'Invalid JSON webhook body' }, 400)
+  }
+
+  const webhookCtx = {
+    authenticated: true,
+    userId: 'webhook:github',
+    actorEmail: 'github-webhook@infrahq.org',
+    teamId: parsedTeamId,
+    role: 'operator' as const,
+    authMethod: 'api-token' as const,
+    scopes: ['*'],
+  }
+
+  const res = handleGitWebhookPayload(raw, sig, eventName, secret, webhookCtx)
+  if (!res.ok)
+    return jsonStatus(res, res.status)
+  return response.json(res)
+}).skipCsrf().rateLimit(120, 'minute')
+
+route.post('/hooks/deploy/{token}', (request: any) => {
+  const token = readParam(request, 'token')
+  const project = findProjectByDeployHook(token)
+  if (!project)
+    return response.json({ ok: false, error: 'Invalid deploy hook token' }, 404)
+  const res = triggerDeployment({
+    projectId: project.id,
+    commitMessage: 'Triggered via InfraHQ Deploy Hook',
+  }, {
+    authenticated: true,
+    userId: `hook:${project.id}`,
+    actorEmail: 'deploy-hook@infrahq.org',
+    teamId: project.teamId,
+    role: 'operator',
+    authMethod: 'api-token',
+    scopes: ['*'],
+  })
+  if (!res.ok)
+    return jsonStatus({ ok: false, error: res.error }, res.status)
+  return response.json(res, 201)
+})
+
+route.patch('/environments/{id}', (request: any) => {
+  const g = guard(request, 'deployments.promote')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id')
+  const body = readBody(request)
+  const res = updateEnvironmentRuntime(id, {
+    status: body.status,
+    scaleMin: body.scaleMin !== undefined ? Number(body.scaleMin) : undefined,
+    scaleMax: body.scaleMax !== undefined ? Number(body.scaleMax) : undefined,
+    hibernationIdleMinutes: body.hibernationIdleMinutes !== undefined ? Number(body.hibernationIdleMinutes) : undefined,
+    protectionMode: body.protectionMode,
+    customDomain: body.customDomain,
+  }, g.ctx)
+  if (!res.ok)
+    return response.json(res, 404)
+  return response.json(res)
+})
+
+route.get('/projects/{id}/secrets', (request: any) => {
+  const g = guard(request, 'secrets.view')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id')
+  const secrets = listEnvSecrets(id, g.ctx.teamId).map(s => ({
+    id: s.id,
+    teamId: s.teamId,
+    projectId: s.projectId,
+    scope: s.scope,
+    key: s.key,
+    maskedValue: s.maskedValue,
+    version: s.version,
+    updatedBy: s.updatedBy,
+    updatedAt: s.updatedAt,
+  }))
+  return response.json({ data: secrets, parity: diffProjectSecretsParity(id, g.ctx.teamId) })
+})
+
+route.post('/projects/{id}/secrets', (request: any) => {
+  const g = guard(request, 'secrets.manage')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id')
+  const body = readBody(request)
+  const res = setProjectSecret(id, body.scope || 'production', String(body.key || ''), String(body.value || ''), g.ctx)
+  if (!res.ok)
+    return response.json(res, 400)
+  return response.json(res, 201)
+})
+
+route.delete('/projects/{id}/secrets/{scope}/{key}', (request: any) => {
+  const g = guard(request, 'secrets.manage')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id')
+  const scope = readParam(request, 'scope') as 'production' | 'staging' | 'preview' | 'shared'
+  const key = readParam(request, 'key')
+  if (!removeProjectSecret(id, scope, key, g.ctx))
+    return response.json({ ok: false, error: 'Secret not found' }, 404)
+  return response.json({ ok: true })
+})
+
+route.get('/projects/{id}/secrets/env', (request: any) => {
+  const g = guard(request, 'secrets.export')
+  if (g.denied)
+    return g.denied
+  if (readRequestHeader(request, 'x-infrahq-confirm-export') !== '1' && request?.get?.('confirm') !== '1') {
+    return response.json({ ok: false, error: 'Plaintext .env export requires explicit confirmation header X-InfraHQ-Confirm-Export: 1' }, 400)
+  }
+  const id = readParam(request, 'id')
+  const scope = (request?.get?.('scope') || 'production') as 'production' | 'staging' | 'preview'
+  return new Response(exportProjectDotEnv(id, scope, g.ctx), {
+    status: 200,
+    headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+  })
+}).rateLimit(10, 'minute')
+
+route.post('/projects/{id}/secrets/import', (request: any) => {
+  const g = guard(request, 'secrets.manage')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id')
+  const body = readBody(request)
+  const scope = (body.scope || 'production') as 'production' | 'staging' | 'preview' | 'shared'
+  const res = bulkImportDotEnvSecrets(id, scope, String(body.dotenv || ''), g.ctx)
+  return response.json({ ok: true, data: res }, 201)
+})
+
+route.get('/projects/{id}/secrets/{scope}/{key}/versions', (request: any) => {
+  const g = guard(request, 'secrets.view')
+  if (g.denied)
+    return g.denied
+  return response.json({ data: getSecretHistory(readParam(request, 'id'), readParam(request, 'scope'), readParam(request, 'key'), g.ctx.teamId) })
+})
+
+route.post('/projects/{id}/secrets/{scope}/{key}/rollback', (request: any) => {
+  const g = guard(request, 'secrets.manage')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  const version = Number(body.version || 0)
+  if (!Number.isInteger(version) || version < 1)
+    return response.json({ ok: false, error: 'Valid target version integer is required' }, 400)
+  const ok = rollbackSecretVersion(
+    readParam(request, 'id'),
+    readParam(request, 'scope') as 'production' | 'staging' | 'preview' | 'shared',
+    readParam(request, 'key'),
+    version,
+    g.ctx,
+  )
+  if (!ok)
+    return response.json({ ok: false, error: 'Secret version not found' }, 404)
+  return response.json({ ok: true })
+})
+
+route.get('/projects/{id}/edge-rules', (request: any) => {
+  const g = guard(request, 'domains.view')
+  if (g.denied)
+    return g.denied
+  return response.json({ data: listEdgeRules(readParam(request, 'id'), g.ctx.teamId) })
+})
+
+route.post('/projects/{id}/edge-rules', (request: any) => {
+  const g = guard(request, 'waf.manage')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  const rule = createEdgeRule(readParam(request, 'id'), {
+    kind: body.kind || 'redirect',
+    sourcePattern: String(body.sourcePattern || '/old'),
+    target: String(body.target || '/new'),
+    statusCode: body.statusCode !== undefined ? Number(body.statusCode) : undefined,
+    config: body.config,
+  }, g.ctx)
+  return response.json({ ok: true, data: rule }, 201)
+})
+
+route.get('/projects/{id}/edge-rules/compile', (request: any) => {
+  const g = guard(request, 'domains.view')
+  if (g.denied)
+    return g.denied
+  const target = (request?.get?.('target') || 'rpx') as 'rpx' | 'cloudflare' | 'cloudfront'
+  return response.json({ ok: true, data: compileEdgeRulesForTarget(readParam(request, 'id'), g.ctx.teamId, target) })
+})
+
+route.post('/projects/{id}/edge-rules/test', (request: any) => {
+  const g = guard(request, 'domains.view')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  return response.json({ ok: true, data: testEdgeRuleMatch(readParam(request, 'id'), g.ctx.teamId, String(body.path || '/')) })
+})
+
+route.post('/projects/{id}/forms/{formName}', (request: any) => {
+  const id = readParam(request, 'id')
+  const formName = readParam(request, 'formName')
+  const res = captureFormSubmission(id, formName, readBody(request))
+  return jsonStatus(res, res.status)
+}).skipCsrf().rateLimit(30, 'minute')
+
+route.get('/projects/{id}/forms', (request: any) => {
+  const g = guard(request, 'deployments.view')
+  if (g.denied)
+    return g.denied
+  return response.json({ data: listFormSubmissions(readParam(request, 'id'), g.ctx.teamId) })
+})
+
+route.get('/freezes', (request: any) => {
+  const g = guard(request, 'deployments.view')
+  if (g.denied)
+    return g.denied
+  return response.json({ data: getDeploymentHubSnapshot(g.ctx.teamId).freezes })
+})
+
+route.post('/freezes', (request: any) => {
+  const g = guard(request, 'deployments.freeze')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  const endsAt = String(body.endsAt || new Date(Date.now() + 24 * 3_600_000).toISOString())
+  const freeze = createDeployFreeze({
+    projectId: body.projectId ? String(body.projectId) : undefined,
+    reason: String(body.reason || 'Scheduled production deploy freeze'),
+    startsAt: body.startsAt ? String(body.startsAt) : undefined,
+    endsAt,
+    allowOwnerOverride: body.allowOwnerOverride !== false,
+  }, g.ctx)
+  return response.json({ ok: true, data: freeze }, 201)
+})
+
+route.delete('/freezes/{id}', (request: any) => {
+  const g = guard(request, 'deployments.freeze')
+  if (g.denied)
+    return g.denied
+  if (!endDeployFreeze(readParam(request, 'id'), g.ctx))
+    return response.json({ ok: false, error: 'Deploy freeze not found' }, 404)
+  return response.json({ ok: true })
+})
+
+// --- Vapor / Cloud Plan Diff & HQ Suite Federation ---
+
+route.post('/plan-diff', (request: any) => {
+  const g = guard(request, 'deployments.view')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  const diff = previewTsCloudPlanDiff({
+    environment: String(body.environment || 'production'),
+    mode: body.mode === 'serverless' ? 'serverless' : 'server',
+    provider: (body.provider === 'aws' || body.provider === 'gcp' ? body.provider : 'hetzner'),
+    region: String(body.region || 'fsn1'),
+    enableNatGateway: Boolean(body.enableNatGateway),
+    enableManagedPostgres: Boolean(body.enableManagedPostgres),
+    warmConcurrency: body.warmConcurrency !== undefined ? Number(body.warmConcurrency) : 0,
+    customDomain: body.customDomain ? String(body.customDomain) : undefined,
+  })
+  return response.json({ ok: true, data: diff })
+})
+
+route.get('/hq/catalog', (request: any) => {
+  const g = guard(request, 'inventory.view')
+  if (g.denied)
+    return g.denied
+  return response.json({ data: listHqEcosystemCatalog(g.ctx.teamId) })
+})
+
+route.post('/hq/connect', (request: any) => {
+  const g = guard(request, 'hq.connect')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  if (!body.service)
+    return response.json({ ok: false, error: 'HQ service slug is required' }, 400)
+  const conn = connectHqService({
+    service: String(body.service) as HqServiceSlug,
+    url: body.url ? String(body.url) : undefined,
+    projectSlug: body.projectSlug ? String(body.projectSlug) : undefined,
+    sendKey: body.sendKey ? String(body.sendKey) : undefined,
+    readKey: body.readKey ? String(body.readKey) : undefined,
+  }, g.ctx)
+  return response.json({
+    ok: true,
+    data: { id: conn.id, service: conn.service, url: conn.url, projectSlug: conn.projectSlug, status: conn.status, connectedAt: conn.connectedAt },
+  }, 201)
+})
+
+route.post('/hq/commshq/dns-preview', (request: any) => {
+  const g = guard(request, 'domains.view')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  if (!body.domain)
+    return response.json({ ok: false, error: 'domain is required' }, 400)
+  return response.json({ ok: true, data: buildCommsHqDnsRecords(String(body.domain)) })
+})
+
+// --- Enterprise Teams, Billing, Approvals, OIDC, Mesh, SSH CA, Heartbeats, Topology, Jobs & HQ Regression Webhook ---
+
+route.get('/topology', async (request: any) => {
+  const g = guard(request, 'inventory.view')
+  if (g.denied)
+    return g.denied
+  return response.json({ ok: true, data: await buildServiceTopologyGraph(g.ctx.teamId) })
+})
+
+route.get('/jobs', (request: any) => {
+  const g = guard(request, 'audit.view')
+  if (g.denied)
+    return g.denied
+  return response.json({ ok: true, data: getTeamJobsOverview(g.ctx.teamId) })
+})
+
+route.post('/servers/{id}/ssh-cert', (request: any) => {
+  const g = guard(request, 'servers.ssh')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id')
+  const srv = listServers(g.ctx.teamId).find(s => s.id === id)
+  if (!srv)
+    return response.json({ ok: false, error: 'Server not found' }, 404)
+  const body = readBody(request)
+  const cert = mintEphemeralSshCertificate({
+    teamId: g.ctx.teamId,
+    actorEmail: g.ctx.actorEmail,
+    principal: body.principal ? String(body.principal) : srv.sshUser,
+    serverHost: srv.ipv4,
+    ttlHours: body.ttlHours !== undefined ? Number(body.ttlHours) : 4,
+  })
+  recordAuditLog({
+    teamId: g.ctx.teamId,
+    actor: g.ctx.actorEmail,
+    role: g.ctx.role,
+    action: 'ssh.cert.minted',
+    targetType: 'server',
+    targetId: srv.id,
+    metadata: { certId: cert.certId, principal: cert.principal, validBefore: cert.validBefore },
+  })
+  return response.json({ ok: true, data: cert }, 201)
+}).rateLimit(20, 'minute')
+
+route.get('/mesh', (request: any) => {
+  const g = guard(request, 'servers.view')
+  if (g.denied)
+    return g.denied
+  return response.json({ ok: true, data: listMeshPeers(g.ctx.teamId) })
+})
+
+route.post('/servers/{id}/mesh', (request: any) => {
+  const g = guard(request, 'mesh.manage')
+  if (g.denied)
+    return g.denied
+  const res = enrollServerInPrivateMesh(readParam(request, 'id'), g.ctx)
+  if (!res.ok)
+    return response.json(res, 404)
+  return response.json(res, 201)
+})
+
+route.post('/heartbeat/{token}', (request: any) => {
+  const token = readParam(request, 'token')
+  const cron = findCronByHeartbeatToken(token)
+  if (!cron)
+    return response.json({ ok: false, error: 'Unknown cron heartbeat token' }, 404)
+  const body = readBody(request)
+  const exitCode = Number(body.exitCode ?? 0)
+  const hb = {
+    id: generateId('hb'),
+    teamId: cron.teamId,
+    cronId: cron.id,
+    status: (exitCode === 0 ? 'ok' : 'failed') as 'ok' | 'failed',
+    durationMs: Math.max(0, Number(body.durationMs ?? 0)),
+    exitCode,
+    receivedAt: new Date().toISOString(),
+  }
+  recordCronHeartbeat(hb)
+  return response.json({ ok: true, data: hb })
+}).skipCsrf().rateLimit(120, 'minute')
+
+route.get('/heartbeats', (request: any) => {
+  const g = guard(request, 'servers.view')
+  if (g.denied)
+    return g.denied
+  return response.json({ ok: true, data: listCronHeartbeats(g.ctx.teamId, request?.get?.('cronId') || undefined, 40) })
+})
+
+route.get('/teams', (request: any) => {
+  const g = guard(request, 'inventory.view')
+  if (g.denied)
+    return g.denied
+  return response.json({ ok: true, activeTeamId: g.ctx.teamId, data: listTeams() })
+})
+
+route.post('/teams', (request: any) => {
+  const g = guard(request, 'teams.manage')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  if (!body.name)
+    return response.json({ ok: false, error: 'Team name is required' }, 400)
+  const team = createTeamRecord({
+    name: String(body.name),
+    slug: body.slug ? String(body.slug) : undefined,
+    createdBy: g.ctx.userId,
+    ownerEmail: g.ctx.actorEmail,
+  })
+  return response.json({ ok: true, data: team }, 201)
+})
+
+route.get('/team/members', (request: any) => {
+  const g = guard(request, 'inventory.view')
+  if (g.denied)
+    return g.denied
+  return response.json({
+    ok: true,
+    teamId: g.ctx.teamId,
+    members: listTeamMembers(g.ctx.teamId),
+    invites: listTeamInvites(g.ctx.teamId),
+  })
+})
+
+route.post('/team/invites', (request: any) => {
+  const g = guard(request, 'members.manage')
+  if (g.denied)
+    return g.denied
+  const quota = enforceWorkspaceQuota(g.ctx.teamId, 'seats')
+  if (!quota.allowed)
+    return response.json({ ok: false, error: quota.error, upgradeUrl: quota.upgradeUrl }, 402)
+  const body = readBody(request)
+  const email = String(body.email || '').trim().toLowerCase()
+  if (!email || !email.includes('@'))
+    return response.json({ ok: false, error: 'Valid email address is required' }, 400)
+  const roleCheck = canIssueTokenWith(g.ctx, String(body.role || 'operator'), ['*'])
+  if (!roleCheck.ok)
+    return response.json({ ok: false, error: roleCheck.error }, 403)
+  const rawToken = generateOpaqueToken('ihq_inv')
+  const invite = createTeamInvite({
+    teamId: g.ctx.teamId,
+    email,
+    role: roleCheck.role,
+    tokenHash: hashApiToken(rawToken),
+    invitedBy: g.ctx.actorEmail,
+    expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+  })
+  recordAuditLog({
+    teamId: g.ctx.teamId,
+    actor: g.ctx.actorEmail,
+    role: g.ctx.role,
+    action: 'team.invite.created',
+    targetType: 'team_invite',
+    targetId: invite.id,
+    metadata: { email, role: roleCheck.role },
+  })
+  return response.json({ ok: true, data: invite, acceptUrl: `/register?invite=${encodeURIComponent(rawToken)}` }, 201)
+})
+
+route.patch('/team/members/{id}', (request: any) => {
+  const g = guard(request, 'members.manage')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  const roleCheck = canIssueTokenWith(g.ctx, String(body.role || 'viewer'), ['*'])
+  if (!roleCheck.ok)
+    return response.json({ ok: false, error: roleCheck.error }, 403)
+  const res = updateTeamMemberRole(readParam(request, 'id'), g.ctx.teamId, roleCheck.role)
+  if (!res.ok)
+    return response.json(res, 400)
+  return response.json({ ok: true })
+})
+
+route.delete('/team/members/{id}', (request: any) => {
+  const g = guard(request, 'members.manage')
+  if (g.denied)
+    return g.denied
+  const res = removeTeamMember(readParam(request, 'id'), g.ctx.teamId)
+  if (!res.ok)
+    return response.json(res, 400)
+  return response.json({ ok: true })
+})
+
+route.delete('/team/invites/{id}', (request: any) => {
+  const g = guard(request, 'members.manage')
+  if (g.denied)
+    return g.denied
+  if (!revokeTeamInvite(readParam(request, 'id'), g.ctx.teamId))
+    return response.json({ ok: false, error: 'Invite not found' }, 404)
+  return response.json({ ok: true })
+})
+
+route.get('/billing', (request: any) => {
+  const g = guard(request, 'spend.view')
+  if (g.denied)
+    return g.denied
+  return response.json({ ok: true, data: getWorkspaceBillingSnapshot(g.ctx.teamId), plans: INFRA_PLAN_LIST })
+})
+
+route.post('/billing/checkout', (request: any) => {
+  const g = guard(request, 'billing.manage')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  const plan = String(body.plan || 'starter')
+  const currency = (body.currency || 'USD') as SupportedCurrency
+  const res = createStripeCheckoutIntent(plan, currency, g.ctx)
+  if (!res.ok)
+    return response.json(res, 400)
+  return response.json(res, 201)
+})
+
+route.post('/webhooks/stripe', async (request: any) => {
+  const raw = await readRawBody(request)
+  const sig = readRequestHeader(request, 'stripe-signature')
+  const res = handleStripeWebhookEvent(raw, sig)
+  return jsonStatus(res, res.status)
+}).skipCsrf().rateLimit(120, 'minute')
+
+route.get('/approvals', (request: any) => {
+  const g = guard(request, 'deployments.view')
+  if (g.denied)
+    return g.denied
+  return response.json({ ok: true, data: listPendingDeployApprovals(g.ctx.teamId) })
+})
+
+route.post('/approvals', (request: any) => {
+  const g = guard(request, 'deployments.create')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  if (!body.projectId || !body.environmentId)
+    return response.json({ ok: false, error: 'projectId and environmentId are required' }, 400)
+  const apr = requestDeployApproval({
+    projectId: String(body.projectId),
+    environmentId: String(body.environmentId),
+    branch: String(body.branch || 'main'),
+    commitSha: body.commitSha ? String(body.commitSha) : undefined,
+    commitMessage: body.commitMessage ? String(body.commitMessage) : undefined,
+  }, g.ctx)
+  return response.json({ ok: true, data: apr }, 201)
+})
+
+route.post('/approvals/{id}/decide', (request: any) => {
+  const g = guard(request, 'deployments.approve')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  const decision = body.decision === 'rejected' ? 'rejected' : 'approved'
+  const res = resolveDeployApproval(readParam(request, 'id'), decision, g.ctx)
+  if (!res.ok)
+    return jsonStatus(res, res.status)
+  return response.json(res)
+})
+
+route.post('/auth/oidc/exchange', (request: any) => {
+  const body = readBody(request)
+  const token = String(body.token || '')
+  const audience = String(body.audience || 'infrahq.org')
+  const verified = verifyOidcWorkloadJwt(token, audience)
+  if (!verified.ok)
+    return response.json({ ok: false, error: verified.error }, 401)
+  const teamId = String(body.teamId || 'team-default')
+  const ephemeralPat = generateOpaqueToken('ihq_oidc')
+  const expiresAt = new Date(Date.now() + 15 * 60_000).toISOString()
+  insertApiToken({
+    id: generateId('tok-oidc'),
+    teamId,
+    label: `OIDC (${verified.claims.sub})`,
+    tokenHash: hashApiToken(ephemeralPat),
+    role: 'operator',
+    scopes: ['deployments.create', 'deployments.view', 'inventory.view'],
+    expiresAt,
+    createdAt: new Date().toISOString(),
+  })
+  recordAuditLog({
+    teamId,
+    actor: verified.claims.sub,
+    role: 'operator',
+    action: 'auth.oidc.exchanged',
+    targetType: 'oidc_workload',
+    targetId: verified.claims.iss,
+    metadata: { repository: verified.claims.repository, ref: verified.claims.ref, expiresAt },
+  })
+  return response.json({ ok: true, token: ephemeralPat, expiresAt, scopes: ['deployments.create', 'deployments.view', 'inventory.view'] }, 201)
+}).skipCsrf().rateLimit(30, 'minute')
+
+route.post('/devices/push-token', (request: any) => {
+  const g = guard(request, 'inventory.view')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  const token = String(body.token || '').trim()
+  if (token.length < 16)
+    return response.json({ ok: false, error: 'Valid APNs/FCM device push token is required' }, 400)
+  const platform = (body.platform === 'android' || body.platform === 'macos' ? body.platform : 'ios') as 'ios' | 'android' | 'macos'
+  const rec = registerPushToken({ teamId: g.ctx.teamId, userId: g.ctx.userId, platform, token })
+  return response.json({ ok: true, data: rec }, 201)
+})
+
+route.post('/webhooks/hq', async (request: any) => {
+  const raw = await readRawBody(request)
+  const sig = readRequestHeader(request, 'x-infrahq-signature') || readRequestHeader(request, 'x-hq-signature')
+  const secret = process.env.INFRAHQ_HQ_WEBHOOK_SECRET || process.env.APP_KEY || ''
+  const res = processInboundHqWebhook({
+    rawBody: raw,
+    signatureHeader: sig,
+    secret,
+    onRegressionRollback: (deploymentId, reason, teamId) => {
+      const rb = rollbackDeployment(deploymentId, {
+        authenticated: true,
+        userId: 'hq:bughq',
+        actorEmail: 'bughq-regression-bot@hqorgs.com',
+        teamId,
+        role: 'operator',
+        authMethod: 'api-token',
+        scopes: ['*'],
+      }, reason)
+      return rb.ok ? { ok: true, rollbackDeploymentId: rb.rollback.id } : { ok: false, error: rb.error }
+    },
+  })
+  return jsonStatus(res, res.status)
+}).skipCsrf().rateLimit(60, 'minute')
+
+// --- OpenAPI 3.1 & LLMs.txt ---
 
 route.get('/openapi.json', () => response.json({
   openapi: '3.1.0',
-  info: { title: 'InfraHQ API', version: '1.0.0-rc.3', description: 'Unified multi-cloud monitoring API across AWS, Google Cloud, and Hetzner (SQLite WAL backed).' },
+  info: {
+    title: 'InfraHQ Control Plane API',
+    version: '1.1.0',
+    description: 'Multi-cloud deployment, BYOC server management (Forge), serverless control plane (Vapor/Cloud), Git PR previews (Vercel/Netlify), FinOps guardrails, SOC 2 posture, WireGuard mesh, and HQ Suite federation.',
+  },
   servers: [{ url: 'https://infrahq.org/api' }],
+  components: {
+    securitySchemes: {
+      BearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'ihq_pat' },
+    },
+  },
+  security: [{ BearerAuth: [] }],
   paths: {
-    '/health': { get: { summary: 'Service health check' } },
-    '/overview': { get: { summary: 'Unified fleet snapshot, alerts, posture, and spend' } },
-    '/resources': { get: { summary: 'Filterable multi-cloud inventory' } },
-    '/resources/{id}/action': { post: { summary: 'RBAC-gated operator action (healthcheck, snapshot, reboot)' } },
-    '/spend': { get: { summary: 'Daily and per-service USD cloud spend' } },
-    '/budgets': { get: { summary: 'Read monthly budget guardrail' }, post: { summary: 'Save monthly budget guardrail' } },
-    '/export/spend.csv': { get: { summary: 'Download RFC-4180 monthly spend CSV' } },
-    '/posture': { get: { summary: 'Cross-cloud security & cost posture findings' } },
-    '/posture/{id}/status': { post: { summary: 'Mark posture finding fixed, muted, or open' } },
-    '/export/posture.json': { get: { summary: 'Download SOC 2 posture audit JSON' } },
-    '/accounts': { get: { summary: 'List connected cloud accounts' }, post: { summary: 'Add AES-256-GCM encrypted cloud account' } },
-    '/webhooks': { get: { summary: 'List alert webhooks' }, post: { summary: 'Add Slack/Discord/PagerDuty webhook' } },
-    '/mcp': { post: { summary: 'JSON-RPC 2.0 MCP server for AI coding agents' } },
+    '/health': { get: { summary: 'Service readiness & capabilities' } },
+    '/overview': { get: { summary: 'Unified fleet, deploys, servers, alerts, posture, spend, and HQ Suite status' } },
+    '/topology': { get: { summary: 'Multi-cloud service topology graph (clouds, servers, DBs, projects, HQ add-ons)' } },
+    '/accounts': { get: { summary: 'List connected cloud accounts' }, post: { summary: 'Connect validated AES-256-GCM cloud account' } },
+    '/accounts/{id}': { patch: { summary: 'Toggle write consent or status' }, delete: { summary: 'Disconnect cloud account' } },
+    '/webhooks': { get: { summary: 'List encrypted alert webhooks & delivery logs' }, post: { summary: 'Create SSRF-validated webhook channel' } },
+    '/tokens': { get: { summary: 'List PATs' }, post: { summary: 'Mint least-privilege PAT (anti-escalation enforced)' } },
+    '/audit': { get: { summary: 'List immutable hash-chained audit logs' } },
+    '/audit/verify': { get: { summary: 'Verify cryptographic SHA-256 audit log hash chain' } },
+    '/projects': { get: { summary: 'List Git-connected projects' }, post: { summary: 'Create Git project + production environment' } },
+    '/deployments': { get: { summary: 'List immutable deployments' }, post: { summary: 'Trigger deploy (freeze-gated + canary split)' } },
+    '/deployments/{id}/rollback': { post: { summary: 'Instant zero-rebuild rollback to immutable artifact' } },
+    '/deployments/{id}/diagnose': { get: { summary: 'AI Build Doctor root-cause analysis' } },
+    '/deployments/{id}/logs/stream': { get: { summary: 'Live ReadableStream SSE build logs (Last-Event-ID resumable)' } },
+    '/approvals': { get: { summary: 'List deployment approval requests' }, post: { summary: 'Request production deployment approval' } },
+    '/approvals/{id}/decide': { post: { summary: 'Approve or reject pending deployment' } },
+    '/previews': { post: { summary: 'Provision PR preview environment + optional Postgres branch' } },
+    '/projects/{id}/secrets': { get: { summary: 'List masked secrets + env parity diff' }, post: { summary: 'Set encrypted secret (versioned)' } },
+    '/projects/{id}/secrets/import': { post: { summary: 'Bulk import .env secrets' } },
+    '/projects/{id}/secrets/env': { get: { summary: 'Export decrypted .env (requires secrets.export + confirm header)' } },
+    '/projects/{id}/edge-rules/compile': { get: { summary: 'Compile edge rules for rpx, Cloudflare, or CloudFront' } },
+    '/projects/{id}/edge-rules/test': { post: { summary: 'Dry-run URL match against project edge rules' } },
+    '/projects/{id}/forms/{formName}': { post: { summary: 'Public Netlify-compatible form capture (rate-limited, 64KB cap)' } },
+    '/forge': { get: { summary: 'Servers, sites, daemons, crons, databases, backups & hardening recipes' } },
+    '/servers': { post: { summary: 'Provision hardened BYOC server with quota check' } },
+    '/servers/{id}/ssh-cert': { post: { summary: 'Mint 4h ephemeral SSH CA certificate' } },
+    '/servers/{id}/mesh': { post: { summary: 'Enroll server into WireGuard 10.99.x.x private mesh' } },
+    '/heartbeat/{token}': { post: { summary: 'Cron dead-man-switch heartbeat ping receiver' } },
+    '/teams': { get: { summary: 'List workspaces' }, post: { summary: 'Create new team workspace' } },
+    '/team/members': { get: { summary: 'List team members & pending invites' } },
+    '/team/invites': { post: { summary: 'Invite team member with role & seat quota enforcement' } },
+    '/billing': { get: { summary: 'Workspace subscription, Stripe status & real usage meters' } },
+    '/billing/checkout': { post: { summary: 'Start Stripe checkout session for plan upgrade' } },
+    '/auth/oidc/exchange': { post: { summary: 'Exchange GitHub Actions / GitLab CI OIDC JWT for 15m deploy token' } },
+    '/webhooks/git': { post: { summary: 'Raw-body HMAC-verified GitHub/GitLab push & PR webhook receiver' } },
+    '/webhooks/stripe': { post: { summary: 'Signed Stripe billing webhook handler' } },
+    '/webhooks/hq': { post: { summary: 'Signed inbound HQ Suite webhook (BugHQ regression auto-rollback)' } },
+    '/plan-diff': { post: { summary: 'Preview ts-cloud IaC diff + monthly cost delta + NAT Gateway warnings' } },
+    '/export/compliance.json': { get: { summary: 'Export SOC 2 / HIPAA readiness evidence bundle' } },
+    '/hq/catalog': { get: { summary: 'List connected HQ Suite services' } },
+    '/tools/convert-config': { post: { summary: 'Convert vercel/netlify/vapor/fly/render/railway/heroku/docker-compose/wrangler configs' } },
+    '/mcp': { post: { summary: 'Authenticated MCP 2025-03-26 JSON-RPC 2.0 DevOps server (11 tools, resources, prompts)' } },
   },
 }))
 
-route.get('/llms.txt', () => new Response([
-  '# InfraHQ (https://infrahq.org)',
-  '',
-  '> Open-source multi-cloud infrastructure monitoring across AWS, Google Cloud, and Hetzner built on Stacks and @stacksjs/ts-cloud.',
-  '',
-  '## Install macOS App (Apple Notarized, Craft AppKit)',
-  '- Pantry: `pantry install infrahq.org`',
-  '- GitHub Releases: https://github.com/hqorgs/infrahq/releases',
-  '',
-  '## Key Endpoints',
-  '- OpenAPI 3.1: https://infrahq.org/api/openapi.json',
-  '- MCP Server (JSON-RPC 2.0): https://infrahq.org/api/mcp',
-  '- Multi-Cloud Cost Calculator: https://infrahq.org/tools/cloud-cost-compare',
-  '- Spend CSV Export: https://infrahq.org/api/export/spend.csv',
-  '- Posture Audit JSON: https://infrahq.org/api/export/posture.json',
-].join('\n'), { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } }))
+export function buildLlmsTxt(): string {
+  return [
+    '# InfraHQ (https://infrahq.org)',
+    '',
+    '> Open-source multi-cloud deployment, BYOC server management, serverless control plane, FinOps guardrails, and security posture across AWS, Google Cloud, Hetzner, and Cloudflare. Competes with Laravel Forge, Laravel Vapor, Laravel Cloud, Vercel, and Netlify.',
+    '',
+    '## Install Native macOS App (Apple Notarized, Craft AppKit)',
+    '- Pantry: `pantry install infrahq.org`',
+    '- GitHub Releases: https://github.com/hqorgs/infrahq/releases',
+    '',
+    '## Key Endpoints',
+    '- OpenAPI 3.1: https://infrahq.org/api/openapi.json',
+    '- DevOps MCP Server (JSON-RPC 2.0): https://infrahq.org/api/mcp',
+    '- HQ Connect: POST https://infrahq.org/api/cli/connect',
+    '- Multi-Cloud Cost Calculator: https://infrahq.org/tools/cloud-cost-compare',
+    '- Vercel Bill Calculator: https://infrahq.org/tools/vercel-cost-calculator',
+    '- Competitor Config Converter: https://infrahq.org/tools/config-converter',
+    '- Deploy Templates: https://infrahq.org/templates',
+    '- SOC 2 Evidence Export: https://infrahq.org/api/export/compliance.json',
+  ].join('\n')
+}
+
+route.get('/llms.txt', () => new Response(buildLlmsTxt(), { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } }))
+
+// --- Authenticated DevOps MCP Server (JSON-RPC 2.0, 11 tools) ---
 
 route.post('/mcp', async (request: any) => {
-  const body = (typeof request?.all === 'function' ? request.all() : {}) as {
+  const g = guard(request, 'inventory.view')
+  if (g.denied)
+    return g.denied
+
+  const body = readBody(request) as {
     id?: string | number
     method?: string
-    params?: { name?: string, arguments?: Record<string, unknown> }
+    params?: { name?: string, uri?: string, arguments?: Record<string, unknown> }
   }
   const id = body.id ?? 1
+
+  if (body.method === 'initialize') {
+    return response.json({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: '2025-03-26',
+        serverInfo: { name: 'infrahq-devops-mcp', version: '1.1.0' },
+        capabilities: {
+          tools: { listChanged: false },
+          resources: { subscribe: false, listChanged: false },
+          prompts: { listChanged: false },
+        },
+      },
+    })
+  }
+
+  if (body.method === 'notifications/initialized' || body.method === 'ping') {
+    return response.json({ jsonrpc: '2.0', id, result: {} })
+  }
+
+  if (body.method === 'resources/list') {
+    return response.json({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        resources: [
+          { uri: 'infrahq://fleet', name: 'Live Multi-Cloud Fleet Inventory', mimeType: 'application/json' },
+          { uri: 'infrahq://deployments', name: 'Projects, Environments & Deployments', mimeType: 'application/json' },
+          { uri: 'infrahq://posture', name: 'Security & Cost Posture Findings', mimeType: 'application/json' },
+          { uri: 'infrahq://audit/chain', name: 'Cryptographic Audit Chain Verification', mimeType: 'application/json' },
+        ],
+      },
+    })
+  }
+
+  if (body.method === 'resources/read') {
+    const uri = String(body.params?.uri || 'infrahq://fleet')
+    const data = uri === 'infrahq://deployments'
+      ? getDeploymentHubSnapshot(g.ctx.teamId)
+      : uri === 'infrahq://audit/chain'
+        ? verifyAuditLogChain(g.ctx.teamId)
+        : await getFleetSnapshot({ teamId: g.ctx.teamId })
+    return response.json({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }],
+      },
+    })
+  }
+
+  if (body.method === 'prompts/list') {
+    return response.json({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        prompts: [
+          { name: 'triage_production_incident', description: 'Inspect degraded nodes, recent deployments, AI Build Doctor, and BugHQ status to recommend rollback or scale.' },
+          { name: 'cut_monthly_cloud_bill', description: 'Analyze AWS/GCP/Hetzner spend, idle staging servers, and NAT Gateway fees to generate an immediate cost-reduction plan.' },
+        ],
+      },
+    })
+  }
 
   if (body.method === 'tools/list') {
     return response.json({
@@ -353,36 +1926,162 @@ route.post('/mcp', async (request: any) => {
       id,
       result: {
         tools: [
-          { name: 'fleet_overview', description: 'Summarize resources, CPU health, and open alerts across AWS, Google Cloud, and Hetzner.' },
-          { name: 'spend_breakdown', description: 'Return month-to-date spend, monthly forecast, budget status, and idle waste savings by cloud provider.' },
-          { name: 'posture_findings', description: 'List open security, firewall, encryption, and cost posture findings with CLI remediations.' },
-          { name: 'remediate_posture', description: 'Mark a posture finding fixed or muted and recalculate the live posture score.' },
-          { name: 'connected_accounts', description: 'List configured cloud accounts (credentials stripped).' },
+          { name: 'fleet_overview', description: 'Summarize resources, CPU health, and open alerts across AWS, Google Cloud, and Hetzner.', inputSchema: { type: 'object', properties: { provider: { type: 'string', enum: ['aws', 'gcp', 'hetzner'] } } } },
+          { name: 'spend_breakdown', description: 'Return month-to-date spend, monthly forecast, budget circuit-breaker status, and idle waste savings.', inputSchema: { type: 'object', properties: {} } },
+          { name: 'posture_findings', description: 'List open security, firewall, encryption, and cost posture findings with CLI remediations.', inputSchema: { type: 'object', properties: {} } },
+          { name: 'remediate_posture', description: 'Mark a posture finding fixed or muted and recalculate the live posture score (requires incidents.manage).', inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string' }, status: { type: 'string', enum: ['fixed', 'muted', 'open'] } } } },
+          { name: 'connected_accounts', description: 'List configured cloud accounts (credentials stripped).', inputSchema: { type: 'object', properties: {} } },
+          { name: 'list_deployments', description: 'List recent immutable deployments, PR previews, and active deploy freezes.', inputSchema: { type: 'object', properties: {} } },
+          { name: 'trigger_deploy', description: 'Trigger a deployment for a project (respects deploy freezes and requires deployments.create).', inputSchema: { type: 'object', required: ['projectId'], properties: { projectId: { type: 'string' }, branch: { type: 'string' }, commitMessage: { type: 'string' }, breakGlassReason: { type: 'string' } } } },
+          { name: 'rollback_deployment', description: 'Perform an instant zero-rebuild rollback to a prior deployment ID (requires deployments.rollback).', inputSchema: { type: 'object', required: ['deploymentId'], properties: { deploymentId: { type: 'string' }, reason: { type: 'string' } } } },
+          { name: 'diagnose_deployment', description: 'Run AI Build Doctor root-cause analysis on a deployment ID.', inputSchema: { type: 'object', required: ['deploymentId'], properties: { deploymentId: { type: 'string' } } } },
+          { name: 'list_servers', description: 'List Forge-managed BYOC servers, sites, daemons, crons, databases, and verified backups.', inputSchema: { type: 'object', properties: {} } },
+          { name: 'hq_integrations', description: 'List connected HQ Suite services (BugHQ, LogHQ, StatusHQ, CommsHQ, AnalyticsHQ, StorageHQ, SearchHQ, ProjectsHQ).', inputSchema: { type: 'object', properties: {} } },
+          { name: 'diff_environments', description: 'Compare staging vs production env keys, branch, commit SHA, and scaling side-by-side.', inputSchema: { type: 'object', properties: { projectId: { type: 'string' }, leftEnvName: { type: 'string' }, rightEnvName: { type: 'string' } } } },
+          { name: 'query_db_studio', description: 'Execute a guarded read-only SELECT query with automatic PII masking.', inputSchema: { type: 'object', required: ['sql'], properties: { sql: { type: 'string' }, maxRows: { type: 'number' } } } },
+          { name: 'provision_hq_service', description: 'Run deep 1-click HQ Suite provisioning (requires hq.connect).', inputSchema: { type: 'object', required: ['service'], properties: { service: { type: 'string' }, projectSlug: { type: 'string' }, domain: { type: 'string' } } } },
+          { name: 'evaluate_policy', description: 'Evaluate Policy-as-Code guardrails (EU residency, no public DB, staging budget cap, SBOM license gate).', inputSchema: { type: 'object', properties: { environment: { type: 'string' }, region: { type: 'string' }, estimatedMonthlyUsd: { type: 'number' } } } },
+          { name: 'cluster_logs', description: 'Cluster raw log lines into canonical Drain3 anomaly templates.', inputSchema: { type: 'object', required: ['lines'], properties: { lines: { type: 'array', items: { type: 'string' } } } } },
+          { name: 'compute_pgtune', description: 'Compute optimal PostgreSQL 17 tuning parameters for given RAM and vCPUs.', inputSchema: { type: 'object', properties: { ramGb: { type: 'number' }, vcpus: { type: 'number' } } } },
+          { name: 'compare_carbon', description: 'Estimate monthly kg CO2e and green-region recommendation for a workload.', inputSchema: { type: 'object', properties: { region: { type: 'string' }, vcpus: { type: 'number' } } } },
+          { name: 'competitor_migrate_plan', description: 'Generate annual savings and migration steps from Vercel, Forge, Vapor, Netlify, Railway, or Coolify.', inputSchema: { type: 'object', properties: { source: { type: 'string' }, currentMonthlyUsd: { type: 'number' }, projectCount: { type: 'number' } } } },
+          { name: 'list_marketplace_blueprints', description: 'List 30 verified 1-click self-hosted Marketplace blueprints (Plausible, Ghost, n8n, PocketBase, Supabase, vLLM, etc.).', inputSchema: { type: 'object', properties: {} } },
         ],
       },
     })
   }
 
   if (body.method === 'tools/call') {
-    const snap = await getFleetSnapshot({
-      provider: body.params?.arguments?.provider as string | undefined,
-    })
-    const toolName = body.params?.name
-    if (toolName === 'remediate_posture' && body.params?.arguments?.id) {
-      const targetId = String(body.params.arguments.id)
-      const nextStatus = (body.params.arguments.status as 'open' | 'fixed' | 'muted') || 'fixed'
-      setOverride('posture', targetId, nextStatus)
+    const toolName = String(body.params?.name || 'fleet_overview')
+    const args = body.params?.arguments || {}
+    void trackOwnUsageEvent('mcp.tool_called', { toolName }, { source: 'mcp', teamId: g.ctx.teamId })
+
+    if (toolName === 'remediate_posture') {
+      const writeGate = authorizeRequest(request, 'incidents.manage')
+      if (!writeGate.ok)
+        return jsonStatus({ jsonrpc: '2.0', id, error: { code: -32001, message: writeGate.error } }, writeGate.status)
+      if (args.id) {
+        setOverride('posture', String(args.id), String(args.status || 'fixed'), g.ctx.teamId)
+      }
+      return response.json({
+        jsonrpc: '2.0',
+        id,
+        result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, id: args.id, status: args.status || 'fixed' }, null, 2) }] },
+      })
     }
-    const postureOverrides = getOverrideMap('posture')
+
+    if (toolName === 'trigger_deploy') {
+      const writeGate = authorizeRequest(request, 'deployments.create')
+      if (!writeGate.ok)
+        return jsonStatus({ jsonrpc: '2.0', id, error: { code: -32001, message: writeGate.error } }, writeGate.status)
+      const res = triggerDeployment({
+        projectId: String(args.projectId || 'proj-infrahq-web'),
+        branch: args.branch ? String(args.branch) : undefined,
+        commitMessage: args.commitMessage ? String(args.commitMessage) : 'Triggered via InfraHQ MCP',
+        breakGlassReason: args.breakGlassReason ? String(args.breakGlassReason) : undefined,
+      }, writeGate.ctx)
+      return response.json({
+        jsonrpc: '2.0',
+        id,
+        result: { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] },
+      })
+    }
+
+    if (toolName === 'rollback_deployment') {
+      const writeGate = authorizeRequest(request, 'deployments.rollback')
+      if (!writeGate.ok)
+        return jsonStatus({ jsonrpc: '2.0', id, error: { code: -32001, message: writeGate.error } }, writeGate.status)
+      const res = rollbackDeployment(String(args.deploymentId || ''), writeGate.ctx, String(args.reason || 'MCP rollback'))
+      return response.json({
+        jsonrpc: '2.0',
+        id,
+        result: { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] },
+      })
+    }
+
+    if (toolName === 'provision_hq_service') {
+      const writeGate = authorizeRequest(request, 'hq.connect')
+      if (!writeGate.ok)
+        return jsonStatus({ jsonrpc: '2.0', id, error: { code: -32001, message: writeGate.error } }, writeGate.status)
+      const res = await provisionSingleHqService({
+        service: String(args.service || 'bughq') as HqServiceSlug,
+        projectSlug: String(args.projectSlug || 'infrahq'),
+        domain: args.domain ? String(args.domain) : undefined,
+      }, writeGate.ctx)
+      return response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] } })
+    }
+
+    if (toolName === 'diff_environments') {
+      const diff = diffEnvironmentsSideBySide({
+        teamId: g.ctx.teamId,
+        projectId: String(args.projectId || 'proj-infrahq-web'),
+        leftEnvName: String(args.leftEnvName || 'staging'),
+        rightEnvName: String(args.rightEnvName || 'production'),
+      })
+      return response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(diff, null, 2) }] } })
+    }
+
+    if (toolName === 'query_db_studio') {
+      const q = executeGuardedStudioQuery({ sql: String(args.sql || 'SELECT id, name FROM projects LIMIT 10'), maxRows: Number(args.maxRows || 25) }, g.ctx)
+      return response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(q, null, 2) }] } })
+    }
+
+    if (toolName === 'evaluate_policy') {
+      const ev = evaluatePolicyAdmission({
+        rules: [{ id: 'eu-prod', effect: 'deny', kind: 'require-eu-prod' }, { id: 'staging-cap', effect: 'deny', kind: 'max-staging-usd', limitUsd: 150 }],
+        environment: (args.environment || 'production') as any,
+        region: String(args.region || 'fsn1'),
+        estimatedMonthlyUsd: Number(args.estimatedMonthlyUsd || 20),
+      })
+      return response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(ev, null, 2) }] } })
+    }
+
+    if (toolName === 'cluster_logs') {
+      const clusters = clusterLogPatterns(Array.isArray(args.lines) ? args.lines.map(String) : [])
+      return response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(clusters, null, 2) }] } })
+    }
+
+    if (toolName === 'compute_pgtune') {
+      const cfg = computePgTuneConfig({ ramGb: Number(args.ramGb || 16), vcpus: Number(args.vcpus || 4) })
+      return response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(cfg, null, 2) }] } })
+    }
+
+    if (toolName === 'compare_carbon') {
+      const c = estimateRegionCarbonFootprint(String(args.region || 'us-east-1'), Number(args.vcpus || 4))
+      return response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(c, null, 2) }] } })
+    }
+
+    if (toolName === 'competitor_migrate_plan') {
+      const m = planCompetitorMigration({ source: (args.source || 'vercel') as any, currentMonthlyUsd: Number(args.currentMonthlyUsd || 240), projectCount: Number(args.projectCount || 3) })
+      return response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(m, null, 2) }] } })
+    }
+
+    if (toolName === 'list_marketplace_blueprints') {
+      return response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ count: SELF_HOSTED_MARKETPLACE_BLUEPRINTS.length, blueprints: SELF_HOSTED_MARKETPLACE_BLUEPRINTS }, null, 2) }] } })
+    }
+
+    const snap = await getFleetSnapshot({
+      teamId: g.ctx.teamId,
+      provider: args.provider ? String(args.provider) : undefined,
+    })
+    const postureOverrides = getOverrideMap('posture', g.ctx.teamId)
+    const { score: postureScore, findings: postureFindings } = computeAdjustedPosture(snap.posture, postureOverrides)
+
     const payload = toolName === 'spend_breakdown'
-      ? { totals: snap.totals, budget: getBudgetSettings(), byProvider: snap.byProvider, services: snap.spend }
+      ? { totals: snap.totals, budget: getBudgetSettings(g.ctx.teamId), byProvider: snap.byProvider, services: snap.spend }
       : toolName === 'posture_findings'
-        ? { score: snap.totals.postureScore, findings: snap.posture.map(p => ({ ...p, status: postureOverrides.get(p.id) ?? 'open' })) }
-        : toolName === 'remediate_posture'
-          ? { ok: true, id: body.params?.arguments?.id, status: body.params?.arguments?.status || 'fixed' }
-          : toolName === 'connected_accounts'
-            ? { accounts: listStoredAccounts().map(a => ({ id: a.id, provider: a.provider, label: a.label, region: a.region, allowWriteActions: a.allowWriteActions, status: a.status })) }
-            : { totals: snap.totals, byProvider: snap.byProvider, resources: snap.resources }
+        ? { score: postureScore, findings: postureFindings }
+        : toolName === 'connected_accounts'
+          ? { accounts: listStoredAccounts(g.ctx.teamId).map(a => ({ id: a.id, provider: a.provider, label: a.label, region: a.region, allowWriteActions: a.allowWriteActions, status: a.status })) }
+          : toolName === 'list_deployments'
+            ? getDeploymentHubSnapshot(g.ctx.teamId)
+            : toolName === 'diagnose_deployment'
+              ? diagnoseDeploymentById(String(args.deploymentId || 'dep-9f82a1'), g.ctx.teamId)
+              : toolName === 'list_servers'
+                ? getForgeInventory(g.ctx.teamId)
+                : toolName === 'hq_integrations'
+                  ? { services: listHqEcosystemCatalog(g.ctx.teamId) }
+                  : { totals: { ...snap.totals, postureScore }, byProvider: snap.byProvider, resources: snap.resources }
 
     return response.json({
       jsonrpc: '2.0',
@@ -398,4 +2097,4 @@ route.post('/mcp', async (request: any) => {
     id,
     error: { code: -32601, message: 'Method not found' },
   })
-})
+}).skipCsrf().rateLimit(60, 'minute')

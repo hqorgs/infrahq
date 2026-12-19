@@ -1,0 +1,591 @@
+@extends('layouts/dashboard')
+
+<script server>
+import { getDeploymentHubSnapshot } from '../../../app/Services/DeploymentEngineService'
+
+const pageTitle = 'Deployments, PR Previews & Serverless'
+const navActive = '/dashboard/deployments'
+const initialHub = getDeploymentHubSnapshot()
+</script>
+
+<script client>
+const projects = state<any[]>([])
+const environments = state<any[]>([])
+const deployments = state<any[]>([])
+const freezes = state<any[]>([])
+const selectedDeploy = state<any | null>(null)
+const diagnosis = state<any | null>(null)
+const planDiff = state<any | null>(null)
+const secrets = state<any[]>([])
+const secretParity = state<any | null>(null)
+const notice = state('')
+const busy = state(false)
+
+// New project / deploy form signals
+const projName = state('')
+const projRepo = state('https://github.com/hqorgs/my-stacks-app')
+const projFramework = state('stacks')
+const projTarget = state('vps')
+const projProvider = state('hetzner')
+const deployProjectId = state('proj-infrahq-web')
+const deployBranch = state('main')
+const deployCanary = state(100)
+const prNumber = state(43)
+const prComment = state('')
+const secretKey = state('')
+const secretValue = state('')
+const secretScope = state('production')
+const freezeReason = state('')
+const planMode = state('serverless')
+const planNat = state(true)
+const planDb = state(true)
+const bulkEnvText = state('')
+const approvals = state<any[]>([])
+const edgeTestPath = state('/legacy/docs')
+const edgeTestOut = state('')
+const edgeCompiledTarget = state('rpx')
+const edgeCompiledCode = state('')
+const formSubs = state<any[]>([])
+const sseLines = state<string[]>([])
+
+async function loadRound3Panels(pid: string) {
+  try {
+    const [aprRes, frmRes, compRes] = await Promise.all([
+      fetch('/api/approvals'),
+      fetch(`/api/projects/${encodeURIComponent(pid)}/forms`),
+      fetch(`/api/projects/${encodeURIComponent(pid)}/edge-rules/compile?target=${encodeURIComponent(edgeCompiledTarget())}`),
+    ])
+    if (aprRes.ok) approvals.set((await aprRes.json()).data || [])
+    if (frmRes.ok) formSubs.set((await frmRes.json()).data || [])
+    if (compRes.ok) edgeCompiledCode.set((await compRes.json()).data?.compiled || '')
+  }
+  catch {
+    // ignore offline error
+  }
+}
+
+async function handleBulkImportEnv() {
+  if (!bulkEnvText().trim())
+    return
+  const res = await fetch(`/api/projects/${encodeURIComponent(deployProjectId())}/secrets/import`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ scope: secretScope(), dotenv: bulkEnvText() }),
+  })
+  const body = await res.json()
+  if (body.ok) {
+    bulkEnvText.set('')
+    notice.set(`Imported ${body.data.imported.length} encrypted secret(s) into ${secretScope()}`)
+    await loadSecrets(deployProjectId())
+  }
+}
+
+async function handleTestEdgePath() {
+  const res = await fetch(`/api/projects/${encodeURIComponent(deployProjectId())}/edge-rules/test`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ path: edgeTestPath() }),
+  })
+  const body = await res.json()
+  if (body.ok) {
+    edgeTestOut.set(body.data.matched ? `Matched -> ${body.data.resultPath} (HTTP ${body.data.statusCode})` : `No rule matched (${body.data.resultPath})`)
+  }
+}
+
+async function handleApprovalDecision(id: string, decision: 'approved' | 'rejected') {
+  const res = await fetch(`/api/approvals/${encodeURIComponent(id)}/decide`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ decision }),
+  })
+  if (res.ok) {
+    notice.set(`Deployment approval ${id} marked ${decision}.`)
+    await refreshHub()
+  }
+}
+
+async function streamSelectedDeployLogs() {
+  const dep = selectedDeploy()
+  if (!dep)
+    return
+  sseLines.set([])
+  const res = await fetch(`/api/deployments/${encodeURIComponent(dep.id)}/logs/stream`)
+  if (res.ok) {
+    const raw = await res.text()
+    const parsed = raw
+      .split('\n')
+      .filter(l => l.startsWith('data: '))
+      .map((l) => {
+        try {
+          const obj = JSON.parse(l.slice(6))
+          return obj.line || `[done] status=${obj.status}`
+        }
+        catch {
+          return l.slice(6)
+        }
+      })
+    sseLines.set(parsed)
+    notice.set(`Streamed ${parsed.length} SSE events for ${dep.id}`)
+  }
+}
+
+async function refreshHub() {
+  try {
+    const res = await fetch('/api/deployments-hub')
+    if (res.ok) {
+      const data = (await res.json()).data
+      projects.set(data.projects || [])
+      environments.set(data.environments || [])
+      deployments.set(data.deployments || [])
+      freezes.set(data.freezes || [])
+      if (!selectedDeploy() && data.deployments?.length) {
+        selectedDeploy.set(data.deployments[0])
+      }
+      if (data.projects?.length) {
+        const pid = deployProjectId() || data.projects[0].id
+        await loadSecrets(pid)
+        await loadRound3Panels(pid)
+      }
+    }
+  }
+  catch {
+    // ignore offline error
+  }
+}
+
+async function loadSecrets(pid: string) {
+  const res = await fetch(`/api/projects/${encodeURIComponent(pid)}/secrets`)
+  if (res.ok) {
+    const body = await res.json()
+    secrets.set(body.data || [])
+    secretParity.set(body.parity || null)
+  }
+}
+
+async function handleCreateProject() {
+  if (!projName().trim())
+    return
+  busy.set(true)
+  try {
+    const res = await fetch('/api/projects', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: projName().trim(),
+        repoUrl: projRepo().trim(),
+        framework: projFramework(),
+        deployTarget: projTarget(),
+        provider: projProvider(),
+      }),
+    })
+    const body = await res.json()
+    if (body.ok) {
+      projName.set('')
+      deployProjectId.set(body.data.project.id)
+      notice.set(`Created project ${body.data.project.slug} -> ${body.data.productionEnv.vanityUrl}`)
+      await refreshHub()
+    }
+    else {
+      notice.set(body.error || 'Could not create project')
+    }
+  }
+  finally {
+    busy.set(false)
+  }
+}
+
+async function handleTriggerDeploy() {
+  busy.set(true)
+  try {
+    const res = await fetch('/api/deployments', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        projectId: deployProjectId(),
+        branch: deployBranch(),
+        canaryPct: deployCanary(),
+      }),
+    })
+    const body = await res.json()
+    if (body.ok) {
+      selectedDeploy.set(body.deployment)
+      notice.set(`Deployment ${body.deployment.id} live (${body.deployment.canaryPct}% traffic) -> ${body.deployment.immutableUrl}`)
+      await refreshHub()
+    }
+    else {
+      notice.set(body.error || 'Deployment blocked')
+    }
+  }
+  finally {
+    busy.set(false)
+  }
+}
+
+async function handleCreatePreview() {
+  busy.set(true)
+  try {
+    const res = await fetch('/api/previews', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        projectId: deployProjectId(),
+        prNumber: prNumber(),
+        branch: `feat/pr-${prNumber()}`,
+        commitSha: `pr${prNumber()}a8f1`,
+        forkDatabaseId: 'db-pg-primary',
+      }),
+    })
+    const body = await res.json()
+    if (body.ok) {
+      prComment.set(body.prCommentMarkdown || '')
+      selectedDeploy.set(body.deployment)
+      notice.set(`Preview live: ${body.environment.vanityUrl} (DB branch: ${body.environment.dbBranchName || 'none'})`)
+      await refreshHub()
+    }
+    else {
+      notice.set(body.error || 'Preview failed')
+    }
+  }
+  finally {
+    busy.set(false)
+  }
+}
+
+async function handleRollback(id: string) {
+  busy.set(true)
+  try {
+    const res = await fetch(`/api/deployments/${encodeURIComponent(id)}/rollback`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reason: 'Instant 1-click dashboard rollback' }),
+    })
+    const body = await res.json()
+    if (body.ok) {
+      selectedDeploy.set(body.rollback)
+      notice.set(`Rolled back in ${body.rollback.durationMs}ms -> ${body.rollback.id}`)
+      await refreshHub()
+    }
+  }
+  finally {
+    busy.set(false)
+  }
+}
+
+async function handleDiagnose(id: string) {
+  const res = await fetch(`/api/deployments/${encodeURIComponent(id)}/diagnose`)
+  const body = await res.json()
+  if (body.ok)
+    diagnosis.set(body.data)
+}
+
+async function handleSaveSecret() {
+  if (!secretKey().trim() || !secretValue().trim())
+    return
+  const res = await fetch(`/api/projects/${encodeURIComponent(deployProjectId())}/secrets`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ scope: secretScope(), key: secretKey().trim(), value: secretValue().trim() }),
+  })
+  const body = await res.json()
+  if (body.ok) {
+    secretKey.set('')
+    secretValue.set('')
+    notice.set(`Encrypted ${body.secret.key} in ${body.secret.scope} (v${body.secret.version})`)
+    await loadSecrets(deployProjectId())
+  }
+  else {
+    notice.set(body.error || 'Invalid secret key')
+  }
+}
+
+async function handleCreateFreeze() {
+  if (!freezeReason().trim())
+    return
+  const res = await fetch('/api/freezes', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      projectId: deployProjectId(),
+      reason: freezeReason().trim(),
+      endsAt: new Date(Date.now() + 24 * 3_600_000).toISOString(),
+    }),
+  })
+  const body = await res.json()
+  if (body.ok) {
+    freezeReason.set('')
+    notice.set(`Deploy freeze activated: ${body.data.reason}`)
+    await refreshHub()
+  }
+}
+
+async function handleEndFreeze(id: string) {
+  await fetch(`/api/freezes/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  notice.set('Deploy freeze lifted')
+  await refreshHub()
+}
+
+async function handlePlanDiff() {
+  const res = await fetch('/api/plan-diff', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      environment: 'production',
+      mode: planMode(),
+      provider: planMode() === 'serverless' ? 'aws' : 'hetzner',
+      region: planMode() === 'serverless' ? 'us-east-1' : 'fsn1',
+      enableNatGateway: planNat(),
+      enableManagedPostgres: planDb(),
+      warmConcurrency: planMode() === 'serverless' ? 1 : 0,
+    }),
+  })
+  const body = await res.json()
+  if (body.ok)
+    planDiff.set(body.data)
+}
+
+async function toggleEnvStatus(env: any, nextStatus: string) {
+  await fetch(`/api/environments/${encodeURIComponent(env.id)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ status: nextStatus }),
+  })
+  notice.set(`Environment ${env.name} -> ${nextStatus}`)
+  await refreshHub()
+}
+
+onMount(() => {
+  refreshHub()
+  handlePlanDiff()
+})
+</script>
+
+@section('content')
+<div class="flex flex-col gap-8">
+  <div class="flex flex-wrap gap-4 items-end justify-between">
+    <div class="flex flex-wrap gap-2 items-center">
+      <span class="px-2.5 py-1 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">{{ initialHub.projects.length }} projects · {{ initialHub.deployments.length }} releases</span>
+      <button type="button" @click="handleTriggerDeploy()" :disabled="busy()" class="px-3.5 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Trigger Production Deploy</button>
+    </div>
+  </div>
+
+  <div :show="notice() !== ''" class="px-4 py-2.5 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
+
+  <div class="grid gap-6 grid-cols-1 lg:grid-cols-12">
+    <div class="flex flex-col gap-4 lg:col-span-7 p-5 bg-panel border border-line rounded-panel">
+      <div class="flex flex-wrap gap-3 items-center justify-between">
+        <h2 class="font-semibold text-fg-strong text-sm">Immutable Deployments &amp; Instant Rollback</h2>
+        <div class="flex flex-wrap gap-2 items-center">
+          <select :value="deployProjectId()" @change="deployProjectId.set($event.target.value); loadSecrets($event.target.value)" class="px-2.5 py-1 text-fg-strong text-xs bg-surface border border-line rounded-control">
+            <template :for="p in projects()">
+              <option :value="p.id" :text="p.name"></option>
+            </template>
+          </select>
+          <input type="number" min="5" max="100" step="5" :value="deployCanary()" @input="deployCanary.set(Number($event.target.value) || 100)" class="px-2 py-1 w-16 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" title="Canary traffic %" />
+          <span class="text-[11px] text-fg-muted">% canary</span>
+        </div>
+      </div>
+
+      <div class="flex flex-col gap-2.5">
+        <template :for="d in deployments()">
+          <div @click="selectedDeploy.set(d); diagnosis.set(null)" class="flex flex-wrap gap-3 items-center justify-between p-3.5 bg-surface/70 hover:bg-surface border border-line rounded-control transition-colors cursor-pointer">
+            <div class="min-w-0">
+              <div class="flex flex-wrap gap-2 items-center">
+                <span class="px-2 py-0.5 font-mono text-[10px] uppercase rounded-pill" :class="d.status === 'live' ? 'bg-success/15 text-success' : 'bg-accent-soft text-accent-soft-ink'" :text="d.status"></span>
+                <span class="font-mono font-semibold text-fg-strong text-xs" :text="d.commitSha"></span>
+                <span class="font-medium text-fg-strong text-xs truncate" :text="d.commitMessage"></span>
+              </div>
+              <p class="mt-1 font-mono text-[11px] text-fg-muted" :text="`${d.id} · ${d.branch} · ${d.canaryPct}% traffic · ${Math.round(d.durationMs / 1000 * 10) / 10}s · ${d.previewUrl || d.immutableUrl}`"></p>
+            </div>
+            <div class="flex gap-1.5 shrink-0">
+              <button type="button" @click.stop="handleDiagnose(d.id)" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded">AI Doctor</button>
+              <button type="button" @click.stop="handleRollback(d.id)" class="px-2.5 py-1 font-semibold text-accent text-xs bg-accent-soft/60 hover:bg-accent-soft rounded">Rollback</button>
+            </div>
+          </div>
+        </template>
+      </div>
+    </div>
+
+    <div class="flex flex-col gap-4 lg:col-span-5 p-5 bg-panel border border-line rounded-panel">
+      <div class="flex items-center justify-between">
+        <h2 class="font-semibold text-fg-strong text-sm">Build Log Stream &amp; AI Doctor</h2>
+        <span class="font-mono text-[11px] text-fg-muted" :text="selectedDeploy() ? selectedDeploy().id : 'Select a deploy'"></span>
+      </div>
+      <div :show="selectedDeploy() !== null" class="flex flex-col gap-3">
+        <template :if="selectedDeploy()">
+          <div class="flex flex-wrap gap-1.5">
+            <template :for="ph in selectedDeploy().phases">
+              <span class="px-2 py-0.5 font-mono text-[10px] bg-surface border border-line rounded-pill" :text="`${ph.name} (${(ph.durationMs / 1000).toFixed(1)}s)`"></span>
+            </template>
+          </div>
+          <pre class="overflow-x-auto p-3.5 max-h-56 font-mono text-[11px] text-fg-strong bg-surface border border-line rounded-control" :text="(selectedDeploy().buildLogs || []).join('\n')"></pre>
+        </template>
+      </div>
+      <div :show="diagnosis() !== null" class="p-3.5 bg-accent-soft/40 border border-accent/30 rounded-control">
+        <template :if="diagnosis()">
+          <p class="font-mono text-[11px] text-accent uppercase" :text="`AI Build Doctor · ${diagnosis().category} (${Math.round(diagnosis().confidence * 100)}% confidence)`"></p>
+          <p class="mt-1 font-semibold text-fg-strong text-xs" :text="diagnosis().summary"></p>
+          <p class="mt-1 text-fg-muted text-xs" :text="diagnosis().rootCause"></p>
+        </template>
+      </div>
+
+      <div class="pt-3 border-line border-t">
+        <h3 class="mb-2 font-semibold text-fg-strong text-xs tracking-wider uppercase">Launch Ephemeral PR Preview + Postgres Branch</h3>
+        <div class="flex gap-2 items-center">
+          <input type="number" min="1" max="99999" :value="prNumber()" @input="prNumber.set(Number($event.target.value) || 43)" class="px-2.5 py-1.5 w-24 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          <button type="button" @click="handleCreatePreview()" :disabled="busy()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Spin Up PR Preview</button>
+        </div>
+        <pre :show="prComment() !== ''" class="overflow-x-auto mt-2.5 p-3 font-mono text-[11px] text-fg-muted bg-surface border border-line rounded-control" :text="prComment()"></pre>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid gap-6 grid-cols-1 lg:grid-cols-12">
+    <div class="lg:col-span-6 p-5 bg-panel border border-line rounded-panel">
+      <h2 class="mb-3 font-semibold text-fg-strong text-sm">Environments (Auto-Scale, Idle Hibernation &amp; Maintenance)</h2>
+      <div class="flex flex-col gap-2.5">
+        <template :for="env in environments()">
+          <div class="flex flex-wrap gap-3 items-center justify-between p-3.5 bg-surface/70 border border-line rounded-control">
+            <div>
+              <div class="flex gap-2 items-center">
+                <span class="font-semibold text-fg-strong text-xs" :text="env.name"></span>
+                <span class="px-2 py-0.5 font-mono text-[10px] uppercase bg-panel border border-line rounded-pill" :text="env.status"></span>
+                <span class="px-2 py-0.5 font-mono text-[10px] text-fg-muted bg-panel border border-line rounded-pill" :text="`scale ${env.scaleMin}-${env.scaleMax} · sleep ${env.hibernationIdleMinutes}m`"></span>
+              </div>
+              <p class="mt-1 font-mono text-[11px] text-fg-muted" :text="`${env.customDomain || env.vanityUrl} · protection: ${env.protectionMode}${env.dbBranchName ? ' · DB: ' + env.dbBranchName : ''}`"></p>
+            </div>
+            <div class="flex gap-1.5">
+              <button type="button" @click="toggleEnvStatus(env, env.status === 'hibernating' ? 'active' : 'hibernating')" class="px-2.5 py-1 text-fg-strong text-xs bg-panel border border-line rounded" :text="env.status === 'hibernating' ? 'Wake' : 'Hibernate'"></button>
+              <button type="button" @click="toggleEnvStatus(env, env.status === 'maintenance' ? 'active' : 'maintenance')" class="px-2.5 py-1 text-fg-strong text-xs bg-panel border border-line rounded" :text="env.status === 'maintenance' ? 'Exit 503' : 'Maintenance'"></button>
+            </div>
+          </div>
+        </template>
+      </div>
+
+      <div class="mt-5 pt-4 border-line border-t">
+        <h3 class="mb-2 font-semibold text-fg-strong text-xs tracking-wider uppercase">Connect New Git Project</h3>
+        <div class="grid gap-2 grid-cols-1 sm:grid-cols-2">
+          <input type="text" placeholder="Project name (e.g. Billing API)" :value="projName()" @input="projName.set($event.target.value)" class="px-3 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          <input type="text" placeholder="https://github.com/org/repo" :value="projRepo()" @input="projRepo.set($event.target.value)" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          <select :value="projFramework()" @change="projFramework.set($event.target.value)" class="px-3 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">
+            <option value="stacks">Stacks (Bun + STX)</option>
+            <option value="laravel">Laravel (PHP + Horizon)</option>
+            <option value="nextjs">Next.js</option>
+            <option value="nuxt">Nuxt</option>
+            <option value="astro">Astro</option>
+            <option value="bun">Bun API</option>
+            <option value="docker">Dockerfile</option>
+          </select>
+          <select :value="projTarget()" @change="projTarget.set($event.target.value)" class="px-3 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">
+            <option value="vps">BYOC VPS (Forge / rpx)</option>
+            <option value="serverless">Serverless Lambda (Vapor)</option>
+            <option value="edge">Edge Static / Functions</option>
+            <option value="container">Container (ECS / Cloud Run)</option>
+          </select>
+        </div>
+        <button type="button" @click="handleCreateProject()" :disabled="busy()" class="mt-2.5 px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Import Repository</button>
+      </div>
+    </div>
+
+    <div class="flex flex-col gap-5 lg:col-span-6 p-5 bg-panel border border-line rounded-panel">
+      <div>
+        <div class="flex flex-wrap gap-2 items-center justify-between mb-3">
+          <h2 class="font-semibold text-fg-strong text-sm">Visual ts-cloud IaC Plan Diff &amp; NAT Gateway Advisor</h2>
+          <div class="flex gap-2 items-center">
+            <select :value="planMode()" @change="planMode.set($event.target.value); handlePlanDiff()" class="px-2 py-1 text-fg-strong text-xs bg-surface border border-line rounded">
+              <option value="serverless">Vapor Serverless (AWS)</option>
+              <option value="server">BYOC Server (Hetzner)</option>
+            </select>
+            <label class="flex gap-1 items-center text-fg-muted text-xs"><input type="checkbox" :checked="planNat()" @change="planNat.set($event.target.checked); handlePlanDiff()" /> NAT GW</label>
+            <label class="flex gap-1 items-center text-fg-muted text-xs"><input type="checkbox" :checked="planDb()" @change="planDb.set($event.target.checked); handlePlanDiff()" /> Postgres</label>
+          </div>
+        </div>
+        <template :if="planDiff()">
+          <div class="flex flex-col gap-1.5 mb-2">
+            <template :for="c in planDiff().changes">
+              <div class="flex items-center justify-between px-3 py-2 font-mono text-[11px] bg-surface border border-line rounded">
+                <span class="truncate"><strong class="text-success">+</strong> <span :text="`${c.resourceType} (${c.region})`"></span></span>
+                <span class="shrink-0 text-fg-strong" :text="`+$${(c.monthlyDeltaCents / 100).toFixed(0)}/mo`"></span>
+              </div>
+            </template>
+          </div>
+          <p class="font-mono text-fg-strong text-xs" :text="`Estimated monthly delta: +$${(planDiff().totalMonthlyDeltaCents / 100).toFixed(0)}/mo`"></p>
+          <template :for="w in planDiff().costWarnings">
+            <p class="mt-2 px-3 py-2 text-warning text-xs bg-warning-soft/50 border border-warning/30 rounded" :text="w"></p>
+          </template>
+        </template>
+      </div>
+
+      <div class="pt-4 border-line border-t">
+        <h3 class="mb-2 font-semibold text-fg-strong text-sm">Encrypted Secrets Matrix &amp; Deploy Freezes</h3>
+        <div class="grid gap-2 grid-cols-1 sm:grid-cols-4 mb-2">
+          <select :value="secretScope()" @change="secretScope.set($event.target.value)" class="px-2 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded">
+            <option value="production">production</option>
+            <option value="staging">staging</option>
+            <option value="preview">preview</option>
+            <option value="shared">shared</option>
+          </select>
+          <input type="text" placeholder="STRIPE_SECRET_KEY" :value="secretKey()" @input="secretKey.set($event.target.value)" class="px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded" />
+          <input type="password" placeholder="Secret value" :value="secretValue()" @input="secretValue.set($event.target.value)" class="px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded" />
+          <button type="button" @click="handleSaveSecret()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded">Encrypt Secret</button>
+        </div>
+        <div class="flex flex-wrap gap-1.5 mb-3">
+          <template :for="s in secrets()">
+            <span class="px-2 py-0.5 font-mono text-[11px] bg-surface border border-line rounded" :text="`${s.scope}:${s.key}=${s.maskedValue}`"></span>
+          </template>
+        </div>
+        <div class="flex gap-2 items-center">
+          <input type="text" placeholder="Deploy freeze reason (e.g. Black Friday launch window)" :value="freezeReason()" @input="freezeReason.set($event.target.value)" class="flex-1 px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded" />
+          <button type="button" @click="handleCreateFreeze()" class="px-3 py-1.5 font-semibold text-danger text-xs bg-danger/10 border border-danger/30 rounded">Freeze Prod (24h)</button>
+        </div>
+        <div class="flex flex-col gap-1.5 mt-2">
+          <template :for="f in freezes()">
+            <div :show="f.active" class="flex items-center justify-between px-3 py-2 text-xs bg-danger/10 border border-danger/30 rounded">
+              <span class="font-medium text-danger" :text="`FROZEN: ${f.reason}`"></span>
+              <button type="button" @click="handleEndFreeze(f.id)" class="px-2 py-0.5 font-mono text-[11px] text-fg-strong bg-panel border border-line rounded">Lift Freeze</button>
+            </div>
+          </template>
+        </div>
+
+        <div class="mt-4 pt-4 border-line border-t">
+          <div class="flex items-center justify-between mb-2">
+            <h3 class="font-semibold text-fg-strong text-xs">Bulk .env Importer &amp; Live SSE Stream</h3>
+            <button type="button" @click="streamSelectedDeployLogs()" class="px-2.5 py-1 font-mono text-accent text-xs bg-accent-soft/60 rounded">Stream SSE Logs</button>
+          </div>
+          <div class="flex gap-2">
+            <textarea rows="2" placeholder="Paste KEY=VALUE lines to encrypt in bulk..." :value="bulkEnvText()" @input="bulkEnvText.set($event.target.value)" class="flex-1 p-2 font-mono text-fg-strong text-xs bg-surface border border-line rounded"></textarea>
+            <button type="button" @click="handleBulkImportEnv()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded">Bulk Import</button>
+          </div>
+          <div :show="sseLines().length > 0" class="overflow-y-auto mt-2 p-2.5 max-h-32 font-mono text-[11px] text-success bg-surface border border-line rounded">
+            <template :for="ln in sseLines()">
+              <p :text="ln"></p>
+            </template>
+          </div>
+        </div>
+
+        <div class="mt-4 pt-4 border-line border-t">
+          <div class="flex flex-wrap gap-2 items-center justify-between mb-2">
+            <h3 class="font-semibold text-fg-strong text-xs">Edge Rules Dry-Run Tester &amp; Approvals</h3>
+            <div class="flex gap-1.5">
+              <input type="text" :value="edgeTestPath()" @input="edgeTestPath.set($event.target.value)" class="px-2 py-1 w-36 font-mono text-fg-strong text-xs bg-surface border border-line rounded" />
+              <button type="button" @click="handleTestEdgePath()" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-surface border border-line rounded">Test Path</button>
+            </div>
+          </div>
+          <p :show="edgeTestOut() !== ''" class="mb-2 font-mono text-accent text-xs" :text="edgeTestOut()"></p>
+          <div :show="approvals().length > 0" class="flex flex-col gap-1.5">
+            <template :for="apr in approvals()">
+              <div :show="apr.status === 'pending'" class="flex items-center justify-between p-2 text-xs bg-surface border border-line rounded">
+                <span class="font-mono text-fg-strong" :text="`Approval: ${apr.branch}@${apr.commitSha} (${apr.requestedBy})`"></span>
+                <div class="flex gap-1.5">
+                  <button type="button" @click="handleApprovalDecision(apr.id, 'approved')" class="px-2 py-0.5 font-semibold text-success bg-success/10 border border-success/30 rounded">Approve</button>
+                  <button type="button" @click="handleApprovalDecision(apr.id, 'rejected')" class="px-2 py-0.5 font-semibold text-danger bg-danger/10 border border-danger/30 rounded">Reject</button>
+                </div>
+              </div>
+            </template>
+          </div>
+          <p :show="formSubs().length > 0" class="mt-2 font-mono text-[11px] text-fg-muted" :text="`Captured public form submissions: ${formSubs().length}`"></p>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+@endsection

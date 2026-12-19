@@ -1,0 +1,28 @@
+@extends('layouts/default')
+
+<script server>
+const pageTitle = 'InfraHQ vs Fly.io'
+const pageDescription = 'Compare InfraHQ multi-cloud control plane against Fly.io: WireGuard private mesh, GeoDNS routing, full BYOC AWS/GCP/Hetzner freedom, and Guarded DB Studio.'
+const canonicalPath = '/compare/fly-io'
+const navActive = '/compare/vercel'
+</script>
+
+@section('content')
+<section class="mx-auto px-6 py-14 max-w-4xl">
+  <p class="font-mono text-accent text-xs uppercase">Comparison</p>
+  <h1 class="mt-2 font-bold text-3xl text-fg-strong tracking-tight">InfraHQ vs Fly.io</h1>
+  <p class="mt-2 text-fg-muted text-sm">Get WireGuard private mesh networking and multi-region GeoDNS across any cloud provider without single-vendor lock-in.</p>
+  <div class="overflow-hidden mt-8 bg-panel border border-line rounded-panel">
+    <table class="w-full text-left text-xs">
+      <thead class="font-mono text-fg-muted uppercase bg-surface border-b border-line">
+        <tr><th class="p-4">Capability</th><th class="p-4">InfraHQ</th><th class="p-4">Fly.io</th></tr>
+      </thead>
+      <tbody class="divide-line divide-y">
+        <tr><td class="p-4 font-semibold text-fg-strong">WireGuard Private Mesh &amp; Internal DNS</td><td class="p-4 text-success">10.99.x.x mesh across AWS, GCP &amp; Hetzner</td><td class="p-4 text-fg-muted">6PN inside Fly network only</td></tr>
+        <tr><td class="p-4 font-semibold text-fg-strong">Managed DB PITR + Guarded SQL Studio</td><td class="p-4 text-success">Built-in Litestream/pgBackRest + SQL Studio</td><td class="p-4 text-fg-muted">CLI / external Postgres management</td></tr>
+        <tr><td class="p-4 font-semibold text-fg-strong">Native Desktop + Mobile Incident Commander</td><td class="p-4 text-success">macOS Craft + iOS/Android Touch ID</td><td class="p-4 text-fg-muted">Web + flyctl CLI</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+@endsection

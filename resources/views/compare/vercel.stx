@@ -1,0 +1,112 @@
+@extends('layouts/default')
+
+<script server>
+import { vercelComparison } from '../../data/site'
+
+const pageTitle = 'InfraHQ vs Vercel'
+const pageDescription = 'Compare InfraHQ and Vercel: Git PR previews, atomic rollbacks, BYOC Hetzner zero-egress compute, persistent servers, and flat team pricing.'
+const canonicalPath = '/compare/vercel'
+const navActive = '/compare/vercel'
+</script>
+
+<script client>
+const seats = state(8)
+const bandwidthTb = state(5)
+const fnGbHours = state(1800)
+const deployProtection = state(true)
+
+const calc = derived(() => {
+  const s = seats()
+  const tb = bandwidthTb()
+  const fn = fnGbHours()
+  const extraTb = Math.max(0, tb - 1)
+  const extraFn = Math.max(0, fn - 1000)
+  const vercel = Math.round(s * 20 + extraTb * 150 + extraFn * 0.18 + (deployProtection() ? 150 : 0))
+  const ihqPlan = s <= 5 ? 'Pro' : s <= 25 ? 'Team' : 'Scale'
+  const ihqFee = s <= 5 ? 29 : s <= 25 ? 79 : 249
+  const hetzner = Math.max(1, Math.ceil(tb / 18)) * 16
+  const ihqTotal = ihqFee + hetzner
+  return { vercel, ihqPlan, ihqFee, hetzner, ihqTotal, annualSavings: Math.max(0, (vercel - ihqTotal) * 12) }
+})
+</script>
+
+@section('content')
+<section class="flex flex-col gap-10 mx-auto px-4 py-16 sm:px-6 max-w-5xl">
+  <div class="flex flex-col gap-3 max-w-2xl">
+    <p class="font-mono text-accent text-xs tracking-wider uppercase">Honest Comparison</p>
+    <h1 class="font-bold text-4xl text-fg-strong tracking-tight">InfraHQ vs Vercel</h1>
+    <p class="text-base text-fg-muted">Keep the exact Git-push PR preview and instant rollback DX you love, without $20/seat fees, $150/TB bandwidth overages, or serverless-only limits.</p>
+    <div class="flex flex-wrap gap-2 pt-2 text-xs">
+      <a href="/compare/laravel-forge" class="px-3 py-1 bg-panel border border-line rounded-control hover:border-line-strong">vs Laravel Forge</a>
+      <a href="/compare/laravel-vapor" class="px-3 py-1 bg-panel border border-line rounded-control hover:border-line-strong">vs Laravel Vapor</a>
+      <a href="/compare/laravel-cloud" class="px-3 py-1 bg-panel border border-line rounded-control hover:border-line-strong">vs Laravel Cloud</a>
+      <a href="/compare/netlify" class="px-3 py-1 bg-panel border border-line rounded-control hover:border-line-strong">vs Netlify</a>
+      <a href="/compare/datadog" class="px-3 py-1 bg-panel border border-line rounded-control hover:border-line-strong">vs Datadog</a>
+    </div>
+  </div>
+
+  <div class="p-6 bg-panel border border-line rounded-panel">
+    <h2 class="mb-4 font-semibold text-base text-fg-strong">Vercel Pro vs InfraHQ + Hetzner Bill Estimator</h2>
+    <div class="grid gap-6 grid-cols-1 md:grid-cols-3 mb-5">
+      <div>
+        <label class="block mb-1 text-fg-muted text-xs">Team Seats: <strong class="font-mono text-fg-strong" :text="seats()">8</strong></label>
+        <input type="range" min="1" max="50" step="1" :value="seats()" @input="seats.set(Number($event.target.value))" class="w-full" />
+      </div>
+      <div>
+        <label class="block mb-1 text-fg-muted text-xs">Monthly Bandwidth (TB): <strong class="font-mono text-fg-strong" :text="`${bandwidthTb()} TB`">5 TB</strong></label>
+        <input type="range" min="1" max="40" step="1" :value="bandwidthTb()" @input="bandwidthTb.set(Number($event.target.value))" class="w-full" />
+      </div>
+      <div>
+        <label class="block mb-1 text-fg-muted text-xs">Function GB-Hours: <strong class="font-mono text-fg-strong" :text="fnGbHours()">1800</strong></label>
+        <input type="range" min="100" max="10000" step="100" :value="fnGbHours()" @input="fnGbHours.set(Number($event.target.value))" class="w-full" />
+      </div>
+    </div>
+    <label class="inline-flex gap-2 items-center mb-5 text-fg-muted text-xs cursor-pointer">
+      <input type="checkbox" :checked="deployProtection()" @change="deployProtection.set($event.target.checked)" />
+      <span>Include Vercel Deployment Protection add-on ($150/mo; included in InfraHQ)</span>
+    </label>
+    <div class="grid gap-4 grid-cols-1 md:grid-cols-3 tabular-nums">
+      <div class="p-4 bg-surface border border-line rounded-control">
+        <p class="text-fg-muted text-xs uppercase">Vercel Estimate</p>
+        <p class="mt-1 font-bold text-2xl text-fg-strong" :text="`$${calc().vercel.toLocaleString()}/mo`"></p>
+        <p class="mt-1 text-fg-muted text-xs">Seats + bandwidth + GB-hrs</p>
+      </div>
+      <div class="p-4 bg-surface border border-accent/40 rounded-control">
+        <p class="text-accent text-xs uppercase" :text="`InfraHQ ${calc().ihqPlan} + Hetzner`"></p>
+        <p class="mt-1 font-bold text-2xl text-fg-strong" :text="`$${calc().ihqTotal.toLocaleString()}/mo`"></p>
+        <p class="mt-1 text-fg-muted text-xs" :text="`$${calc().ihqFee} flat + $${calc().hetzner} compute (20 TB free)`"></p>
+      </div>
+      <div class="p-4 bg-success/10 border border-success/30 rounded-control">
+        <p class="text-success text-xs uppercase">Annualized Savings</p>
+        <p class="mt-1 font-bold text-2xl text-success" :text="`$${calc().annualSavings.toLocaleString()}/yr`"></p>
+        <p class="mt-1 text-fg-muted text-xs">With hard spend caps included</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="overflow-hidden bg-panel border border-line rounded-panel">
+    <table class="w-full text-left text-sm">
+      <thead class="text-fg-muted text-xs tracking-wider uppercase bg-surface border-b border-line">
+        <tr>
+          <th class="px-5 py-3.5">Capability</th>
+          <th class="px-5 py-3.5 text-fg-strong">InfraHQ</th>
+          <th class="px-5 py-3.5">Vercel</th>
+        </tr>
+      </thead>
+      <tbody class="divide-line divide-y">
+        @foreach(vercelComparison as row)
+          <tr>
+            <td class="px-5 py-4 font-medium text-fg-strong">{{ row.capability }}</td>
+            <td class="px-5 py-4 text-fg">{{ row.infrahq }}</td>
+            <td class="px-5 py-4 text-fg-muted">{{ row.competitor }}</td>
+          </tr>
+        @endforeach
+      </tbody>
+    </table>
+  </div>
+  <div class="flex flex-wrap gap-3">
+    <a href="/tools/config-converter" class="px-4 py-2 font-semibold text-accent-ink text-sm bg-accent-solid hover:bg-accent-solid-hover rounded-control">Convert your vercel.json to ts-cloud</a>
+    <a href="/dashboard/deployments" class="px-4 py-2 font-semibold text-fg-strong text-sm bg-panel border border-line rounded-control">Try Live Deployments Hub</a>
+  </div>
+</section>
+@endsection

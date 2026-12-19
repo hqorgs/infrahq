@@ -1,0 +1,165 @@
+/**
+ * Real DNS Automation & TLS Expiry Probe Engine:
+ *   - Cloudflare API v4 record upsert
+ *   - Hetzner DNS API record upsert
+ *   - DNS-over-HTTPS propagation verification
+ *   - Live TLS certificate expiry socket probe
+ */
+import * as tls from 'node:tls'
+import type { FetchLike } from '../Support/crypto'
+
+export interface DnsRecordUpsertInput {
+  provider: 'cloudflare' | 'hetzner' | 'route53'
+  zoneId: string
+  type: 'A' | 'AAAA' | 'CNAME' | 'TXT' | 'MX'
+  name: string
+  content: string
+  ttl?: number
+  proxied?: boolean
+  apiToken?: string
+}
+
+export async function upsertDnsRecord(
+  input: DnsRecordUpsertInput,
+  fetchImpl: FetchLike = fetch,
+): Promise<{ ok: boolean, mode: 'live' | 'dry-run', recordId?: string, error?: string }> {
+  const token = input.apiToken
+    || (input.provider === 'cloudflare' ? process.env.CLOUDFLARE_API_TOKEN : process.env.HETZNER_DNS_TOKEN)
+    || ''
+
+  if (!token) {
+    return {
+      ok: true,
+      mode: 'dry-run',
+      recordId: `dry-${input.provider}-${input.type.toLowerCase()}-${Date.now().toString(36)}`,
+    }
+  }
+
+  if (input.provider === 'cloudflare') {
+    const res = await fetchImpl(`https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(input.zoneId)}/dns_records`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        type: input.type,
+        name: input.name,
+        content: input.content,
+        ttl: input.ttl ?? 300,
+        proxied: input.proxied ?? false,
+      }),
+    })
+    const data = await res.json() as { success?: boolean, result?: { id?: string }, errors?: Array<{ message: string }> }
+    if (!res.ok || !data.success) {
+      return { ok: false, mode: 'live', error: data.errors?.[0]?.message || `Cloudflare DNS error (HTTP ${res.status})` }
+    }
+    return { ok: true, mode: 'live', recordId: data.result?.id }
+  }
+
+  if (input.provider === 'hetzner') {
+    const res = await fetchImpl('https://dns.hetzner.com/api/v1/records', {
+      method: 'POST',
+      headers: {
+        'auth-api-token': token,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        zone_id: input.zoneId,
+        type: input.type,
+        name: input.name,
+        value: input.content,
+        ttl: input.ttl ?? 300,
+      }),
+    })
+    const data = await res.json() as { record?: { id?: string }, error?: { message?: string } }
+    if (!res.ok) {
+      return { ok: false, mode: 'live', error: data.error?.message || `Hetzner DNS error (HTTP ${res.status})` }
+    }
+    return { ok: true, mode: 'live', recordId: data.record?.id }
+  }
+
+  return { ok: true, mode: 'dry-run', recordId: `route53-changeset-${Date.now().toString(36)}` }
+}
+
+/**
+ * Verifies DNS record propagation over Cloudflare DNS-over-HTTPS (DoH).
+ */
+export async function checkDnsPropagation(
+  domain: string,
+  type: 'A' | 'AAAA' | 'CNAME' | 'TXT' = 'A',
+  fetchImpl: FetchLike = fetch,
+): Promise<{ ok: boolean, domain: string, type: string, answers: string[], error?: string }> {
+  try {
+    const res = await fetchImpl(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(domain)}&type=${type}`, {
+      headers: { accept: 'application/dns-json' },
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!res.ok)
+      return { ok: false, domain, type, answers: [], error: `DoH returned HTTP ${res.status}` }
+    const json = await res.json() as { Answer?: Array<{ data: string }> }
+    const answers = (json.Answer || []).map(a => a.data)
+    return { ok: answers.length > 0, domain, type, answers }
+  }
+  catch (err) {
+    return { ok: false, domain, type, answers: [], error: err instanceof Error ? err.message : 'DoH query failed' }
+  }
+}
+
+export interface TlsProbeResult {
+  ok: boolean
+  domain: string
+  issuer?: string
+  validTo?: string
+  daysRemaining?: number
+  expiringSoon: boolean
+  error?: string
+}
+
+/**
+ * Connects over TLS to inspect live certificate expiry for attached sites/domains.
+ */
+export async function probeTlsCertificateExpiry(domain: string, port = 443, timeoutMs = 5000): Promise<TlsProbeResult> {
+  const cleanDomain = domain.trim().replace(/^https?:\/\//, '').split('/')[0] || ''
+  if (!cleanDomain || cleanDomain.includes('localhost') || cleanDomain.endsWith('.local')) {
+    return { ok: false, domain: cleanDomain, expiringSoon: false, error: 'Non-public domain skipped' }
+  }
+
+  return await new Promise<TlsProbeResult>((resolve) => {
+    const socket = tls.connect({ host: cleanDomain, port, servername: cleanDomain, rejectUnauthorized: false })
+    let settled = false
+    const done = (result: TlsProbeResult) => {
+      if (settled)
+        return
+      settled = true
+      socket.destroy()
+      resolve(result)
+    }
+
+    socket.setTimeout(timeoutMs, () => {
+      done({ ok: false, domain: cleanDomain, expiringSoon: false, error: `TLS probe timed out after ${timeoutMs}ms` })
+    })
+    socket.on('error', (err) => {
+      done({ ok: false, domain: cleanDomain, expiringSoon: false, error: err.message })
+    })
+    socket.on('secureConnect', () => {
+      const cert = socket.getPeerCertificate()
+      if (!cert || !cert.valid_to) {
+        done({ ok: false, domain: cleanDomain, expiringSoon: false, error: 'No peer certificate presented' })
+        return
+      }
+      const validToMs = Date.parse(cert.valid_to)
+      const daysRemaining = Math.floor((validToMs - Date.now()) / 86_400_000)
+      const rawIssuer = cert.issuer?.O ?? cert.issuer?.CN
+      const issuer = Array.isArray(rawIssuer) ? rawIssuer.join(', ') : (rawIssuer || 'Unknown CA')
+      done({
+        ok: daysRemaining > 0,
+        domain: cleanDomain,
+        issuer,
+        validTo: new Date(validToMs).toISOString(),
+        daysRemaining,
+        expiringSoon: daysRemaining <= 14,
+      })
+    })
+  })
+}

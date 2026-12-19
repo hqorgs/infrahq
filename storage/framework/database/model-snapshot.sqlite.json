@@ -1,0 +1,3375 @@
+{
+  "dialect": "sqlite",
+  "generatedFrom": "app/Models/*.ts",
+  "modelCount": 46,
+  "tables": [
+    {
+      "table": "alert_rules",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "provider",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "all"
+        },
+        {
+          "name": "metric",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "operator",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "gt"
+        },
+        {
+          "name": "threshold",
+          "type": "float",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "window_minutes",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 5
+        },
+        {
+          "name": "enabled",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 1
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "api_tokens",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "token_hash",
+          "type": "string",
+          "nullable": false,
+          "unique": true
+        },
+        {
+          "name": "role",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "operator"
+        },
+        {
+          "name": "scopes_json",
+          "type": "text",
+          "nullable": false,
+          "unique": false,
+          "default": "[\"*\"]"
+        },
+        {
+          "name": "expires_at",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "revoked_at",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "last_used_at",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "app_sessions",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "user_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "token_hash",
+          "type": "string",
+          "nullable": false,
+          "unique": true
+        },
+        {
+          "name": "step_up_verified_at",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "expires_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "app_users",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "email",
+          "type": "string",
+          "nullable": false,
+          "unique": true
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "password_hash",
+          "type": "text",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "totp_secret_encrypted",
+          "type": "text",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "passkey_credential_id",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "audit_logs",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "actor",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "role",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "action",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "target_type",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "target_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "metadata_json",
+          "type": "text",
+          "nullable": false,
+          "unique": false,
+          "default": "{}"
+        },
+        {
+          "name": "prev_hash",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "GENESIS"
+        },
+        {
+          "name": "entry_hash",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": ""
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "background_jobs",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "queue",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "default"
+        },
+        {
+          "name": "job_name",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "payload_json",
+          "type": "text",
+          "nullable": false,
+          "unique": false,
+          "default": "{}"
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "queued"
+        },
+        {
+          "name": "attempts",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 0
+        },
+        {
+          "name": "max_attempts",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 3
+        },
+        {
+          "name": "last_error",
+          "type": "text",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "finished_at",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "backup_snapshots",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "target_type",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "target_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "target_name",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "destination",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "r2"
+        },
+        {
+          "name": "encrypted",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 1
+        },
+        {
+          "name": "size_mb",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 0
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "completed"
+        },
+        {
+          "name": "verified_at",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "cli_connect_sessions",
+      "primaryKey": "code",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "code",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "confirm_code",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "app_name",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "pending"
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "project_slug",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "issued_key",
+          "type": "text",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "issued_read_key",
+          "type": "text",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "expires_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "cloud_accounts",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "provider",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "region",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "allow_write_actions",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 0
+        },
+        {
+          "name": "encrypted_creds",
+          "type": "text",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "connected"
+        },
+        {
+          "name": "last_error",
+          "type": "text",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "last_synced_at",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "cron_heartbeats",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "cron_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "ok"
+        },
+        {
+          "name": "duration_ms",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 0
+        },
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 0
+        },
+        {
+          "name": "received_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "cron_jobs",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "server_id",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "environment_id",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "schedule",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "command",
+          "type": "text",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "heartbeat_token",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "statushq_ping_url",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "enabled",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 1
+        },
+        {
+          "name": "last_run_at",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "last_exit_code",
+          "type": "integer",
+          "nullable": true,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "daemons",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "server_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "command",
+          "type": "text",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "user",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "infrahq"
+        },
+        {
+          "name": "replicas",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 1
+        },
+        {
+          "name": "memory_high_mb",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 256
+        },
+        {
+          "name": "memory_max_mb",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 512
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "running"
+        },
+        {
+          "name": "restarts",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "demo_sandboxes",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "project_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "branch",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "url",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "active"
+        },
+        {
+          "name": "expires_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "deploy_approvals",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "project_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "environment_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "requested_by",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "branch",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "commit_sha",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "commit_message",
+          "type": "text",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "pending"
+        },
+        {
+          "name": "decided_by",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "decided_at",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "deploy_freezes",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "project_id",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "reason",
+          "type": "text",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "starts_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "ends_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "allow_owner_override",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 1
+        },
+        {
+          "name": "active",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 1
+        },
+        {
+          "name": "created_by",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "deployments",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "project_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "environment_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "branch",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "commit_sha",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "commit_message",
+          "type": "text",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "author",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "immutable_url",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "preview_url",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "canary_pct",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 100
+        },
+        {
+          "name": "duration_ms",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 0
+        },
+        {
+          "name": "build_logs_json",
+          "type": "text",
+          "nullable": false,
+          "unique": false,
+          "default": "[]"
+        },
+        {
+          "name": "phases_json",
+          "type": "text",
+          "nullable": false,
+          "unique": false,
+          "default": "[]"
+        },
+        {
+          "name": "rollback_of",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "finished_at",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "dev_tunnels",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "slug",
+          "type": "string",
+          "nullable": false,
+          "unique": true
+        },
+        {
+          "name": "local_port",
+          "type": "integer",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "public_url",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "require_sso",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 1
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "active"
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "edge_kv_entries",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "project_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "namespace",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "default"
+        },
+        {
+          "name": "key",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "value_json",
+          "type": "text",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "updated_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "edge_kv_entries_scope_unique",
+          "columns": [
+            "team_id",
+            "project_id",
+            "namespace",
+            "key"
+          ],
+          "unique": true
+        }
+      ]
+    },
+    {
+      "table": "edge_rules",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "project_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "kind",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "source_pattern",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "target",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "status_code",
+          "type": "integer",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "config_json",
+          "type": "text",
+          "nullable": false,
+          "unique": false,
+          "default": "{}"
+        },
+        {
+          "name": "enabled",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 1
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "env_secret_versions",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "project_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "scope",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "key",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "version",
+          "type": "integer",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "value_encrypted",
+          "type": "text",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "masked_value",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "updated_by",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "env_secrets",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "project_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "scope",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "key",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "value_encrypted",
+          "type": "text",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "masked_value",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "version",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 1
+        },
+        {
+          "name": "updated_by",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "updated_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "env_secrets_scope_key_unique",
+          "columns": [
+            "team_id",
+            "project_id",
+            "scope",
+            "key"
+          ],
+          "unique": true
+        }
+      ]
+    },
+    {
+      "table": "environments",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "project_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "kind",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "branch",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "pr_number",
+          "type": "integer",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "vanity_url",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "custom_domain",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "active"
+        },
+        {
+          "name": "maintenance_bypass_secret",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "protection_mode",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "none"
+        },
+        {
+          "name": "require_approval",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 0
+        },
+        {
+          "name": "scale_min",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 1
+        },
+        {
+          "name": "scale_max",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 4
+        },
+        {
+          "name": "hibernation_idle_minutes",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 0
+        },
+        {
+          "name": "db_branch_name",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "active_deployment_id",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "monthly_estimate_cents",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "feature_flags",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "project_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "key",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "enabled",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 1
+        },
+        {
+          "name": "rollout_pct",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 100
+        },
+        {
+          "name": "rules_json",
+          "type": "text",
+          "nullable": false,
+          "unique": false,
+          "default": "[]"
+        },
+        {
+          "name": "updated_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "feature_flags_project_key_unique",
+          "columns": [
+            "team_id",
+            "project_id",
+            "key"
+          ],
+          "unique": true
+        }
+      ]
+    },
+    {
+      "table": "form_submissions",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "project_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "form_name",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "payload_json",
+          "type": "text",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "spam_score",
+          "type": "float",
+          "nullable": false,
+          "unique": false,
+          "default": 0
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "gpu_nodes",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "provider",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "gpu_model",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "vram_gb",
+          "type": "integer",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "vram_used_pct",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 0
+        },
+        {
+          "name": "tokens_per_sec",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 0
+        },
+        {
+          "name": "runtime",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "vllm"
+        },
+        {
+          "name": "model_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "auto_stop_idle_minutes",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 15
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "running"
+        },
+        {
+          "name": "hourly_cents",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 95
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "hq_connections",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "service",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "url",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "project_slug",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "key_encrypted",
+          "type": "text",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "read_key_encrypted",
+          "type": "text",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "connected"
+        },
+        {
+          "name": "connected_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "hq_connections_team_service_unique",
+          "columns": [
+            "team_id",
+            "service"
+          ],
+          "unique": true
+        }
+      ]
+    },
+    {
+      "table": "idempotency_keys",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "route_key",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "idempotency_key",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "status_code",
+          "type": "integer",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "response_json",
+          "type": "text",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "expires_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idempotency_keys_scope_unique",
+          "columns": [
+            "team_id",
+            "route_key",
+            "idempotency_key"
+          ],
+          "unique": true
+        }
+      ]
+    },
+    {
+      "table": "jit_access_grants",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "actor_email",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "requested_role",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "reason",
+          "type": "text",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "pending"
+        },
+        {
+          "name": "approved_by",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "expires_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "kv_overrides",
+      "primaryKey": [
+        "team_id",
+        "namespace",
+        "item_key"
+      ],
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "namespace",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "item_key",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "value",
+          "type": "text",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "updated_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "managed_databases",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "provider",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "engine",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "version",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "region",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "tier",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "size_gb",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 20
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "running"
+        },
+        {
+          "name": "parent_db_id",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "branch_name",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "backup_schedule",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "0 3 * * *"
+        },
+        {
+          "name": "last_backup_at",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "monthly_cents",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 0
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "mesh_peers",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "server_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "server_name",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "mesh_ip",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "public_key",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "endpoint",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "active"
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "mesh_peers_team_server_unique",
+          "columns": [
+            "team_id",
+            "server_id"
+          ],
+          "unique": true
+        }
+      ]
+    },
+    {
+      "table": "metric_samples",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "resource_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "metric",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "value",
+          "type": "float",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "sampled_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "policy_runbooks",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "trigger_metric",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "threshold",
+          "type": "float",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "action_kind",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "cooldown_minutes",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 15
+        },
+        {
+          "name": "enabled",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 1
+        },
+        {
+          "name": "last_triggered_at",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "postmortems",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "severity",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "window_start",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "window_end",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "markdown",
+          "type": "text",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "created_by",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "projects",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "slug",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "repo_url",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "git_provider",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "github"
+        },
+        {
+          "name": "default_branch",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "main"
+        },
+        {
+          "name": "framework",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "stacks"
+        },
+        {
+          "name": "root_dir",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "."
+        },
+        {
+          "name": "install_command",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "bun install --frozen-lockfile"
+        },
+        {
+          "name": "build_command",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "bun run build"
+        },
+        {
+          "name": "output_dir",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "dist"
+        },
+        {
+          "name": "deploy_target",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "vps"
+        },
+        {
+          "name": "provider",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "hetzner"
+        },
+        {
+          "name": "region",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "fsn1"
+        },
+        {
+          "name": "deploy_hook_token",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "deploy_hook_token_hash",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "hq_addons_json",
+          "type": "text",
+          "nullable": false,
+          "unique": false,
+          "default": "[]"
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "push_tokens",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "user_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "platform",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "token",
+          "type": "string",
+          "nullable": false,
+          "unique": true
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "servers",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "account_id",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "provider",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "region",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "instance_type",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "vcpus",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 4
+        },
+        {
+          "name": "memory_gb",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 16
+        },
+        {
+          "name": "disk_gb",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 160
+        },
+        {
+          "name": "ipv4",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "ssh_user",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "ubuntu"
+        },
+        {
+          "name": "os_image",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "ubuntu-24.04"
+        },
+        {
+          "name": "runtime_stack_json",
+          "type": "text",
+          "nullable": false,
+          "unique": false,
+          "default": "[]"
+        },
+        {
+          "name": "proxy_engine",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "rpx"
+        },
+        {
+          "name": "hardened",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 1
+        },
+        {
+          "name": "firewall_ports_json",
+          "type": "text",
+          "nullable": false,
+          "unique": false,
+          "default": "[22,80,443]"
+        },
+        {
+          "name": "auto_sleep_cron",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "running"
+        },
+        {
+          "name": "monthly_cents",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 0
+        },
+        {
+          "name": "last_probe_at",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "sites",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "server_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "project_id",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "domain",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "root_path",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "loopback_port",
+          "type": "integer",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "proxy_engine",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "rpx"
+        },
+        {
+          "name": "ssl_mode",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "ondemand-tls"
+        },
+        {
+          "name": "ssl_expires_at",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "current_release_sha",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "maintenance_mode",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 0
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "team_invites",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "email",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "role",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "operator"
+        },
+        {
+          "name": "token_hash",
+          "type": "string",
+          "nullable": false,
+          "unique": true
+        },
+        {
+          "name": "invited_by",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "pending"
+        },
+        {
+          "name": "expires_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "team_members",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "user_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "email",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "role",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "viewer"
+        },
+        {
+          "name": "joined_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "team_members_team_email_unique",
+          "columns": [
+            "team_id",
+            "email"
+          ],
+          "unique": true
+        }
+      ]
+    },
+    {
+      "table": "team_subscriptions",
+      "primaryKey": "team_id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "plan",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "hobby"
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "active"
+        },
+        {
+          "name": "currency",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "USD"
+        },
+        {
+          "name": "stripe_customer_id",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "stripe_subscription_id",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "seats_limit",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 1
+        },
+        {
+          "name": "build_minutes_used",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 0
+        },
+        {
+          "name": "current_period_end",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "updated_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "teams",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "slug",
+          "type": "string",
+          "nullable": false,
+          "unique": true
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "created_by",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "tunnel_requests",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "tunnel_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "method",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "path",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "headers_json",
+          "type": "text",
+          "nullable": false,
+          "unique": false,
+          "default": "{}"
+        },
+        {
+          "name": "body_text",
+          "type": "text",
+          "nullable": false,
+          "unique": false,
+          "default": ""
+        },
+        {
+          "name": "status_code",
+          "type": "integer",
+          "nullable": false,
+          "unique": false,
+          "default": 200
+        },
+        {
+          "name": "received_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "users",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "email",
+          "type": "string",
+          "nullable": false,
+          "unique": true
+        },
+        {
+          "name": "password",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "webhook_channels",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "channel",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "target_masked",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "url_encrypted",
+          "type": "text",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "signing_secret_encrypted",
+          "type": "text",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "events_json",
+          "type": "text",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "last_tested_at",
+          "type": "string",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "last_status",
+          "type": "integer",
+          "nullable": true,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "table": "webhook_deliveries",
+      "primaryKey": "id",
+      "autoIncrement": false,
+      "columns": [
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "team_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false,
+          "default": "team-default"
+        },
+        {
+          "name": "webhook_id",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "event",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "status_code",
+          "type": "integer",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "ok",
+          "type": "integer",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "latency_ms",
+          "type": "integer",
+          "nullable": false,
+          "unique": false
+        },
+        {
+          "name": "error",
+          "type": "text",
+          "nullable": true,
+          "unique": false
+        },
+        {
+          "name": "delivered_at",
+          "type": "string",
+          "nullable": false,
+          "unique": false
+        }
+      ],
+      "indexes": []
+    }
+  ]
+}

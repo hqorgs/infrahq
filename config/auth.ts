@@ -85,43 +85,19 @@ export default {
    * permission, token and API key changes in the `security_events` table.
    * Left unset, it follows the compliance profile: on with one, off without.
    */
-  // securityEvents: true,
+  securityEvents: true,
 
   /** Require built-in identity writes to commit with their model audit. */
-  // identityAudit: true,
+  identityAudit: true,
 
   /**
-   * Who must have a second factor: `true` for every account, or
-   * `{ roles: ['admin'] }` for the holders of those roles. An authenticator
-   * app counts, and so does a passkey. An account that must have one and has
-   * none is sent to /two-factor/setup after it signs in, and reaches nothing
-   * else until it has one. Left unset, it follows the compliance profile:
-   * required of everyone with one, of nobody without.
+   * Require second factor (TOTP or Passkey) for privileged infra roles.
    */
-  // mfa: { required: true },
+  // mfa: { roles: ['owner', 'admin'] },
 
-  /**
-   * What a new password must meet, at sign-up, a reset and a change:
-   * `minLength` characters (8 to 255), not in a known data breach, and none
-   * of the account's last `history` passwords (0 to 24, the current one
-   * included). The breach check sends only the first five characters of the
-   * password's SHA-1 hash to the range service, never the password, and lets
-   * the password through when the service cannot answer. `breached` also
-   * takes `{ endpoint, timeout }` to ask another range service. Left unset,
-   * each follows the compliance profile: 12 characters, the breach check
-   * and a history of 5 with one; 8, no check and no history without.
-   */
-  // passwordPolicy: { minLength: 12, breached: true, history: 5 },
+  passwordPolicy: { minLength: 12, breached: true, history: 5 },
 
-  /**
-   * The longest an API key may live from when it is made, in milliseconds.
-   * A key made without an expiry is given one that far ahead, and no key
-   * may be made or changed to outlive it. Keys made earlier keep working
-   * until they are rotated, and `buddy compliance:check` counts them.
-   * `false` for no maximum. Left unset, it follows the compliance profile:
-   * 90 days with one, no maximum without.
-   */
-  // apiKeys: { maxLifetime: 90 * 24 * 60 * 60 * 1000 },
+  apiKeys: { maxLifetime: 90 * 24 * 60 * 60 * 1000 },
 
   /**
    * First-party browser-session policy. Lifetimes are absolute milliseconds.

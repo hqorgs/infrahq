@@ -59,7 +59,20 @@ export function renderFleetWorldMap(snapshot: FleetSnapshot): string {
     }
   }
 
-  const markers = [...groups.values()]
+  // Declutter markers that sit within ~6 degrees so regional labels (e.g. fsn1 vs europe-west3) stay crisp
+  const rawMarkers = [...groups.values()]
+  const markers = rawMarkers.map((m, idx) => {
+    let lat = m.lat
+    let lon = m.lon
+    for (let prev = 0; prev < idx; prev++) {
+      const other = rawMarkers[prev]!
+      if (Math.abs(lat - other.lat) < 6 && Math.abs(lon - other.lon) < 10) {
+        lat += idx % 2 === 0 ? 5.5 : -5.5
+        lon += idx % 2 === 0 ? 3.5 : -3.5
+      }
+    }
+    return { ...m, lat, lon }
+  })
   const arcs = [
     { id: 'us-eu-repl', from: { lat: 39.04, lon: -77.48 }, to: { lat: 50.47, lon: 12.37 }, color: '#f59e0b', label: 'AWS us-east-1 <-> Hetzner fsn1', dashed: true },
     { id: 'gcp-eu-sync', from: { lat: 41.26, lon: -95.86 }, to: { lat: 50.11, lon: 8.68 }, color: '#3b82f6', label: 'GCP us-central1 <-> europe-west3', dashed: true },
@@ -97,7 +110,7 @@ export function renderFleetWorldMap(snapshot: FleetSnapshot): string {
       const p = proj(lat!, lon!)
       return `${p.x},${p.y}`
     })
-    return `<path d="M${pts.join(' L')} Z" fill="var(--ihq-color-surface-raised)" stroke="var(--ihq-color-line-strong)" stroke-width="1" stroke-linejoin="round"/>`
+    return `<path d="M${pts.join(' L')} Z" fill="var(--ihq-color-surface-raised, #1e293b)" stroke="var(--ihq-color-line-strong, #334155)" stroke-width="1" stroke-linejoin="round"/>`
   }).join('')
 
   const arcSvg = arcs.map((a) => {
@@ -111,10 +124,18 @@ export function renderFleetWorldMap(snapshot: FleetSnapshot): string {
   const pins = markers.map((m) => {
     const p = proj(m.lat, m.lon)
     const r = Math.min(9, 4.5 + Math.log2(m.count + 1) * 1.6)
-    return `<g data-marker-id="${esc(m.id)}"><circle cx="${p.x}" cy="${p.y}" r="${r * 2.2}" fill="${m.color}" fill-opacity="0.18"/><circle cx="${p.x}" cy="${p.y}" r="${r}" fill="${m.color}" stroke="var(--ihq-color-panel)" stroke-width="1.5"><title>${esc(`${m.label}: ${m.sublabel}`)}</title></circle><text x="${p.x + r + 5}" y="${p.y + 3.5}" font-size="10.5" font-weight="600" fill="currentColor" fill-opacity="0.88">${esc(m.label)} (${m.count})</text></g>`
+    const regionPart = m.id.split(':')[1] || m.id
+    const ringColor = m.status === 'degraded' ? '#ef4444' : m.color
+    const pulse = m.status === 'degraded'
+      ? `<circle cx="${p.x}" cy="${p.y}" r="${r * 2.8}" fill="none" stroke="#ef4444" stroke-width="1.5" stroke-opacity="0.7"><animate attributeName="r" from="${r}" to="${r * 3.2}" dur="1.8s" repeatCount="indefinite"/><animate attributeName="stroke-opacity" from="0.8" to="0" dur="1.8s" repeatCount="indefinite"/></circle>`
+      : ''
+    const anchorLeft = m.lon < -90
+    const labelX = anchorLeft ? p.x - r - 6 : p.x + r + 5
+    const labelAnchor = anchorLeft ? ' text-anchor="end"' : ''
+    return `<g data-marker-id="${esc(m.id)}" data-provider="${esc(m.provider)}" data-region="${esc(regionPart)}" style="cursor:pointer">${pulse}<circle cx="${p.x}" cy="${p.y}" r="${r * 2.2}" fill="${ringColor}" fill-opacity="0.18"/><circle cx="${p.x}" cy="${p.y}" r="${r}" fill="${ringColor}" stroke="var(--ihq-color-panel, #0f172a)" stroke-width="1.5"><title>${esc(`${m.label}: ${m.sublabel} (${m.status})`)}</title></circle><text x="${labelX}" y="${p.y + 3.5}"${labelAnchor} font-size="10.5" font-weight="600" fill="currentColor" fill-opacity="0.88">${esc(m.label)} (${m.count})</text></g>`
   }).join('')
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Multi-Cloud Fleet Map" style="display:block;width:100%;height:auto">${land}${arcSvg}${pins}</svg>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="352" viewBox="0 18 ${w} 352" role="img" aria-label="Multi-Cloud Fleet Map" style="display:block;width:100%;height:auto">${land}${arcSvg}${pins}</svg>`
 }
 
 export function renderDailySpendChart(snapshot: FleetSnapshot): string {
@@ -175,18 +196,32 @@ export function renderSpendSankey(snapshot: FleetSnapshot): string {
     { id: 'db', label: 'Databases', column: 2, color: '#2563eb' },
     { id: 'storage', label: 'Storage & Egress', column: 2, color: '#059669' },
   ]
-  const links = [
+  // Dynamically aggregate Sankey flows from snapshot.spend instead of hardcoded numbers
+  const categoryOf = (service: string): 'compute' | 'db' | 'storage' => {
+    const lower = service.toLowerCase()
+    if (/rds|postgres|mysql|sql|redis|valkey|db|database/.test(lower))
+      return 'db'
+    if (/s3|storage|volume|egress|bucket|ip|cdn/.test(lower))
+      return 'storage'
+    return 'compute'
+  }
+  const bucketTotals = new Map<string, number>()
+  for (const row of snapshot.spend) {
+    const cat = categoryOf(row.service)
+    const key = `${row.provider}:${cat}`
+    bucketTotals.set(key, (bucketTotals.get(key) || 0) + Math.round(row.projectedCents / 100))
+  }
+  const links: Array<{ source: string, target: string, value: number, color: string }> = [
     { source: 'total', target: 'aws', value: awsTotal, color: PROVIDER_COLORS.aws },
     { source: 'total', target: 'gcp', value: gcpTotal, color: PROVIDER_COLORS.gcp },
     { source: 'total', target: 'hetzner', value: hetzTotal, color: PROVIDER_COLORS.hetzner },
-    { source: 'aws', target: 'compute', value: 184, color: PROVIDER_COLORS.aws },
-    { source: 'aws', target: 'db', value: 162, color: PROVIDER_COLORS.aws },
-    { source: 'aws', target: 'storage', value: 46, color: PROVIDER_COLORS.aws },
-    { source: 'gcp', target: 'compute', value: 272, color: PROVIDER_COLORS.gcp },
-    { source: 'gcp', target: 'storage', value: 24, color: PROVIDER_COLORS.gcp },
-    { source: 'hetzner', target: 'compute', value: 109, color: PROVIDER_COLORS.hetzner },
-    { source: 'hetzner', target: 'storage', value: 11, color: PROVIDER_COLORS.hetzner },
   ]
+  for (const [key, val] of bucketTotals.entries()) {
+    if (val <= 0)
+      continue
+    const [prov, cat] = key.split(':') as ['aws' | 'gcp' | 'hetzner', string]
+    links.push({ source: prov, target: cat, value: val, color: PROVIDER_COLORS[prov] })
+  }
 
   if (typeof (tsChartsPlot as any).renderSankeyFlowSvg === 'function') {
     return (tsChartsPlot as any).renderSankeyFlowSvg({
@@ -232,7 +267,7 @@ export function renderFleetTelemetryChart(snapshot: FleetSnapshot): string {
   ]
 
   if (typeof (tsChartsPlot as any).renderTimeSeriesSvg === 'function') {
-    return (tsChartsPlot as any).renderTimeSeriesSvg({
+    const rendered = String((tsChartsPlot as any).renderTimeSeriesSvg({
       series,
       width: 720,
       height: 220,
@@ -240,18 +275,38 @@ export function renderFleetTelemetryChart(snapshot: FleetSnapshot): string {
       yFormat: (v: number) => `${Math.round(v)}%`,
       threshold: { value: 80, label: '80% alert', color: '#dc2626' },
       title: 'Multi-Cloud Fleet CPU Utilization (%)',
-    })
+    }) || '')
+    if (rendered && !rendered.includes('NaN'))
+      return rendered
   }
 
   const w = 720
   const h = 220
+  const padL = 44
+  const padR = 20
+  const padT = 26
+  const padB = 34
+  const plotW = w - padL - padR
+  const plotH = h - padT - padB
+  const grid = [0, 25, 50, 75, 100].map((pct) => {
+    const y = (padT + plotH - (pct / 100) * plotH).toFixed(1)
+    return `<line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="currentColor" stroke-opacity="0.1" stroke-dasharray="3 3"/><text x="${padL - 8}" y="${Number(y) + 4}" text-anchor="end" font-size="10" fill="currentColor" opacity="0.6">${pct}%</text>`
+  }).join('')
+  const alertY = (padT + plotH - 0.8 * plotH).toFixed(1)
+  const alertLine = `<line x1="${padL}" y1="${alertY}" x2="${w - padR}" y2="${alertY}" stroke="#dc2626" stroke-width="1.2" stroke-dasharray="4 4"/><text x="${w - padR}" y="${Number(alertY) - 4}" text-anchor="end" font-size="10" fill="#dc2626">80% alert</text>`
+  const xLabels = labels.map((lbl, i) => {
+    const x = (padL + (i / Math.max(1, labels.length - 1)) * plotW).toFixed(1)
+    return `<text x="${x}" y="${h - 10}" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.6">${lbl}</text>`
+  }).join('')
   const lines = series.map((s) => {
     const pts = s.points.map((p, i) => {
-      const x = 44 + (i / Math.max(1, s.points.length - 1)) * (w - 64)
-      const y = h - 28 - (p.value / 100) * (h - 48)
+      const val = Number.isFinite(p.value) ? Math.max(0, Math.min(100, p.value)) : 0
+      const x = padL + (i / Math.max(1, s.points.length - 1)) * plotW
+      const y = padT + plotH - (val / 100) * plotH
       return `${x.toFixed(1)},${y.toFixed(1)}`
     }).join(' ')
-    return `<polyline fill="none" stroke="${s.color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="${pts}"/>`
+    return `<polyline fill="none" stroke="${s.color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="${pts}"/>`
   }).join('')
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Multi-Cloud Fleet CPU Utilization" style="display:block;width:100%;height:auto">${lines}</svg>`
+  const legend = series.map((s, i) => `<g transform="translate(${padL + i * 130}, 14)"><rect width="10" height="4" rx="2" fill="${s.color}"/><text x="14" y="5" font-size="10" fill="currentColor" opacity="0.8">${s.label}</text></g>`).join('')
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Multi-Cloud Fleet CPU Utilization" style="display:block;width:100%;height:auto">${legend}${grid}${alertLine}${lines}${xLabels}</svg>`
 }

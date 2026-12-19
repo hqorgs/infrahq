@@ -1,0 +1,24 @@
+replicaCount: 2
+image:
+  repository: ghcr.io/hqorgs/infrahq
+  tag: "1.4.0"
+  pullPolicy: IfNotPresent
+service:
+  type: ClusterIP
+  port: 3000
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 8
+  targetCPUUtilizationPercentage: 70
+resources:
+  requests:
+    cpu: 100m
+    memory: 180Mi
+  limits:
+    cpu: 1000m
+    memory: 512Mi
+env:
+  APP_ENV: production
+  DB_CONNECTION: postgres
+  INFRAHQ_SELF_MONITORING: "true"

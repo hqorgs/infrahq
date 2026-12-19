@@ -1,0 +1,25 @@
+<script client>
+const props = defineProps<{
+  label: string
+  values: number[]
+  tone?: 'amber' | 'emerald' | 'rose'
+}>()
+
+const maxVal = derived(() => Math.max(1, ...(props.values || [1])))
+const barBg = derived(() => {
+  if (props.tone === 'emerald')
+    return '#059669'
+  if (props.tone === 'rose')
+    return '#e11d48'
+  return '#d97706'
+})
+</script>
+
+<view class="gap-1.5">
+  <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400" :text="props.label"></text>
+  <view class="flex-row gap-1 items-end h-[28px]">
+    @foreach(props.values as v)
+      <view class="flex-1 rounded-t-sm" :style="'background-color: ' + barBg() + '; height: ' + Math.max(4, Math.round((v / maxVal()) * 28)) + 'px'"></view>
+    @endforeach
+  </view>
+</view>

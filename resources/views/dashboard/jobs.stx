@@ -1,0 +1,93 @@
+@extends('layouts/dashboard')
+
+<script server>
+const pageTitle = 'Background Jobs & Dead-Letter Queue'
+const navActive = '/dashboard/jobs'
+</script>
+
+<script client>
+const jobs = state<any[]>([])
+const counts = state<{ queued: number, running: number, completed: number, dlq: number }>({ queued: 0, running: 0, completed: 0, dlq: 0 })
+const queueFilter = state('all')
+const notice = state('')
+
+const filteredJobs = derived(() => {
+  if (queueFilter() === 'all')
+    return jobs()
+  return jobs().filter(j => j.queue === queueFilter())
+})
+
+async function loadJobs() {
+  const res = await fetch('/api/jobs')
+  if (res.ok) {
+    const body = await res.json()
+    jobs.set(body.data?.jobs || [])
+    counts.set(body.data?.counts || { queued: 0, running: 0, completed: 0, dlq: 0 })
+  }
+}
+
+async function retryJob(id: string) {
+  const res = await fetch(`/api/jobs/${encodeURIComponent(id)}/retry`, { method: 'POST' })
+  if (res.ok) {
+    notice.set(`Re-queued job ${id}`)
+    await loadJobs()
+  }
+}
+
+onMount(() => {
+  loadJobs()
+})
+</script>
+
+@section('content')
+<div class="flex flex-col gap-6">
+  <div class="flex flex-wrap gap-4 items-end justify-between">
+    <button type="button" @click="loadJobs()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Refresh Queues</button>
+  </div>
+
+  <div :show="notice() !== ''" role="status" aria-live="polite" class="px-4 py-2.5 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
+
+  <div class="grid gap-4 grid-cols-2 lg:grid-cols-4">
+    <div class="p-4 bg-panel border border-line rounded-panel">
+      <p class="font-mono text-[11px] text-fg-muted uppercase">Queued</p>
+      <p class="mt-1 font-bold tabular-nums text-2xl text-fg-strong" :text="String(counts().queued)"></p>
+    </div>
+    <div class="p-4 bg-panel border border-line rounded-panel">
+      <p class="font-mono text-[11px] text-fg-muted uppercase">Running</p>
+      <p class="mt-1 font-bold tabular-nums text-2xl text-accent" :text="String(counts().running)"></p>
+    </div>
+    <div class="p-4 bg-panel border border-line rounded-panel">
+      <p class="font-mono text-[11px] text-fg-muted uppercase">Completed</p>
+      <p class="mt-1 font-bold tabular-nums text-2xl text-success" :text="String(counts().completed)"></p>
+    </div>
+    <div class="p-4 bg-panel border border-line rounded-panel">
+      <p class="font-mono text-[11px] text-fg-muted uppercase">Dead-Letter (DLQ)</p>
+      <p class="mt-1 font-bold tabular-nums text-2xl text-danger" :text="String(counts().dlq)"></p>
+    </div>
+  </div>
+
+  <div class="flex flex-wrap gap-1.5">
+    <button type="button" @click="queueFilter.set('all')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="queueFilter() === 'all' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">All</button>
+    <button type="button" @click="queueFilter.set('deployments')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="queueFilter() === 'deployments' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">deployments</button>
+    <button type="button" @click="queueFilter.set('webhooks')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="queueFilter() === 'webhooks' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">webhooks</button>
+    <button type="button" @click="queueFilter.set('backups')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="queueFilter() === 'backups' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">backups</button>
+    <button type="button" @click="queueFilter.set('polling')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="queueFilter() === 'polling' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">polling</button>
+  </div>
+
+  <div class="flex flex-col gap-2">
+    <template :for="job in filteredJobs()">
+      <div class="flex flex-wrap gap-3 items-center justify-between p-4 bg-panel border border-line rounded-panel">
+        <div>
+          <div class="flex gap-2 items-center">
+            <span class="px-2 py-0.5 font-mono text-[10px] uppercase bg-surface border border-line rounded-pill" :text="job.queue"></span>
+            <span class="font-semibold text-fg-strong text-sm" :text="job.jobName"></span>
+            <span class="font-mono text-[11px]" :class="job.status === 'dlq' ? 'text-danger' : 'text-success'" :text="`${job.status} (${job.attempts}/${job.maxAttempts})`"></span>
+          </div>
+          <p :show="Boolean(job.lastError)" class="mt-1 font-mono text-danger text-xs" :text="job.lastError || ''"></p>
+        </div>
+        <button type="button" :show="job.status === 'dlq' || job.status === 'failed'" @click="retryJob(job.id)" class="px-3 py-1 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Retry Job</button>
+      </div>
+    </template>
+  </div>
+</div>
+@endsection

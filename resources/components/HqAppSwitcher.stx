@@ -1,0 +1,31 @@
+<script client>
+import { openExternalUrl } from '../native/desktop-sync'
+import { triggerHaptic } from '../native/infra-client'
+
+const apps = [
+  { name: 'BugHQ', scheme: 'bughq://issues', color: '#D7585E' },
+  { name: 'LogHQ', scheme: 'loghq://stream', color: '#0284C7' },
+  { name: 'StatusHQ', scheme: 'statushq://incidents', color: '#059669' },
+  { name: 'AnalyticsHQ', scheme: 'analyticshq://overview', color: '#7C3AED' },
+  { name: 'CommsHQ', scheme: 'commshq://domains', color: '#EA580C' },
+  { name: 'SearchHQ', scheme: 'searchhq://indexes', color: '#0D9488' },
+  { name: 'StorageHQ', scheme: 'storagehq://buckets', color: '#4F46E5' },
+  { name: 'HQ.support', scheme: 'supporthq://tickets', color: '#D97706' },
+]
+
+function launchApp(scheme: string): void {
+  triggerHaptic('selection')
+  openExternalUrl(scheme)
+}
+</script>
+
+<view class="gap-2">
+  <text class="px-1 font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">Cross-App HQ Switcher</text>
+  <view class="flex-row flex-wrap gap-1.5">
+    @foreach(apps as app)
+      <a class="px-3 py-1.5 bg-white dark:bg-neutral-900 rounded-xl" @click="launchApp(app.scheme)">
+        <text class="font-semibold text-neutral-800 text-xs dark:text-neutral-100" :text="app.name"></text>
+      </a>
+    @endforeach
+  </view>
+</view>

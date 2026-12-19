@@ -1,0 +1,50 @@
+@extends('layouts/default')
+
+<script server>
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const pageTitle = 'InfraHQ Documentation'
+const pageDescription = 'Guides for model-driven migrations, multi-cloud deployment, Forge BYOC servers, MCP 2025-03-26, and 1-click HQ Suite federation.'
+const canonicalPath = '/docs'
+const navActive = '/docs'
+
+const docsRoot = join(process.cwd(), 'docs')
+const docCards = existsSync(docsRoot)
+  ? readdirSync(docsRoot)
+      .filter(f => f.endsWith('.md'))
+      .sort()
+      .map((f) => {
+        const raw = readFileSync(join(docsRoot, f), 'utf8')
+        const title = raw.match(/^#\s+(.+)$/m)?.[1] || f.replace(/\.md$/, '')
+        const excerpt = raw.split('\n').filter(l => l.trim() && !l.startsWith('#') && !l.startsWith('```'))[0] || ''
+        return { slug: f.replace(/\.md$/, ''), title, excerpt, body: raw }
+      })
+  : []
+</script>
+
+@section('content')
+<section class="mx-auto px-6 py-14 max-w-5xl">
+  <div class="flex flex-wrap gap-4 items-end justify-between mb-10">
+    <div>
+      <p class="font-mono text-accent text-xs tracking-wider uppercase">Documentation Hub</p>
+      <h1 class="mt-2 font-bold text-3xl text-fg-strong tracking-tight">InfraHQ Guides &amp; Reference</h1>
+      <p class="mt-2 max-w-2xl text-fg-muted text-sm">Model-driven auto-generated migrations, multi-cloud providers, Craft native desktop/mobile apps, and 1-click HQ Suite automation.</p>
+    </div>
+    <div class="flex gap-2">
+      <a href="/docs/api" class="px-4 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Interactive API Docs</a>
+      <a href="/trust" class="px-4 py-2 font-semibold text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control">Trust Center</a>
+    </div>
+  </div>
+
+  <div class="grid gap-6 grid-cols-1 md:grid-cols-2">
+    @foreach(docCards as doc)
+      <article class="flex flex-col gap-3 p-6 bg-panel border border-line rounded-panel">
+        <h2 class="font-bold text-fg-strong text-lg">{{ doc.title }}</h2>
+        <p class="text-fg-muted text-sm">{{ doc.excerpt }}</p>
+        <pre class="overflow-x-auto p-3 max-h-56 font-mono text-fg text-xs bg-surface border border-line rounded-control">{{ doc.body }}</pre>
+      </article>
+    @endforeach
+  </div>
+</section>
+@endsection

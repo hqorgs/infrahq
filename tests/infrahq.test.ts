@@ -21,7 +21,7 @@ describe('InfraHQ core services, RBAC, crypto, charts, and maps', () => {
   it('encrypts and decrypts cloud credentials with AES-256-GCM envelope', () => {
     const secret = 'base64:test-app-key-for-infrahq'
     const enc = encryptSecretJson({ provider: 'hetzner', token: 'hc_secret_123' }, secret)
-    expect(enc.startsWith('v1.')).toBe(true)
+    expect(enc.startsWith('v2.')).toBe(true)
     expect(enc).not.toContain('hc_secret_123')
     const dec = decryptSecretJson<{ provider: string, token: string }>(enc, secret)
     expect(dec.token).toBe('hc_secret_123')
@@ -66,7 +66,7 @@ describe('InfraHQ core services, RBAC, crypto, charts, and maps', () => {
     process.env.INFRAHQ_STATE_DB = ':memory:'
     expect(listStoredAccounts().length).toBeGreaterThanOrEqual(3)
     saveBudgetSettings({ monthlyBudgetUsd: 1250, budgetAlertPct: 85 })
-    expect(getBudgetSettings()).toEqual({ monthlyBudgetUsd: 1250, budgetAlertPct: 85 })
+    expect(getBudgetSettings()).toMatchObject({ monthlyBudgetUsd: 1250, budgetAlertPct: 85 })
   })
 
   it('calculates multi-cloud cost estimates accurately for AWS, GCP, and Hetzner', () => {

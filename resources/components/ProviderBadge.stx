@@ -2,18 +2,24 @@
 const provider = String($props.provider ?? 'aws')
 const labels: Record<string, string> = {
   aws: 'AWS',
-  gcp: 'Google Cloud',
+  gcp: 'GCP',
   hetzner: 'Hetzner',
 }
-const dots: Record<string, string> = {
-  aws: '#f59e0b',
-  gcp: '#3b82f6',
-  hetzner: '#ef4444',
+const dotClasses: Record<string, string> = {
+  aws: 'bg-amber-500',
+  gcp: 'bg-blue-500',
+  hetzner: 'bg-red-500',
+}
+const pillClasses: Record<string, string> = {
+  aws: 'bg-amber-500/12 text-amber-700 dark:text-amber-300',
+  gcp: 'bg-blue-500/12 text-blue-700 dark:text-blue-300',
+  hetzner: 'bg-red-500/12 text-red-700 dark:text-red-300',
 }
 const label = labels[provider] ?? provider.toUpperCase()
-const dotColor = dots[provider] ?? '#78716c'
+const dotClass = dotClasses[provider] ?? 'bg-fg-subtle'
+const pillClass = pillClasses[provider] ?? 'bg-surface text-fg-strong'
 </script>
-<span class="inline-flex gap-1.5 items-center px-2 py-0.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-pill">
-  <span class="h-1.5 w-1.5 rounded-full" style="background: {{ dotColor }}"></span>
+<span class="inline-flex shrink-0 gap-1.5 items-center px-2 py-0.5 font-medium text-[11px] whitespace-nowrap rounded-pill {{ pillClass }}">
+  <span class="h-1.5 w-1.5 shrink-0 rounded-full {{ dotClass }}"></span>
   {{ label }}
 </span>

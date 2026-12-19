@@ -1,0 +1,18 @@
+# Rootless Podman Systemd Quadlet manifest for Fedora / RHEL / Rocky Linux (#638)
+[Unit]
+Description=InfraHQ Multi-Cloud PaaS Control Plane
+After=network-online.target
+
+[Container]
+Image=ghcr.io/hqorgs/infrahq:1.4.0
+PublishPort=3000:3000
+EnvironmentFile=/etc/infrahq/env
+Volume=/var/lib/infrahq/database:/app/database:Z
+UserNS=keep-id
+
+[Service]
+Restart=always
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target default.target

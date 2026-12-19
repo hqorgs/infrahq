@@ -1,0 +1,27 @@
+<script client>
+const props = defineProps<{
+  label: string
+  valueText: string
+  percent: number
+}>()
+
+const clamped = derived(() => Math.min(100, Math.max(4, Math.round(props.percent || 0))))
+const barColor = derived(() => {
+  const p = props.percent || 0
+  if (p >= 90)
+    return '#e11d48'
+  if (p >= 70)
+    return '#d97706'
+  return '#059669'
+})
+</script>
+
+<view class="gap-1.5">
+  <view class="flex-row items-center justify-between">
+    <text class="font-medium text-neutral-900 text-sm dark:text-white" :text="props.label"></text>
+    <text class="font-semibold text-neutral-700 text-xs dark:text-neutral-300" :text="props.valueText"></text>
+  </view>
+  <view class="overflow-hidden h-[6px] bg-stone-100 dark:bg-neutral-800 rounded-full">
+    <view class="h-[6px] rounded-full" :style="'background-color: ' + barColor() + '; width: ' + clamped() + '%'"></view>
+  </view>
+</view>

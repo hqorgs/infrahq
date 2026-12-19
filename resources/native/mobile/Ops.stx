@@ -1,0 +1,302 @@
+<script client>
+import type { InfraWorkspaceProfile, NativeApprovalItem, NativeHqServiceItem } from '../infra-client'
+import {
+  activeProfile,
+  DEFAULT_INFRAHQ_URL,
+  formatCount,
+  formatRelativeTime,
+  infraFetch,
+  reportNativeUsageEvent,
+  triggerHaptic,
+  verifyBiometricAction,
+} from '../infra-client'
+import { copyToClipboard, openExternalUrl } from '../desktop-sync'
+
+const profile = state<InfraWorkspaceProfile | null>(activeProfile())
+const loading = state(false)
+const busy = state(false)
+const notice = state('')
+const errorText = state('')
+const approvals = keptState<NativeApprovalItem[]>('ihq.mobile.ops.approvals', [])
+const hqServices = keptState<NativeHqServiceItem[]>('ihq.mobile.ops.hqServices', [])
+const underAttack = keptState('ihq.mobile.ops.underAttack', false)
+const deployFrozen = keptState('ihq.mobile.ops.deployFrozen', false)
+
+const connectedHqCount = derived(() => hqServices().filter(s => s.connected).length)
+
+async function refresh(): Promise<void> {
+  triggerHaptic('selection')
+  const current = activeProfile()
+  profile.set(current)
+  if (!current)
+    return
+  loading.set(true)
+  errorText.set('')
+  try {
+    const [catRes, appRes] = await Promise.all([
+      infraFetch(current, '/api/hq/catalog'),
+      infraFetch(current, '/api/approvals'),
+    ])
+    if (catRes.ok) {
+      const data = await catRes.json() as { data?: NativeHqServiceItem[] }
+      hqServices.set(data.data || [])
+    }
+    if (appRes.ok) {
+      const data = await appRes.json() as { data?: NativeApprovalItem[] }
+      approvals.set((data.data || []).filter(a => a.status === 'pending'))
+    }
+    triggerHaptic('success')
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Unable to load Ops & HQ status.')
+    triggerHaptic('error')
+  }
+  finally {
+    loading.set(false)
+  }
+}
+
+async function decideApproval(id: string, decision: 'approved' | 'rejected'): Promise<void> {
+  const current = profile()
+  if (!current || busy())
+    return
+  if (!await verifyBiometricAction(`Confirm ${decision} for deployment approval ${id}`)) {
+    notice.set('Biometric check cancelled.')
+    return
+  }
+  busy.set(true)
+  try {
+    const res = await infraFetch(current, `/api/approvals/${encodeURIComponent(id)}/decide`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
+    })
+    if (res.ok) {
+      approvals.set(approvals().filter(a => a.id !== id))
+      notice.set(`Deployment approval ${decision}.`)
+      triggerHaptic('success')
+      void reportNativeUsageEvent(current, 'mobile.approval.decided', { id, decision })
+    }
+  }
+  finally {
+    busy.set(false)
+  }
+}
+
+async function toggleUnderAttackMode(): Promise<void> {
+  const current = profile()
+  if (!current || busy())
+    return
+  const next = !underAttack()
+  if (!await verifyBiometricAction(next ? 'Enable DDoS Under-Attack Shield' : 'Disable Under-Attack Shield'))
+    return
+  busy.set(true)
+  try {
+    const res = await infraFetch(current, '/api/edge/under-attack', {
+      method: 'POST',
+      body: JSON.stringify({ enabled: next }),
+    })
+    if (res.ok) {
+      underAttack.set(next)
+      notice.set(next ? 'Under-Attack Shield ENABLED.' : 'Under-Attack Shield disabled.')
+      triggerHaptic('success')
+    }
+  }
+  finally {
+    busy.set(false)
+  }
+}
+
+async function provisionFullHqStack(): Promise<void> {
+  const current = profile()
+  if (!current || busy())
+    return
+  if (!await verifyBiometricAction('1-Click Provision Full HQ Stack (BugHQ, LogHQ, AnalyticsHQ, StatusHQ, CommsHQ, SearchHQ, StorageHQ, HQ.support)'))
+    return
+  busy.set(true)
+  try {
+    const res = await infraFetch(current, '/api/hq/provision-stack', {
+      method: 'POST',
+      body: JSON.stringify({
+        projectSlug: current.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+        services: ['bughq', 'loghq', 'analyticshq', 'statushq', 'commshq', 'searchhq', 'storagehq', 'supporthq'],
+      }),
+    })
+    const body = await res.json() as any
+    if (res.ok && body.ok) {
+      notice.set(`Provisioned ${body.summary?.provisioned || 8} HQ services in 1 click.`)
+      triggerHaptic('success')
+      await refresh()
+    }
+    else {
+      notice.set(body.error || 'Stack provisioning failed.')
+      triggerHaptic('error')
+    }
+  }
+  finally {
+    busy.set(false)
+  }
+}
+
+async function verifyAllHq(): Promise<void> {
+  const current = profile()
+  if (!current || busy())
+    return
+  busy.set(true)
+  try {
+    const res = await infraFetch(current, '/api/hq/verify-all', { method: 'POST' })
+    const body = await res.json() as any
+    if (res.ok && body.ok) {
+      notice.set(`Verified ${body.checked || 0} HQ connections (${body.healthy || 0} healthy).`)
+      triggerHaptic('success')
+    }
+  }
+  finally {
+    busy.set(false)
+  }
+}
+
+async function copyWireGuardProfile(): Promise<void> {
+  const current = profile()
+  if (!current)
+    return
+  const res = await infraFetch(current, '/api/ops/vpn-profile', {
+    method: 'POST',
+    body: JSON.stringify({ deviceName: 'infrahq-mobile' }),
+  })
+  if (res.ok) {
+    const body = await res.json() as any
+    if (body.data?.config && await copyToClipboard(body.data.config)) {
+      notice.set('Copied WireGuard .conf profile for mobile VPN import.')
+      triggerHaptic('success')
+    }
+  }
+}
+
+onMount(() => {
+  if (profile())
+    void refresh()
+})
+</script>
+
+<scroll-view class="flex-1 bg-stone-100 dark:bg-neutral-950">
+  <view class="pb-5 pt-5 px-4 bg-gradient-to-br from-[#0C0B0A] to-[#D97706] via-[#78350F]">
+    <view class="flex-row items-center justify-between">
+      <view class="flex-1 pr-3">
+        <text class="font-bold text-2xl text-white">Ops &amp; HQ Suite</text>
+        <text class="text-white/80 text-xs">Approvals, kill-switches &amp; 1-click HQ stack</text>
+      </view>
+      <a class="px-3.5 py-2 bg-white/20 rounded-full" @click="refresh">
+        <text class="font-semibold text-white text-xs" :text="loading() ? 'Syncing...' : 'Refresh'"></text>
+      </a>
+    </view>
+
+    <view class="flex-row gap-2.5 mt-4">
+      <view class="flex-1 p-3.5 bg-white/15 rounded-2xl">
+        <text class="text-white/75 text-xs">Approvals</text>
+        <text class="mt-1 font-bold text-2xl text-white" :text="formatCount(approvals().length)"></text>
+      </view>
+      <view class="flex-1 p-3.5 bg-white/15 rounded-2xl">
+        <text class="text-white/75 text-xs">HQ Connected</text>
+        <text class="mt-1 font-bold text-2xl text-white" :text="connectedHqCount() + '/' + (hqServices().length || 15)"></text>
+      </view>
+      <view class="flex-1 p-3.5 bg-white/15 rounded-2xl">
+        <text class="text-white/75 text-xs">WAF Shield</text>
+        <text class="mt-1 font-bold text-white text-xl" :text="underAttack() ? 'STRICT' : 'NORMAL'"></text>
+      </view>
+    </view>
+  </view>
+
+  <view class="pb-8 pt-4 px-4">
+    @if(errorText())
+      <view class="mb-3 p-3.5 bg-rose-50 dark:bg-rose-950 border border-rose-200 rounded-2xl dark:border-rose-800">
+        <text class="text-rose-700 text-xs dark:text-rose-200" :text="errorText()"></text>
+      </view>
+    @endif
+
+    @if(notice())
+      <view class="mb-3 p-3 bg-emerald-50 dark:bg-emerald-950 border border-emerald-200 rounded-2xl dark:border-emerald-800">
+        <text class="font-medium text-emerald-800 text-xs dark:text-emerald-200" :text="notice()"></text>
+      </view>
+    @endif
+
+    <text class="pb-2 pt-1 px-1 font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">Emergency Kill-Switches &amp; VPN</text>
+    <view class="overflow-hidden mb-4 bg-white dark:bg-neutral-900 rounded-2xl">
+      <view class="flex-row items-center justify-between px-4 py-3.5 border-b border-neutral-100 dark:border-neutral-800">
+        <view class="flex-1 pr-3">
+          <text class="font-semibold text-neutral-900 text-sm dark:text-white">DDoS Under-Attack Mode</text>
+          <text class="text-neutral-500 text-xs dark:text-neutral-400">Challenge suspicious edge traffic immediately</text>
+        </view>
+        <a class="px-3.5 py-2 rounded-xl" :class="underAttack() ? 'bg-rose-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="toggleUnderAttackMode">
+          <text class="font-semibold text-xs" :class="underAttack() ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'" :text="underAttack() ? 'Disable' : 'Enable'"></text>
+        </a>
+      </view>
+      <view class="flex-row items-center justify-between px-4 py-3.5">
+        <view class="flex-1 pr-3">
+          <text class="font-semibold text-neutral-900 text-sm dark:text-white">WireGuard Private Mesh VPN</text>
+          <text class="text-neutral-500 text-xs dark:text-neutral-400">Copy device profile for private DB &amp; SSH access</text>
+        </view>
+        <a class="px-3.5 py-2 bg-amber-600 rounded-xl" @click="copyWireGuardProfile">
+          <text class="font-semibold text-white text-xs">Copy .conf</text>
+        </a>
+      </view>
+    </view>
+
+    <text class="pb-2 pt-1 px-1 font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">Pending Production Approvals</text>
+    <view class="overflow-hidden mb-4 bg-white dark:bg-neutral-900 rounded-2xl">
+      @if(approvals().length === 0)
+        <view class="p-4">
+          <text class="text-neutral-500 text-sm dark:text-neutral-400">No deployments waiting for approval.</text>
+        </view>
+      @else
+        @foreach(approvals() as a)
+          <view class="gap-2 px-4 py-3.5 border-b border-neutral-100 dark:border-neutral-800">
+            <text class="font-semibold text-neutral-900 text-sm dark:text-white" :text="a.commitMessage"></text>
+            <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="a.branch + ' · ' + a.commitSha + ' · by ' + a.requestedBy + ' · ' + formatRelativeTime(a.createdAt)"></text>
+            <view class="flex-row gap-2 mt-1">
+              <a class="flex-1 items-center py-2 bg-emerald-600 rounded-xl" @click="decideApproval(a.id, 'approved')">
+                <text class="font-semibold text-white text-xs">Approve &amp; Ship</text>
+              </a>
+              <a class="flex-1 items-center py-2 bg-rose-600 rounded-xl" @click="decideApproval(a.id, 'rejected')">
+                <text class="font-semibold text-white text-xs">Reject</text>
+              </a>
+            </view>
+          </view>
+        @endforeach
+      @endif
+    </view>
+
+    <view class="flex-row items-center justify-between pb-2 pt-1 px-1">
+      <text class="font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">1-Click HQ Suite Federation</text>
+      <a @click="verifyAllHq">
+        <text class="font-semibold text-amber-600 text-xs dark:text-amber-400">Verify All</text>
+      </a>
+    </view>
+    <view class="gap-3 mb-4 p-4 bg-white dark:bg-neutral-900 rounded-2xl">
+      <text class="text-neutral-600 text-xs dark:text-neutral-300">Auto-provision projects, keys, encrypted env vars, DNS records, log drains, and rollback webhooks across all HQ apps in one tap.</text>
+      <a class="items-center py-2.5 bg-amber-600 rounded-xl" @click="provisionFullHqStack">
+        <text class="font-bold text-sm text-white" :text="busy() ? 'Provisioning HQ Stack...' : '1-Click Provision Full HQ Stack'"></text>
+      </a>
+    </view>
+
+    <view class="overflow-hidden bg-white dark:bg-neutral-900 rounded-2xl">
+      @foreach(hqServices() as svc)
+        <view class="flex-row items-center justify-between px-4 py-3 border-b border-neutral-100 dark:border-neutral-800">
+          <view class="flex-1 pr-3">
+            <text class="font-semibold text-neutral-900 text-sm dark:text-white" :text="svc.name"></text>
+            <text class="text-neutral-500 text-xs dark:text-neutral-400" :numberOfLines="1" :text="svc.role"></text>
+          </view>
+          <view class="flex-row gap-2 items-center">
+            <InfraStatusBadge kind="status" :value="svc.connected ? 'connected' : 'available'" />
+            <a class="px-2.5 py-1 bg-stone-100 dark:bg-neutral-800 rounded-lg" @click="openExternalUrl(svc.url || DEFAULT_INFRAHQ_URL)">
+              <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Open</text>
+            </a>
+          </view>
+        </view>
+      @endforeach
+    </view>
+
+    <view class="mt-4">
+      <HqAppSwitcher />
+    </view>
+  </view>
+</scroll-view>

@@ -5,6 +5,8 @@ const active = String($props.active ?? '')
 </script>
 <script client>
 const { isDark, toggle } = useDark()
+const mobileOpen = state(false)
+const activeLocale = keptState<'en' | 'de' | 'fr' | 'es' | 'ja'>('ihq.locale', 'en')
 </script>
 <header class="sticky top-0 z-30 bg-page/90 border-b border-line backdrop-blur">
   <div class="flex gap-6 items-center justify-between mx-auto px-4 sm:px-6 h-16 max-w-7xl">
@@ -18,13 +20,20 @@ const { isDark, toggle } = useDark()
       @endforeach
     </nav>
     <div class="flex gap-2 items-center">
+      <select aria-label="Language" :value="activeLocale()" @change="activeLocale.set($event.target.value)" class="hidden sm:block px-2 h-9 font-mono text-fg-muted text-xs uppercase bg-panel border border-line rounded-control">
+        <option value="en">EN</option>
+        <option value="de">DE</option>
+        <option value="fr">FR</option>
+        <option value="es">ES</option>
+        <option value="ja">JA</option>
+      </select>
       <button
         type="button"
         @click="toggle()"
         aria-label="Toggle color theme"
         class="inline-flex items-center justify-center h-9 w-9 text-fg-muted hover:text-fg-strong bg-panel border border-line rounded-control hover:border-line-strong transition-colors"
       >
-        <i class="h-4 w-4 i-hugeicons-moon-02"></i>
+        <i :class="isDark ? 'h-4 w-4 i-hugeicons-sun-02' : 'h-4 w-4 i-hugeicons-moon-02'"></i>
       </button>
       <a href="{{ site.repo }}" target="_blank" rel="noopener" class="hidden sm:inline-flex gap-1.5 items-center px-3 py-1.5 font-medium text-fg-strong text-sm bg-panel hover:bg-surface border border-line rounded-control transition-colors">
         <i class="h-4 w-4 i-hugeicons-github"></i>
@@ -33,6 +42,23 @@ const { isDark, toggle } = useDark()
       <a href="/dashboard" class="inline-flex gap-1.5 items-center px-3.5 py-1.5 font-semibold text-accent-ink text-sm bg-accent-solid hover:bg-accent-solid-hover rounded-control transition-colors">
         Open Cockpit
       </a>
+      <button
+        type="button"
+        @click="mobileOpen.set(!mobileOpen())"
+        aria-label="Toggle menu"
+        class="inline-flex md:hidden items-center justify-center h-9 w-9 text-fg-muted hover:text-fg-strong bg-panel border border-line rounded-control"
+      >
+        <i :class="mobileOpen() ? 'h-4 w-4 i-hugeicons-cancel-01' : 'h-4 w-4 i-hugeicons-menu-01'"></i>
+      </button>
     </div>
   </div>
+  <nav :show="mobileOpen()" class="md:hidden pb-4 pt-2 px-4 space-y-1 bg-page border-line border-t" aria-label="Mobile Navigation">
+    @foreach(navLinks as item)
+      <a
+        href="{{ item.href }}"
+        @click="mobileOpen.set(false)"
+        class="block px-3 py-2 text-sm font-medium rounded-control {{ active === item.href ? 'bg-accent-soft text-accent-soft-ink' : 'text-fg-muted hover:text-fg-strong hover:bg-surface' }}"
+      >{{ item.label }}</a>
+    @endforeach
+  </nav>
 </header>

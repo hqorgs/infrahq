@@ -7,7 +7,15 @@ const files = new Map([
   ['/api/plans', 'plans.json'],
   ['/site.css', 'site.css'],
   ['/favicon.svg', 'favicon.svg'],
+  ['/favicon.ico', 'favicon.ico'],
+  ['/og-image.svg', 'og-image.svg'],
+  ['/robots.txt', 'robots.txt'],
+  ['/sitemap.xml', 'sitemap.xml'],
+  ['/llms.txt', 'llms.txt'],
   ['/map.svg', 'map.svg'],
+  ['/spend.svg', 'spend.svg'],
+  ['/telemetry.svg', 'telemetry.svg'],
+  ['/sankey.svg', 'sankey.svg'],
 ])
 
 export function servePublic(request: Request): Response {

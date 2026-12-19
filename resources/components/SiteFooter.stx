@@ -5,7 +5,7 @@ import { site } from '../data/site'
   <div class="grid gap-8 grid-cols-1 md:grid-cols-4 mx-auto px-4 py-12 sm:px-6 max-w-7xl text-sm">
     <div class="flex flex-col gap-3 items-start">
       <Logo href="/" />
-      <p class="leading-relaxed text-fg-muted">Open-source multi-cloud monitoring for AWS, Google Cloud, and Hetzner. Part of the HQ Orgs suite.</p>
+      <p class="leading-relaxed text-fg-muted">Open-source multi-cloud PaaS for Git deploys, BYOC servers, serverless, FinOps guardrails, and 1-click HQ Suite federation.</p>
     </div>
     <div class="space-y-2">
       <p class="font-semibold text-fg-strong">Product</p>
@@ -13,7 +13,9 @@ import { site } from '../data/site'
         <li><a href="/dashboard" class="hover:text-fg-strong">Fleet Cockpit</a></li>
         <li><a href="/dashboard/spend" class="hover:text-fg-strong">Spend &amp; Waste</a></li>
         <li><a href="/dashboard/posture" class="hover:text-fg-strong">Security Posture</a></li>
-        <li><a href="/download" class="hover:text-fg-strong">macOS App (Craft)</a></li>
+        <li><a href="/docs" class="hover:text-fg-strong">Documentation</a></li>
+        <li><a href="/changelog" class="hover:text-fg-strong">Changelog</a></li>
+        <li><a href="/download" class="hover:text-fg-strong">macOS, iOS &amp; Android Apps</a></li>
       </ul>
     </div>
     <div class="space-y-2">
@@ -21,6 +23,9 @@ import { site } from '../data/site'
       <ul class="space-y-1.5 text-fg-muted">
         <li><a href="/tools/cloud-cost-compare" class="hover:text-fg-strong">AWS vs GCP vs Hetzner Calculator</a></li>
         <li><a href="/compare/datadog" class="hover:text-fg-strong">InfraHQ vs Datadog</a></li>
+        <li><a href="/compare/vercel" class="hover:text-fg-strong">InfraHQ vs Vercel</a></li>
+        <li><a href="/compare/laravel-forge" class="hover:text-fg-strong">InfraHQ vs Laravel Forge</a></li>
+        <li><a href="/compare/laravel-vapor" class="hover:text-fg-strong">InfraHQ vs Laravel Vapor</a></li>
         <li><a href="/pricing" class="hover:text-fg-strong">Pricing &amp; Self-Host</a></li>
         <li><a href="/llms.txt" class="hover:text-fg-strong">llms.txt</a></li>
       </ul>
@@ -37,7 +42,13 @@ import { site } from '../data/site'
     </div>
   </div>
   <div class="flex flex-wrap gap-4 items-center justify-between mx-auto px-4 py-5 sm:px-6 max-w-7xl text-fg-subtle text-xs border-line border-t">
-    <span>MIT License. Built with Stacks, STX, ts-cloud, ts-charts, and ts-maps.</span>
+    <div class="flex flex-wrap gap-3 items-center">
+      <span>MIT License. Built with Stacks, STX, ts-cloud, ts-charts, and ts-maps.</span>
+      <a href="/trust" class="inline-flex gap-1.5 items-center px-2.5 py-0.5 font-mono text-[11px] text-success bg-success/10 border border-success/30 rounded-pill">
+        <span class="h-1.5 w-1.5 bg-success rounded-full"></span>
+        <span>StatusHQ: All Systems Operational</span>
+      </a>
+    </div>
     <a href="{{ site.repo }}" class="hover:text-fg-strong">{{ site.repo }}</a>
   </div>
 </footer>

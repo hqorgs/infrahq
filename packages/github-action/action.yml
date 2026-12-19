@@ -1,0 +1,37 @@
+name: 'InfraHQ Keyless OIDC Deploy'
+description: 'Deploy projects to AWS, GCP, Hetzner, or Cloudflare via InfraHQ using keyless GitHub OIDC (#631)'
+inputs:
+  infrahq-url:
+    description: 'InfraHQ control plane URL'
+    required: false
+    default: 'https://infrahq.org'
+  project:
+    description: 'Target InfraHQ project slug or ID'
+    required: true
+  branch:
+    description: 'Git branch to deploy'
+    required: false
+    default: 'main'
+  wait-for-healthcheck:
+    description: 'Wait until deployment healthcheck reports live'
+    required: false
+    default: 'true'
+outputs:
+  deployment-id:
+    description: 'Created InfraHQ deployment ID'
+    value: ${{ steps.deploy.outputs.deployment_id }}
+  preview-url:
+    description: 'Immutable preview or production URL'
+    value: ${{ steps.deploy.outputs.preview_url }}
+runs:
+  using: 'composite'
+  steps:
+    - id: deploy
+      shell: bash
+      run: |
+        OIDC_TOKEN=$(curl -fsSL -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=infrahq.org" | jq -r .value)
+        EXCHANGE=$(curl -fsSL -X POST "${{ inputs.infrahq-url }}/api/auth/oidc/exchange" -H "content-type: application/json" -d "{\"token\":\"$OIDC_TOKEN\"}")
+        API_KEY=$(echo "$EXCHANGE" | jq -r .token)
+        RES=$(curl -fsSL -X POST "${{ inputs.infrahq-url }}/api/deployments" -H "Authorization: Bearer $API_KEY" -H "content-type: application/json" -d "{\"projectId\":\"${{ inputs.project }}\",\"branch\":\"${{ inputs.branch }}\",\"commitMessage\":\"GitHub Action OIDC deploy\"}")
+        echo "deployment_id=$(echo "$RES" | jq -r .deployment.id)" >> "$GITHUB_OUTPUT"
+        echo "preview_url=$(echo "$RES" | jq -r .deployment.previewUrl)" >> "$GITHUB_OUTPUT"

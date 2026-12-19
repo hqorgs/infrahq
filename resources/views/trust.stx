@@ -1,0 +1,83 @@
+@extends('layouts/default')
+
+<script server>
+import { buildSoc2EvidenceBundle } from '../../app/Services/ServerlessAndAiService'
+import { getFleetSnapshot } from '../../app/Services/InfraInventoryService'
+import { getSelfObservabilityMatrix } from '../../app/Services/SelfTelemetryService'
+
+const pageTitle = 'InfraHQ Trust Center & SOC 2 Readiness'
+const pageDescription = 'Live encryption posture, cryptographic SHA-256 audit log chain verification, verified encrypted backups, and SOC 2 / HIPAA control status for InfraHQ.'
+const canonicalPath = '/trust'
+const snap = await getFleetSnapshot()
+const bundle = buildSoc2EvidenceBundle(snap.totals.postureScore, snap.posture, 'team-default')
+const selfObs = getSelfObservabilityMatrix('team-default')
+</script>
+
+@section('content')
+<section class="flex flex-col gap-8 mx-auto px-4 py-16 sm:px-6 max-w-5xl">
+  <div class="flex flex-wrap gap-4 items-end justify-between">
+    <div>
+      <p class="font-mono text-success text-xs tracking-wider uppercase">Live Security &amp; Compliance</p>
+      <h1 class="mt-1 font-bold text-4xl text-fg-strong tracking-tight">InfraHQ Trust Center</h1>
+      <p class="mt-2 text-fg-muted text-sm">Continuous verification of AES-256-GCM encryption, least-privilege RBAC, cryptographic audit hash chains, and restore-verified backups.</p>
+    </div>
+    <a href="/api/export/compliance.json" class="px-4 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Download SOC 2 Evidence JSON</a>
+  </div>
+
+  <div class="grid gap-4 grid-cols-1 md:grid-cols-3">
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <p class="font-mono text-[11px] text-fg-muted uppercase">Posture Score</p>
+      <p class="mt-1 font-bold text-3xl text-success">{{ bundle.postureScore }} / 100</p>
+      <p class="mt-1 text-fg-muted text-xs">Continuous AWS, GCP, and Hetzner CIS checks</p>
+    </div>
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <p class="font-mono text-[11px] text-fg-muted uppercase">Audit Log Hash Chain</p>
+      <p class="mt-1 font-bold text-3xl text-fg-strong">{{ bundle.auditChain.valid ? 'VERIFIED' : 'ALERT' }}</p>
+      <p class="mt-1 font-mono text-fg-muted text-xs">{{ bundle.auditChain.checked }} immutable SHA-256 chained events</p>
+    </div>
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <p class="font-mono text-[11px] text-fg-muted uppercase">Encryption Vault</p>
+      <p class="mt-1 font-bold text-2xl text-fg-strong">AES-256-GCM</p>
+      <p class="mt-1 text-fg-muted text-xs">HKDF-SHA256 key derivation + zero-downtime rotation</p>
+    </div>
+  </div>
+
+  <div class="grid gap-4 grid-cols-1 md:grid-cols-2">
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <h2 class="font-semibold text-fg-strong text-sm">CC6.1 · Least-Privilege Team RBAC</h2>
+      <p class="mt-1 text-fg-muted text-xs">Fail-closed auth by default, anti-escalation PAT minting, per-environment approval gates, and read-only default cloud connections.</p>
+    </div>
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <h2 class="font-semibold text-fg-strong text-sm">CC6.7 · SSRF &amp; DNS-Rebinding Protection</h2>
+      <p class="mt-1 text-fg-muted text-xs">All outbound webhooks and HQ Suite dispatches enforce HTTPS, DNS IP validation against RFC1918/IMDS, and hop-checked redirects.</p>
+    </div>
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <h2 class="font-semibold text-fg-strong text-sm">A1.2 · Verified Encrypted Backups</h2>
+      <p class="mt-1 text-fg-muted text-xs">{{ bundle.controls.backupAndRecovery.verifiedRestoreDrills }} verified restore drill(s) across {{ bundle.controls.backupAndRecovery.totalSnapshots }} snapshot(s).</p>
+    </div>
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <h2 class="font-semibold text-fg-strong text-sm">CC8.1 · Change Management &amp; Freezes</h2>
+      <p class="mt-1 text-fg-muted text-xs">Production deploy freezes with Owner break-glass auditing, instant immutable rollbacks, and BugHQ crash-spike auto-rollback.</p>
+    </div>
+  </div>
+
+  <div class="p-6 bg-panel border border-line rounded-panel">
+    <div class="flex flex-wrap gap-2 items-center justify-between mb-3">
+      <div>
+        <h2 class="font-semibold text-base text-fg-strong">Monitored 24/7 by the HQ Suite (Self-Dogfooding Transparency)</h2>
+        <p class="mt-0.5 text-fg-muted text-xs">InfraHQ runs on Stacks and monitors its own control plane with BugHQ, LogHQ, AnalyticsHQ, StatusHQ, CommsHQ, SearchHQ, StorageHQ, and HQ.support.</p>
+      </div>
+      <span class="px-3 py-1 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-pill">{{ selfObs.configuredCount }}/{{ selfObs.totalCoreServices }} Active</span>
+    </div>
+    <div class="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4">
+      @foreach(selfObs.rows as row)
+        <div class="p-3 bg-surface border border-line rounded-control">
+          <p class="font-semibold text-fg-strong text-xs">{{ row.name }}</p>
+          <p class="mt-0.5 text-[11px] text-fg-muted">{{ row.role }}</p>
+          <p class="mt-1 font-mono text-[10px] text-accent">{{ row.metricLabel }}</p>
+        </div>
+      @endforeach
+    </div>
+  </div>
+</section>
+@endsection

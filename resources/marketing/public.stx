@@ -1,52 +1,482 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="scroll-smooth">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>{{ site.name }} | See your fleet across clouds.</title>
+  <title>{{ site.name }} | Multi-Cloud Deploy, Servers, Serverless &amp; FinOps</title>
   <meta name="description" content="{{ site.description }}">
-  <link rel="icon" href="/favicon.svg">
+  <link rel="canonical" href="https://infrahq.org/">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <meta property="og:site_name" content="{{ site.name }}">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://infrahq.org/">
+  <meta property="og:title" content="{{ site.name }} | One control plane for AWS, Google Cloud, and Hetzner.">
+  <meta property="og:description" content="{{ site.description }}">
+  <meta property="og:image" content="https://infrahq.org/og-image.svg">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{{ site.name }} | One control plane for AWS, Google Cloud, and Hetzner.">
+  <meta name="twitter:description" content="{{ site.description }}">
+  <meta name="twitter:image" content="https://infrahq.org/og-image.svg">
   <link rel="stylesheet" href="/site.css">
 </head>
-<body class="bg-slate-950 text-slate-100 font-sans">
-  <main class="mx-auto max-w-6xl px-6">
-    <nav class="flex items-center justify-between py-6 border-b border-slate-800">
-      <a class="flex gap-3 items-center text-xl font-bold" href="/"><img src="/favicon.svg" width="36" height="36" alt="">{{ site.name }}</a>
-      <a href="https://hqorgs.com/#products" class="text-sm text-slate-300">All HQ apps ↗</a>
-    </nav>
-    <section class="grid items-center gap-10 py-16 lg:grid-cols-2">
-      <div>
-        <p class="font-mono text-sm text-amber-300">Multi-cloud monitoring</p>
-        <h1 class="mt-5 text-4xl sm:text-5xl font-bold tracking-tight">See your fleet across clouds.</h1>
-        <p class="mt-5 text-lg text-slate-300">Track resources, spending and security findings together across AWS, Google Cloud and Hetzner.</p>
-        <div class="flex flex-wrap items-center gap-6 mt-8">
-          <a class="bg-amber-300 text-slate-950 px-5 py-3 font-semibold rounded-lg" href="{{ site.repo }}">Self-host on GitHub ↗</a>
-          <a href="#plans">Compare plans ↓</a>
+<body class="antialiased font-sans text-slate-100 selection:text-amber-100 bg-slate-950 selection:bg-amber-400/30">
+  <header class="sticky top-0 z-30 bg-slate-950/90 border-b border-slate-800/80 backdrop-blur">
+    <div class="flex gap-6 items-center justify-between mx-auto px-4 sm:px-6 h-16 max-w-6xl">
+      <a class="inline-flex gap-2.5 items-center font-bold text-lg text-white tracking-tight" href="/">
+        <img src="/favicon.svg" width="30" height="30" alt="" class="rounded-lg">
+        <span>Infra<span class="text-amber-400">HQ</span></span>
+      </a>
+      <nav class="hidden md:flex gap-6 items-center text-slate-300 text-sm" aria-label="Primary">
+        <a href="#capabilities" class="hover:text-white transition-colors">Capabilities</a>
+        <a href="#how-it-works" class="hover:text-white transition-colors">How it works</a>
+        <a href="#compare" class="hover:text-white transition-colors">Compare</a>
+        <a href="#desktop" class="hover:text-white transition-colors">Mac App &amp; MCP</a>
+        <a href="#plans" class="hover:text-white transition-colors">Pricing</a>
+        <a href="#faq" class="hover:text-white transition-colors">FAQ</a>
+      </nav>
+      <div class="flex gap-3 items-center">
+        <a href="https://hqorgs.com/#products" class="hidden sm:inline text-slate-400 text-xs hover:text-slate-200 transition-colors">All HQ apps ↗</a>
+        <a href="{{ site.repo }}" class="px-3.5 py-2 font-semibold text-slate-950 text-xs bg-amber-400 hover:bg-amber-300 rounded-lg transition-colors">Self-Host Free ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero (Phone-first CRO: promise, proof, and primary CTA above the fold) -->
+    <section class="border-b border-slate-800/80">
+      <div class="mx-auto pb-20 pt-14 px-4 sm:px-6 lg:pb-24 lg:pt-20 max-w-6xl">
+        <div class="max-w-3xl">
+          <p class="inline-flex gap-2 items-center px-3 py-1 font-mono text-amber-300 text-xs bg-amber-400/10 border border-amber-400/25 rounded-full">
+            <span class="h-1.5 w-1.5 bg-emerald-400 rounded-full"></span>
+            <span>Multi-cloud control plane for engineering teams</span>
+          </p>
+          <h1 class="mt-5 font-bold leading-[1.06] text-4xl text-white tracking-tight sm:text-6xl">
+            One control plane for AWS, Google Cloud, and Hetzner.
+          </h1>
+          <p class="mt-5 max-w-2xl leading-relaxed text-base text-slate-300 sm:text-lg">
+            Ship Git-push PR previews with Postgres branches, provision hardened Ubuntu servers on your own clouds, deploy AWS Lambda functions, cap monthly cloud bills, and catch open ports from one MIT-licensed UI.
+          </p>
+          <div class="flex flex-wrap gap-3 items-center mt-8">
+            <a class="px-5 py-3 font-semibold text-slate-950 text-sm bg-amber-400 hover:bg-amber-300 rounded-lg shadow-sm transition-colors" href="{{ site.repo }}">
+              Self-Host Free on GitHub ↗
+            </a>
+            <a class="px-5 py-3 font-semibold text-slate-100 text-sm bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg transition-colors" href="{{ dmgUrl }}">
+              Download Mac App ({{ releaseVersion }})
+            </a>
+            <a class="px-4 py-3 font-medium text-slate-300 text-sm hover:text-white transition-colors" href="#plans">
+              Compare plans ↓
+            </a>
+          </div>
+          <div class="flex flex-wrap gap-x-6 gap-y-2 items-center mt-6 font-mono text-slate-400 text-xs">
+            <span>MIT License ($0 self-hosted)</span>
+            <span>Flat team tiers, zero seat tax</span>
+            <span>Apple-notarized Craft Mac app</span>
+            <span>20-tool DevOps MCP server</span>
+          </div>
+        </div>
+
+        <!-- Product Cockpit Showcase Frame -->
+        <div class="overflow-hidden mt-12 bg-slate-900/90 border border-slate-800 rounded-2xl shadow-2xl">
+          <div class="flex flex-wrap gap-3 items-center justify-between px-5 py-3.5 bg-slate-900 border-b border-slate-800">
+            <div class="flex gap-2 items-center font-mono text-slate-400 text-xs">
+              <span class="h-2.5 w-2.5 bg-rose-500/75 rounded-full"></span>
+              <span class="h-2.5 w-2.5 bg-amber-400/75 rounded-full"></span>
+              <span class="h-2.5 w-2.5 bg-emerald-400/75 rounded-full"></span>
+              <span class="ml-2 text-slate-200">infrahq.org/dashboard</span>
+              <span class="hidden sm:inline px-2 py-0.5 text-[11px] text-slate-400 bg-slate-800 rounded">Sample baseline fleet</span>
+            </div>
+            <div class="flex flex-wrap gap-2 items-center font-mono text-[11px]">
+              <span class="px-2.5 py-0.5 text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-full">AWS</span>
+              <span class="px-2.5 py-0.5 text-sky-300 bg-sky-500/10 border border-sky-500/25 rounded-full">Google Cloud</span>
+              <span class="px-2.5 py-0.5 text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-full">Hetzner</span>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 lg:grid-cols-4 tabular-nums border-b border-slate-800 divide-slate-800 divide-y lg:divide-x lg:divide-y-0">
+            <div class="p-5">
+              <p class="font-mono text-[11px] text-slate-400 tracking-wider uppercase">Tracked Resources</p>
+              <p class="mt-1.5 font-bold text-2xl text-white">{{ totals.resources }}</p>
+              <p class="mt-1 text-slate-400 text-xs">{{ totals.running }} running, {{ totals.degraded }} degraded</p>
+            </div>
+            <div class="p-5">
+              <p class="font-mono text-[11px] text-slate-400 tracking-wider uppercase">Projected Monthly Bill</p>
+              <p class="mt-1.5 font-bold text-2xl text-white">{{ totals.projected }}</p>
+              <p class="mt-1 text-slate-400 text-xs">{{ totals.mtd }} month-to-date</p>
+            </div>
+            <div class="p-5">
+              <p class="font-mono text-[11px] text-slate-400 tracking-wider uppercase">Detected Waste Savings</p>
+              <p class="mt-1.5 font-bold text-2xl text-emerald-400">{{ totals.savings }}/mo</p>
+              <p class="mt-1 text-slate-400 text-xs">Idle compute and disks</p>
+            </div>
+            <div class="p-5">
+              <p class="font-mono text-[11px] text-slate-400 tracking-wider uppercase">Security Posture</p>
+              <p class="mt-1.5 font-bold text-2xl text-white">{{ totals.postureScore }}/100</p>
+              <p class="mt-1 text-slate-400 text-xs">{{ totals.openAlerts }} active alerts</p>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 divide-slate-800 divide-y lg:divide-x lg:divide-y-0">
+            <figure class="lg:col-span-7 p-5">
+              <figcaption class="flex items-center justify-between mb-3 text-xs">
+                <strong class="font-semibold text-slate-200">Global Multi-Cloud Fleet Map (ts-maps SVG)</strong>
+                <span class="font-mono text-slate-400">Zero external tiles</span>
+              </figcaption>
+              <div class="p-3 bg-slate-950/70 border border-slate-800/80 rounded-xl">
+                <img class="w-full" src="/map.svg" alt="Multi-cloud fleet map across AWS, Google Cloud, and Hetzner regions">
+              </div>
+            </figure>
+            <figure class="lg:col-span-5 p-5">
+              <figcaption class="flex items-center justify-between mb-3 text-xs">
+                <strong class="font-semibold text-slate-200">Daily Spend by Provider (ts-charts)</strong>
+                <span class="font-mono text-slate-400">USD / day</span>
+              </figcaption>
+              <div class="p-3 bg-slate-950/70 border border-slate-800/80 rounded-xl">
+                <img class="w-full" src="/spend.svg" alt="Daily spend stacked bar chart across AWS, Google Cloud, and Hetzner">
+              </div>
+              <p class="mt-3 text-slate-400 text-xs">Built with first-party <code class="font-mono text-slate-200">ts-maps</code> and <code class="font-mono text-slate-200">@ts-charts/plot</code> SVGs.</p>
+            </figure>
+          </div>
         </div>
       </div>
-      <figure class="rounded-2xl bg-slate-900 p-5 border border-slate-800">
-        <figcaption class="flex justify-between text-sm mb-4"><strong>Fleet locations</strong><span class="text-slate-400">Sample data</span></figcaption>
-        <img class="w-full" src="/map.svg" alt="Fleet locations by region">
-      </figure>
     </section>
-    <section id="plans" class="border-t border-slate-800 py-12">
-      <h2 class="text-3xl font-semibold tracking-tight">Monthly plans</h2>
-      <p class="mt-3 text-slate-300">Self-host for free today. Hosted plans are in preview. Prices in USD.</p>
-      <div class="grid sm:grid-cols-2 lg:grid-cols-4 mt-7 gap-4">
-        @foreach(plans as plan)
-          <article class="bg-slate-900 border border-slate-800 rounded-xl p-5">
-            <h3 class="text-amber-300 font-semibold">{{ plan.name }}</h3>
-            <p class="text-3xl font-semibold my-3">{{ plan.cost }}</p>
-            <p class="text-slate-300 text-sm">{{ plan.detail }}</p>
+
+    <!-- Problem Section -->
+    <section class="border-b border-slate-800/80">
+      <div class="mx-auto px-4 py-20 sm:px-6 max-w-6xl">
+        <div class="max-w-2xl">
+          <h2 class="font-bold text-3xl text-white tracking-tight">Hybrid infrastructure breaks single-cloud dashboards.</h2>
+          <p class="mt-3 leading-relaxed text-base text-slate-300">Most engineering teams keep production Postgres on AWS, run Kubernetes or AI workloads on Google Cloud, and put high-margin app servers on Hetzner. Managing those three providers across separate consoles creates blind spots on deploys, egress, and firewall rules.</p>
+        </div>
+        <div class="grid gap-5 grid-cols-1 md:grid-cols-3 mt-10">
+          <article class="p-6 bg-slate-900/70 border border-slate-800 rounded-xl">
+            <h3 class="font-semibold text-base text-white">Three consoles for one release</h3>
+            <p class="mt-2 leading-relaxed text-slate-400 text-sm">Checking an incident means opening AWS IAM, Google Cloud Console, and Hetzner Robot in three tabs while digging through separate CLIs to find which box spiked.</p>
           </article>
-        @endforeach
+          <article class="p-6 bg-slate-900/70 border border-slate-800 rounded-xl">
+            <h3 class="font-semibold text-base text-white">Per-seat and egress markups</h3>
+            <p class="mt-2 leading-relaxed text-slate-400 text-sm">Hosted PaaS platforms charge $20 per developer seat and $150/TB for bandwidth overages, even though a single Hetzner server includes 20 TB of monthly egress for under $20.</p>
+          </article>
+          <article class="p-6 bg-slate-900/70 border border-slate-800 rounded-xl">
+            <h3 class="font-semibold text-base text-white">Billing alerts arrive after the spike</h3>
+            <p class="mt-2 leading-relaxed text-slate-400 text-sm">Email warnings show up hours after a runaway preview or NAT Gateway burns through budget. InfraHQ hibernates preview environments automatically at 100% of your cap.</p>
+          </article>
+        </div>
       </div>
-      <div class="mt-8 p-6 border border-slate-700 rounded-xl">
-        <h3 class="font-semibold text-xl">Using Stacks?</h3>
-        <p class="mt-2 text-slate-300">With two eligible monthly Stripe plans, save 20% on base fees for 12 months. Run <code>buddy hq:connect bughq</code>, select the bundle check and confirm in your billing inbox.</p>
-        <a class="inline-block mt-4 text-amber-300 underline" href="https://hqorgs.com/?infrahq=pro#bundle">Estimate bundle savings ↗</a>
+    </section>
+
+    <!-- Core Capabilities (Feature Eyebrow -> Outcome Headline + Live Telemetry & Sankey) -->
+    <section id="capabilities" class="border-b border-slate-800/80">
+      <div class="mx-auto px-4 py-20 sm:px-6 max-w-6xl">
+        <div class="max-w-2xl">
+          <h2 class="font-bold text-3xl text-white tracking-tight">Four workflows in one control plane.</h2>
+          <p class="mt-3 leading-relaxed text-base text-slate-300">InfraHQ unifies Git-push previews, BYOC server provisioning, AWS Lambda serverless deploys, and FinOps guardrails on top of <code class="font-mono text-amber-300">@stacksjs/ts-cloud</code>.</p>
+        </div>
+
+        <div class="grid gap-6 grid-cols-1 md:grid-cols-2 mt-10">
+          <article class="p-7 bg-slate-900/80 border border-slate-800 rounded-2xl">
+            <p class="font-mono text-amber-300 text-xs">Git deploys and PR previews</p>
+            <h3 class="mt-2 font-semibold text-white text-xl">Open a pull request and test against an isolated URL and Postgres branch.</h3>
+            <p class="mt-3 leading-relaxed text-slate-300 text-sm">Push any branch to get immutable preview links, copy-on-write Postgres database branches, encrypted environment variable parity checks, deploy freezes, and instant zero-rebuild rollbacks.</p>
+          </article>
+
+          <article class="p-7 bg-slate-900/80 border border-slate-800 rounded-2xl">
+            <p class="font-mono text-amber-300 text-xs">BYOC server management</p>
+            <h3 class="mt-2 font-semibold text-white text-xl">Provision hardened Ubuntu 24.04 nodes on Hetzner, AWS, or GCP in minutes.</h3>
+            <p class="mt-3 leading-relaxed text-slate-300 text-sm">Configure <code class="font-mono text-slate-200">rpx</code> on-demand TLS, atomic symlink releases, systemd queue daemons, StatusHQ cron heartbeats, and encrypted S3 or R2 database backups on servers you own.</p>
+          </article>
+
+          <article class="p-7 bg-slate-900/80 border border-slate-800 rounded-2xl">
+            <p class="font-mono text-amber-300 text-xs">Serverless and IaC previews</p>
+            <h3 class="mt-2 font-semibold text-white text-xl">Ship AWS Lambda HTTP, queue, and CLI workers with cost diffs before apply.</h3>
+            <p class="mt-3 leading-relaxed text-slate-300 text-sm">Inspect infrastructure diffs before provisioning, see $36/mo AWS NAT Gateway warnings before creating private subnets, hibernate idle staging stacks to $0, and toggle maintenance mode in one click.</p>
+          </article>
+
+          <article class="p-7 bg-slate-900/80 border border-slate-800 rounded-2xl">
+            <p class="font-mono text-amber-300 text-xs">FinOps caps and SOC 2 posture</p>
+            <h3 class="mt-2 font-semibold text-white text-xl">Catch open database ports and idle disks before they hit production or the bill.</h3>
+            <p class="mt-3 leading-relaxed text-slate-300 text-sm">Flag public 0.0.0.0/0 Postgres ports, unencrypted volumes, and orphaned IPs continuously. Track spend in USD, EUR, or GBP with hard preview hibernation caps and export SOC 2 evidence JSON.</p>
+          </article>
+        </div>
+
+        <div class="grid gap-6 grid-cols-1 lg:grid-cols-2 mt-8">
+          <figure class="p-5 bg-slate-900/80 border border-slate-800 rounded-2xl">
+            <figcaption class="flex items-center justify-between mb-3 text-xs">
+              <strong class="font-semibold text-slate-200">Multi-Cloud Fleet CPU Telemetry (ts-charts)</strong>
+              <span class="font-mono text-rose-400">80% alert line</span>
+            </figcaption>
+            <div class="p-3 bg-slate-950/70 border border-slate-800/80 rounded-xl">
+              <img class="w-full" src="/telemetry.svg" alt="Multi-cloud CPU utilization time-series chart across AWS, GCP, and Hetzner">
+            </div>
+          </figure>
+          <figure class="p-5 bg-slate-900/80 border border-slate-800 rounded-2xl">
+            <figcaption class="flex items-center justify-between mb-3 text-xs">
+              <strong class="font-semibold text-slate-200">Monthly Cloud Spend Flow (Sankey SVG)</strong>
+              <span class="font-mono text-slate-400">Provider to category</span>
+            </figcaption>
+            <div class="p-3 bg-slate-950/70 border border-slate-800/80 rounded-xl">
+              <img class="w-full" src="/sankey.svg" alt="Sankey diagram showing monthly spend flow from AWS, Google Cloud, and Hetzner into compute, databases, and storage">
+            </div>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- How It Works -->
+    <section id="how-it-works" class="border-b border-slate-800/80">
+      <div class="mx-auto px-4 py-20 sm:px-6 max-w-6xl">
+        <div class="max-w-2xl">
+          <h2 class="font-bold text-3xl text-white tracking-tight">Connect your clouds and ship in three steps.</h2>
+          <p class="mt-3 text-base text-slate-300">Start read-only to audit existing spend and open ports, then add deploy permissions whenever your team is ready.</p>
+        </div>
+        <div class="grid gap-6 grid-cols-1 md:grid-cols-3 mt-10">
+          <div class="p-6 bg-slate-900/70 border border-slate-800 rounded-xl">
+            <p class="font-bold font-mono text-amber-400 text-sm">01</p>
+            <h3 class="mt-2 font-semibold text-lg text-white">Connect AWS, GCP, and Hetzner</h3>
+            <p class="mt-2 leading-relaxed text-slate-400 text-sm">Add IAM/STS roles, GCP service accounts, or Hetzner tokens encrypted with HKDF-SHA256 AES-256-GCM, or use local CLI discovery in the Mac app without uploading keys.</p>
+          </div>
+          <div class="p-6 bg-slate-900/70 border border-slate-800 rounded-xl">
+            <p class="font-bold font-mono text-amber-400 text-sm">02</p>
+            <h3 class="mt-2 font-semibold text-lg text-white">Map topology, waste, and posture</h3>
+            <p class="mt-2 leading-relaxed text-slate-400 text-sm">Inspect every running node by region, compare daily spend across providers, review idle disk savings, and remediate open firewall findings from one screen.</p>
+          </div>
+          <div class="p-6 bg-slate-900/70 border border-slate-800 rounded-xl">
+            <p class="font-bold font-mono text-amber-400 text-sm">03</p>
+            <h3 class="mt-2 font-semibold text-lg text-white">Deploy and wire the HQ Suite</h3>
+            <p class="mt-2 leading-relaxed text-slate-400 text-sm">Enable Git-push previews, atomic server releases, and 1-click integrations for BugHQ auto-rollback, LogHQ live tail, StatusHQ heartbeats, and StorageHQ CDN links.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Comparison Matrix -->
+    <section id="compare" class="border-b border-slate-800/80">
+      <div class="mx-auto px-4 py-20 sm:px-6 max-w-6xl">
+        <div class="max-w-2xl">
+          <h2 class="font-bold text-3xl text-white tracking-tight">How InfraHQ compares to single-purpose tools.</h2>
+          <p class="mt-3 text-base text-slate-300">Keep your own AWS, Google Cloud, and Hetzner accounts while replacing separate monitoring, preview, and VPS panels.</p>
+        </div>
+        <div class="overflow-x-auto mt-10 bg-slate-900/80 border border-slate-800 rounded-2xl">
+          <table class="min-w-[720px] w-full text-left text-sm">
+            <thead class="font-mono text-slate-400 text-xs uppercase bg-slate-900 border-b border-slate-800">
+              <tr>
+                <th class="px-5 py-4">Capability</th>
+                <th class="px-5 py-4 text-amber-300">InfraHQ</th>
+                <th class="px-5 py-4">Datadog</th>
+                <th class="px-5 py-4">Vercel</th>
+                <th class="px-5 py-4">Laravel Forge</th>
+              </tr>
+            </thead>
+            <tbody class="divide-slate-800 divide-y">
+              @foreach(comparisonRows as row)
+                <tr class="hover:bg-slate-800/30">
+                  <td class="px-5 py-4 font-medium text-white">{{ row.capability }}</td>
+                  <td class="px-5 py-4 font-medium text-amber-200">{{ row.infrahq }}</td>
+                  <td class="px-5 py-4 text-slate-400">{{ row.datadog }}</td>
+                  <td class="px-5 py-4 text-slate-400">{{ row.vercel }}</td>
+                  <td class="px-5 py-4 text-slate-400">{{ row.forge }}</td>
+                </tr>
+              @endforeach
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Native macOS App & Built-in MCP Server -->
+    <section id="desktop" class="border-b border-slate-800/80">
+      <div class="mx-auto px-4 py-20 sm:px-6 max-w-6xl">
+        <div class="grid gap-6 grid-cols-1 lg:grid-cols-2">
+          <div class="flex flex-col justify-between p-8 bg-slate-900/90 border border-amber-400/25 rounded-2xl">
+            <div>
+              <p class="font-mono text-amber-300 text-xs">Apple-notarized macOS desktop app</p>
+              <h2 class="mt-2 font-bold text-2xl text-white tracking-tight">Pure Craft AppKit on Apple Silicon. No Electron.</h2>
+              <p class="mt-3 leading-relaxed text-slate-300 text-sm">Inspect AWS, GCP, and Hetzner resources natively from macOS 13+. Reads local <code class="font-mono text-slate-200">~/.aws</code>, <code class="font-mono text-slate-200">~/.config/gcloud</code>, and <code class="font-mono text-slate-200">~/.config/hcloud</code> profiles, opens SSH or SSM sessions in one click, and passes Apple Gatekeeper and Pantry <code class="font-mono text-slate-200">zav</code> malware scanning.</p>
+              <div class="mt-6 p-4 font-mono text-amber-200 text-xs bg-slate-950 border border-slate-800 rounded-xl">
+                <p class="text-slate-500"># Install notarized InfraHQ.app via Pantry</p>
+                <p class="mt-1">$ pantry install infrahq.org</p>
+              </div>
+            </div>
+            <div class="flex flex-wrap gap-3 items-center mt-6">
+              <a href="{{ dmgUrl }}" class="px-4 py-2.5 font-semibold text-slate-950 text-xs bg-amber-400 hover:bg-amber-300 rounded-lg transition-colors">Download .dmg ({{ releaseVersion }})</a>
+              <a href="https://github.com/hqorgs/infrahq/releases" class="px-4 py-2.5 font-medium text-slate-300 text-xs hover:text-white bg-slate-800/80 border border-slate-700 rounded-lg transition-colors">All Releases ↗</a>
+            </div>
+          </div>
+
+          <div class="flex flex-col justify-between p-8 bg-slate-900/90 border border-slate-800 rounded-2xl">
+            <div>
+              <p class="font-mono text-emerald-400 text-xs">Built-in DevOps MCP server</p>
+              <h2 class="mt-2 font-bold text-2xl text-white tracking-tight">20 typed JSON-RPC tools at /api/mcp for AI coding agents.</h2>
+              <p class="mt-3 leading-relaxed text-slate-300 text-sm">Connect Claude Code, Codex, Cursor, or Antigravity directly to your self-hosted or hosted InfraHQ workspace to inspect fleet health, check monthly burn, audit open ports, or trigger rollbacks with scoped Bearer tokens.</p>
+              <pre class="overflow-x-auto mt-6 p-4 font-mono text-slate-300 text-xs bg-slate-950 border border-slate-800 rounded-xl">{
+  "jsonrpc": "2.0",
+  "method": "tools/call",
+  "params": {
+    "name": "spend_breakdown",
+    "arguments": { "providers": ["aws", "gcp", "hetzner"] }
+  }
+}</pre>
+            </div>
+            <div class="flex flex-wrap gap-2 mt-6 font-mono text-[11px] text-slate-400">
+              <span class="px-2.5 py-1 bg-slate-950 border border-slate-800 rounded">fleet_overview</span>
+              <span class="px-2.5 py-1 bg-slate-950 border border-slate-800 rounded">list_deployments</span>
+              <span class="px-2.5 py-1 bg-slate-950 border border-slate-800 rounded">list_servers</span>
+              <span class="px-2.5 py-1 bg-slate-950 border border-slate-800 rounded">spend_breakdown</span>
+              <span class="px-2.5 py-1 bg-slate-950 border border-slate-800 rounded">hq_integrations</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Monthly Plans + Stacks Bundle -->
+    <section id="plans" class="border-b border-slate-800/80">
+      <div class="mx-auto px-4 py-20 sm:px-6 max-w-6xl">
+        <div class="max-w-2xl">
+          <h2 class="font-bold text-3xl text-white tracking-tight">Flat monthly plans or $0 MIT self-hosting.</h2>
+          <p class="mt-3 text-base text-slate-300">Self-host for free today with full source code on GitHub. Hosted plans are in preview. All prices in USD.</p>
+        </div>
+
+        <div class="grid gap-5 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 mt-10">
+          @foreach(plans as plan)
+            <article class="flex flex-col justify-between p-6 rounded-2xl border {{ plan.badge ? 'bg-slate-900 border-amber-400/60 shadow-lg' : 'bg-slate-900/70 border-slate-800' }}">
+              <div>
+                <div class="flex gap-2 items-center justify-between">
+                  <h3 class="font-semibold text-amber-300 text-base">{{ plan.name }}</h3>
+                  @if(plan.badge)
+                    <span class="px-2 py-0.5 font-mono font-semibold text-[10px] text-slate-950 bg-amber-400 rounded-full">{{ plan.badge }}</span>
+                  @endif
+                </div>
+                <p class="mt-4 font-bold tabular-nums text-3xl text-white">
+                  {{ plan.cost }}<span class="font-normal text-slate-400 text-sm"> {{ plan.cadence }}</span>
+                </p>
+                <p class="mt-3 leading-relaxed text-slate-300 text-sm">{{ plan.detail }}</p>
+                <ul class="mt-5 pt-4 space-y-2 text-slate-400 text-xs border-slate-800 border-t">
+                  @foreach(plan.highlights as item)
+                    <li class="flex gap-2 items-start">
+                      <span class="text-emerald-400">✓</span>
+                      <span>{{ item }}</span>
+                    </li>
+                  @endforeach
+                </ul>
+              </div>
+              <a
+                href="{{ plan.id === 'free' ? site.repo : 'https://hqorgs.com/?infrahq=' + plan.id + '#bundle' }}"
+                class="block mt-6 px-4 py-2.5 text-center font-semibold text-xs rounded-lg transition-colors {{ plan.badge ? 'bg-amber-400 text-slate-950 hover:bg-amber-300' : 'bg-slate-800 text-slate-100 hover:bg-slate-700 border border-slate-700' }}"
+              >
+                {{ plan.id === 'free' ? 'Self-Host on GitHub ↗' : 'Estimate ' + plan.name + ' Plan ↗' }}
+              </a>
+            </article>
+          @endforeach
+        </div>
+
+        <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between mt-8 p-6 bg-slate-900/90 border border-slate-700 rounded-2xl">
+          <div class="max-w-2xl">
+            <h3 class="font-semibold text-lg text-white">Using Stacks? Save 20% with the HQ Suite bundle.</h3>
+            <p class="mt-1.5 leading-relaxed text-slate-300 text-sm">With two eligible monthly Stripe plans, save 20% on base fees for 12 months. Run <code class="px-1.5 py-0.5 font-mono text-amber-200 text-xs bg-slate-950 rounded">buddy hq:connect bughq</code>, select the bundle check, and confirm in your billing inbox.</p>
+          </div>
+          <a class="shrink-0 px-4 py-2.5 font-semibold text-amber-300 text-sm bg-amber-400/10 hover:bg-amber-400/20 border border-amber-400/30 rounded-lg transition-colors" href="https://hqorgs.com/?infrahq=pro#bundle">
+            Estimate bundle savings ↗
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- HQ Orgs Suite -->
+    <section class="border-b border-slate-800/80">
+      <div class="mx-auto px-4 py-20 sm:px-6 max-w-6xl">
+        <div class="max-w-2xl">
+          <h2 class="font-bold text-3xl text-white tracking-tight">Part of the open-source HQ Orgs suite.</h2>
+          <p class="mt-3 text-base text-slate-300">Wire InfraHQ to sibling HQ apps in one click for error-triggered rollbacks, live logs, uptime heartbeats, and zero-ffmpeg media CDN delivery.</p>
+        </div>
+        <div class="grid gap-3 grid-cols-2 md:grid-cols-4 mt-8">
+          @foreach(hqApps as app)
+            <a href="{{ app.href }}" class="flex items-center justify-between p-4 bg-slate-900/70 hover:bg-slate-900 border border-slate-800 rounded-xl hover:border-slate-700 transition-colors">
+              <div>
+                <p class="font-semibold text-sm text-white">{{ app.name }}</p>
+                <p class="mt-0.5 font-mono text-slate-400 text-xs">{{ app.hint }}</p>
+              </div>
+              <span class="text-slate-500 text-xs">↗</span>
+            </a>
+          @endforeach
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ (Pure HTML details/summary, zero JS, strict CSP safe) -->
+    <section id="faq" class="border-b border-slate-800/80">
+      <div class="mx-auto px-4 py-20 sm:px-6 max-w-4xl">
+        <h2 class="font-bold text-3xl text-white tracking-tight">Frequently asked questions</h2>
+        <div class="mt-8 space-y-3">
+          @foreach(faqs as item)
+            <details class="p-5 bg-slate-900/70 border border-slate-800 rounded-xl group">
+              <summary class="flex gap-4 items-center justify-between font-semibold list-none text-base text-white cursor-pointer">
+                <span>{{ item.q }}</span>
+                <span class="font-mono text-amber-400 text-sm">+</span>
+              </summary>
+              <p class="mt-3 leading-relaxed text-slate-300 text-sm">{{ item.a }}</p>
+            </details>
+          @endforeach
+        </div>
+      </div>
+    </section>
+
+    <!-- Final CTA -->
+    <section class="mx-auto px-4 py-20 sm:px-6 max-w-6xl">
+      <div class="flex flex-col gap-6 items-start justify-between lg:flex-row lg:items-center p-8 sm:p-12 bg-slate-900 border border-slate-800 rounded-2xl">
+        <div class="max-w-xl">
+          <h2 class="font-bold text-3xl text-white tracking-tight">Run InfraHQ on your own server in minutes.</h2>
+          <p class="mt-3 leading-relaxed text-slate-300 text-sm">Deploy on your own Hetzner, AWS, or Google Cloud box with <code class="px-1.5 py-0.5 font-mono text-amber-200 text-xs bg-slate-950 rounded">./buddy deploy</code>, or install the Apple-notarized macOS app with <code class="px-1.5 py-0.5 font-mono text-amber-200 text-xs bg-slate-950 rounded">pantry install infrahq.org</code>.</p>
+        </div>
+        <div class="flex flex-wrap gap-3">
+          <a href="{{ site.repo }}" class="px-5 py-3 font-semibold text-slate-950 text-sm bg-amber-400 hover:bg-amber-300 rounded-lg transition-colors">Self-Host Free on GitHub ↗</a>
+          <a href="{{ dmgUrl }}" class="px-5 py-3 font-semibold text-slate-100 text-sm bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors">Download Mac App</a>
+        </div>
       </div>
     </section>
   </main>
+
+  <footer class="border-slate-800/80 border-t">
+    <div class="grid gap-8 grid-cols-1 md:grid-cols-4 mx-auto px-4 py-12 sm:px-6 max-w-6xl text-sm">
+      <div class="space-y-3">
+        <a class="inline-flex gap-2.5 items-center font-bold text-base text-white tracking-tight" href="/">
+          <img src="/favicon.svg" width="26" height="26" alt="" class="rounded-md">
+          <span>Infra<span class="text-amber-400">HQ</span></span>
+        </a>
+        <p class="leading-relaxed text-slate-400 text-xs">Open-source multi-cloud PaaS and monitoring for AWS, Google Cloud, and Hetzner.</p>
+      </div>
+      <div class="space-y-2">
+        <p class="font-semibold text-white text-xs tracking-wider uppercase">Product</p>
+        <ul class="space-y-1.5 text-slate-400 text-xs">
+          <li><a href="#capabilities" class="hover:text-white">Capabilities</a></li>
+          <li><a href="#compare" class="hover:text-white">Comparisons</a></li>
+          <li><a href="#desktop" class="hover:text-white">macOS App &amp; MCP</a></li>
+          <li><a href="#plans" class="hover:text-white">Pricing &amp; Self-Host</a></li>
+        </ul>
+      </div>
+      <div class="space-y-2">
+        <p class="font-semibold text-white text-xs tracking-wider uppercase">Resources</p>
+        <ul class="space-y-1.5 text-slate-400 text-xs">
+          <li><a href="{{ site.repo }}" class="hover:text-white">GitHub Repository ↗</a></li>
+          <li><a href="https://github.com/hqorgs/infrahq/releases" class="hover:text-white">macOS Releases ↗</a></li>
+          <li><a href="/llms.txt" class="hover:text-white">llms.txt</a></li>
+          <li><a href="/api/plans" class="hover:text-white">Plans JSON API</a></li>
+        </ul>
+      </div>
+      <div class="space-y-2">
+        <p class="font-semibold text-white text-xs tracking-wider uppercase">HQ Orgs</p>
+        <ul class="space-y-1.5 text-slate-400 text-xs">
+          <li><a href="https://storagehq.org" class="hover:text-white">StorageHQ</a></li>
+          <li><a href="https://bughq.org" class="hover:text-white">BugHQ</a></li>
+          <li><a href="https://loghq.org" class="hover:text-white">LogHQ</a></li>
+          <li><a href="https://hqorgs.com" class="hover:text-white">hqorgs.com</a></li>
+        </ul>
+      </div>
+    </div>
+    <div class="flex flex-wrap gap-4 items-center justify-between mx-auto px-4 py-6 sm:px-6 max-w-6xl text-slate-500 text-xs border-slate-800/80 border-t">
+      <span>MIT License. Built with Stacks, STX, ts-cloud, ts-charts, and ts-maps.</span>
+      <a href="{{ site.repo }}" class="hover:text-slate-300">{{ site.repo }}</a>
+    </div>
+  </footer>
 </body>
 </html>

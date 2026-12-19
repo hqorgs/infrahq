@@ -1,0 +1,44 @@
+@extends('layouts/default')
+
+<script server>
+import { forgeComparison } from '../../data/site'
+
+const pageTitle = 'InfraHQ vs Laravel Forge'
+const pageDescription = 'Compare InfraHQ and Laravel Forge: BYOC multi-cloud server provisioning plus automatic PR previews, serverless Lambda, FinOps, SOC 2 posture, and a native macOS app.'
+const canonicalPath = '/compare/laravel-forge'
+const navActive = '/compare/laravel-forge'
+</script>
+
+@section('content')
+<section class="flex flex-col gap-10 mx-auto px-4 py-16 sm:px-6 max-w-5xl">
+  <div class="flex flex-col gap-3 max-w-2xl">
+    <p class="font-mono text-accent text-xs tracking-wider uppercase">Honest Comparison</p>
+    <h1 class="font-bold text-4xl text-fg-strong tracking-tight">InfraHQ vs Laravel Forge</h1>
+    <p class="text-base text-fg-muted">InfraHQ gives you Forge-grade BYOC server provisioning, rpx on-demand TLS, atomic zero-downtime deploys, daemons, crons, and encrypted backups, then adds Git PR previews, serverless deploys, FinOps guardrails, and an MIT open-source license.</p>
+  </div>
+  <div class="overflow-hidden bg-panel border border-line rounded-panel">
+    <table class="w-full text-left text-sm">
+      <thead class="text-fg-muted text-xs tracking-wider uppercase bg-surface border-b border-line">
+        <tr>
+          <th class="px-5 py-3.5">Capability</th>
+          <th class="px-5 py-3.5 text-fg-strong">InfraHQ</th>
+          <th class="px-5 py-3.5">Laravel Forge</th>
+        </tr>
+      </thead>
+      <tbody class="divide-line divide-y">
+        @foreach(forgeComparison as row)
+          <tr>
+            <td class="px-5 py-4 font-medium text-fg-strong">{{ row.capability }}</td>
+            <td class="px-5 py-4 text-fg">{{ row.infrahq }}</td>
+            <td class="px-5 py-4 text-fg-muted">{{ row.competitor }}</td>
+          </tr>
+        @endforeach
+      </tbody>
+    </table>
+  </div>
+  <div class="flex flex-wrap gap-3">
+    <a href="/dashboard/servers" class="px-4 py-2 font-semibold text-accent-ink text-sm bg-accent-solid rounded-control">Open BYOC Server Provisioner</a>
+    <a href="/templates" class="px-4 py-2 font-semibold text-fg-strong text-sm bg-panel border border-line rounded-control">Browse Deploy Templates</a>
+  </div>
+</section>
+@endsection

@@ -1,0 +1,41 @@
+@extends('layouts/default')
+
+<script server>
+import { laravelCloudComparison } from '../../data/site'
+
+const pageTitle = 'InfraHQ vs Laravel Cloud'
+const pageDescription = 'Compare InfraHQ and Laravel Cloud: auto-scaling, hibernation, and managed databases with full BYOC freedom across AWS, GCP, and Hetzner.'
+const canonicalPath = '/compare/laravel-cloud'
+const navActive = '/compare/laravel-cloud'
+</script>
+
+@section('content')
+<section class="flex flex-col gap-10 mx-auto px-4 py-16 sm:px-6 max-w-5xl">
+  <div class="flex flex-col gap-3 max-w-2xl">
+    <p class="font-mono text-accent text-xs tracking-wider uppercase">Honest Comparison</p>
+    <h1 class="font-bold text-4xl text-fg-strong tracking-tight">InfraHQ vs Laravel Cloud</h1>
+    <p class="text-base text-fg-muted">Get auto-scaling, idle hibernation, PR previews, and managed Postgres branching while keeping the freedom to run on your own Hetzner, AWS, or Google Cloud accounts at raw cloud pricing.</p>
+  </div>
+  <div class="overflow-hidden bg-panel border border-line rounded-panel">
+    <table class="w-full text-left text-sm">
+      <thead class="text-fg-muted text-xs tracking-wider uppercase bg-surface border-b border-line">
+        <tr>
+          <th class="px-5 py-3.5">Capability</th>
+          <th class="px-5 py-3.5 text-fg-strong">InfraHQ</th>
+          <th class="px-5 py-3.5">Laravel Cloud</th>
+        </tr>
+      </thead>
+      <tbody class="divide-line divide-y">
+        @foreach(laravelCloudComparison as row)
+          <tr>
+            <td class="px-5 py-4 font-medium text-fg-strong">{{ row.capability }}</td>
+            <td class="px-5 py-4 text-fg">{{ row.infrahq }}</td>
+            <td class="px-5 py-4 text-fg-muted">{{ row.competitor }}</td>
+          </tr>
+        @endforeach
+      </tbody>
+    </table>
+  </div>
+  <a href="/dashboard/deployments" class="self-start px-4 py-2 font-semibold text-accent-ink text-sm bg-accent-solid rounded-control">Launch Deployments Control Plane</a>
+</section>
+@endsection

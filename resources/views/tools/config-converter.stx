@@ -1,0 +1,93 @@
+@extends('layouts/default')
+
+<script server>
+const pageTitle = 'Vercel, Netlify, Vapor & Fly Config Converter'
+const pageDescription = 'Paste vercel.json, netlify.toml, vapor.yml, fly.toml, or render.yaml to generate a typed Stacks ts-cloud config/cloud.ts instantly.'
+const canonicalPath = '/tools/config-converter'
+const navActive = '/tools/config-converter'
+</script>
+
+<script client>
+const format = state('vercel')
+const rawConfig = state(`{
+  "name": "acme-saas",
+  "redirects": [
+    { "source": "/blog", "destination": "/articles", "permanent": true }
+  ],
+  "crons": [
+    { "path": "/api/cron/digest", "schedule": "0 8 * * *" }
+  ],
+  "env": {
+    "DATABASE_URL": "@database_url"
+  }
+}`)
+const outputCode = state('')
+const warnings = state<string[]>([])
+const metaSummary = state('')
+const busy = state(false)
+
+async function convertNow() {
+  busy.set(true)
+  try {
+    const res = await fetch('/api/tools/convert-config', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ format: format(), content: rawConfig() }),
+    })
+    const body = await res.json()
+    if (body.ok) {
+      outputCode.set(body.data.tsCloudConfigCode || '')
+      warnings.set(body.data.warnings || [])
+      metaSummary.set(`Detected: ${body.data.detectedName} · mode=${body.data.detectedMode} · region=${body.data.detectedRegion} · ${body.data.redirects.length} redirects · ${body.data.envKeys.length} env keys`)
+    }
+  }
+  finally {
+    busy.set(false)
+  }
+}
+
+onMount(() => {
+  convertNow()
+})
+</script>
+
+@section('content')
+<section class="flex flex-col gap-8 mx-auto px-4 py-16 sm:px-6 max-w-6xl">
+  <div class="flex flex-col gap-3 max-w-2xl">
+    <p class="font-mono text-accent text-xs tracking-wider uppercase">Free Migration Tool</p>
+    <h1 class="font-bold text-4xl text-fg-strong tracking-tight">Competitor Config Converter</h1>
+    <p class="text-base text-fg-muted">Paste your existing <code class="font-mono">vercel.json</code>, <code class="font-mono">netlify.toml</code>, <code class="font-mono">vapor.yml</code>, <code class="font-mono">fly.toml</code>, or <code class="font-mono">render.yaml</code> and generate a typed <code class="font-mono">@stacksjs/ts-cloud</code> configuration in one click.</p>
+  </div>
+
+  <div class="grid gap-6 grid-cols-1 lg:grid-cols-2">
+    <div class="flex flex-col gap-3 p-5 bg-panel border border-line rounded-panel">
+      <div class="flex flex-wrap gap-2 items-center justify-between">
+        <select :value="format()" @change="format.set($event.target.value)" class="px-3 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">
+          <option value="vercel">vercel.json (Vercel)</option>
+          <option value="netlify">netlify.toml (Netlify)</option>
+          <option value="vapor">vapor.yml (Laravel Vapor)</option>
+          <option value="fly">fly.toml (Fly.io)</option>
+          <option value="render">render.yaml (Render)</option>
+          <option value="railway">railway.json (Railway)</option>
+          <option value="heroku">Procfile / app.json (Heroku)</option>
+          <option value="docker-compose">docker-compose.yml (Docker)</option>
+          <option value="wrangler">wrangler.toml (Cloudflare Workers)</option>
+        </select>
+        <button type="button" @click="convertNow()" :disabled="busy()" class="px-4 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Convert to ts-cloud</button>
+      </div>
+      <textarea rows="14" :value="rawConfig()" @input="rawConfig.set($event.target.value)" class="p-3 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control"></textarea>
+    </div>
+
+    <div class="flex flex-col gap-3 p-5 bg-panel border border-line rounded-panel">
+      <div class="flex items-center justify-between">
+        <h2 class="font-semibold text-fg-strong text-sm">Generated config/cloud.ts</h2>
+        <span class="font-mono text-[11px] text-success" :text="metaSummary()"></span>
+      </div>
+      <template :for="w in warnings()">
+        <p class="px-3 py-2 text-warning text-xs bg-warning-soft/50 border border-warning/30 rounded" :text="w"></p>
+      </template>
+      <pre class="overflow-x-auto flex-1 p-3.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" :text="outputCode()"></pre>
+    </div>
+  </div>
+</section>
+@endsection

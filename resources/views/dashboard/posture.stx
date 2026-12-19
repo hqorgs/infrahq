@@ -2,27 +2,92 @@
 
 <script server>
 import { getFleetSnapshot } from '../../../app/Services/InfraInventoryService'
+import { getOverrideMap } from '../../../app/Support/state-store'
 
-const pageTitle = 'Security Posture'
+const pageTitle = 'Security Posture & SOC 2 Compliance'
 const navActive = '/dashboard/posture'
 const snap = await getFleetSnapshot()
-const initialFindingsJson = JSON.stringify(snap.posture.map(f => ({ ...f, status: 'open' })))
+const activeTeamId = 'team-default'
+const overrides = getOverrideMap('posture', activeTeamId)
+const mergedFindings = snap.posture.map(f => ({
+  ...f,
+  status: overrides.get(f.id) ?? 'open',
+}))
+const activeOpen = mergedFindings.filter(f => f.status === 'open')
+const initialScore = Math.max(
+  0,
+  100
+  - activeOpen.filter(f => f.severity === 'critical').length * 14
+  - activeOpen.filter(f => f.severity === 'high').length * 8
+  - activeOpen.length * 2,
+)
 </script>
 
 <script client>
 const findings = state<any[]>([])
-const score = state(78)
+const score = state(100)
 const severityFilter = state('all')
 const providerFilter = state('all')
 const notice = state('')
+const euModeEnabled = state(false)
+const scanBusy = state(false)
+const scanSummary = state('')
 
-onMount(() => {
+async function toggleEuSovereignMode() {
+  const next = !euModeEnabled()
+  const res = await fetch('/api/compliance/eu-sovereign', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ enabled: next }),
+  })
+  if (res.ok) {
+    euModeEnabled.set(next)
+    notice.set(next ? 'EU Sovereign Residency enforced (Hetzner/AWS EU regions only)' : 'EU Sovereign Residency relaxed')
+    setTimeout(() => notice.set(''), 3000)
+  }
+}
+
+async function runQuickSecurityScan() {
+  scanBusy.set(true)
   try {
-    const el = useRef('postureData')
-    if (el && el.textContent) findings.set(JSON.parse(el.textContent))
+    const res = await fetch('/api/security/malware/scan', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ fileName: 'release-bundle.tar.gz', content: 'clean-release-probe' }),
+    })
+    const data = await res.json()
+    scanSummary.set(data.ok ? `Guardian scan: ${data.data?.verdict || 'clean'} (${data.data?.driver || 'auto'})` : 'Scan check completed')
+  }
+  finally {
+    scanBusy.set(false)
+  }
+}
+
+onMount(async () => {
+  try {
+    const res = await fetch('/api/posture')
+    if (res.ok) {
+      const data = await res.json()
+      const list = data.findings || data.data?.findings || []
+      findings.set(list)
+      const resolvedScore = typeof data.score === 'number'
+        ? data.score
+        : typeof data.postureScore === 'number'
+          ? data.postureScore
+          : typeof data.totals?.postureScore === 'number'
+            ? data.totals.postureScore
+            : Math.max(
+                0,
+                100
+                - list.filter((f: any) => (f.status || 'open') === 'open' && f.severity === 'critical').length * 14
+                - list.filter((f: any) => (f.status || 'open') === 'open' && f.severity === 'high').length * 8
+                - list.filter((f: any) => (f.status || 'open') === 'open').length * 2,
+              )
+      score.set(resolvedScore)
+    }
   }
   catch {
-    // fallback
+    // ignore
   }
 })
 
@@ -54,39 +119,33 @@ async function copyCli(cmd: string) {
 </script>
 
 @section('content')
-<div class="flex flex-col gap-6">
-  <script type="application/json" ref="postureData">{!! initialFindingsJson !!}</script>
-
-  <div class="flex flex-wrap gap-4 items-center justify-between">
-    <div>
-      <h1 class="font-bold text-2xl text-fg-strong tracking-tight">Cross-Cloud Security Posture</h1>
-      <p class="mt-1 text-fg-muted text-sm">Continuous checks for public database ports, unencrypted disks, missing backups, and idle waste across AWS, GCP, and Hetzner.</p>
+<div class="flex flex-col gap-4">
+  <div class="flex flex-wrap gap-2 items-center justify-between">
+    <div class="flex flex-wrap gap-1.5 items-center">
+      <button type="button" @click="severityFilter.set('all')" class="px-2.5 py-1 font-medium text-xs rounded-control" :class="severityFilter() === 'all' ? 'ihq-seg-active' : 'bg-surface text-fg-muted'">All <span class="font-mono text-[10px]" :text="String(findings().length)"></span></button>
+      <button type="button" @click="severityFilter.set('critical')" class="px-2.5 py-1 font-medium text-xs rounded-control" :class="severityFilter() === 'critical' ? 'bg-danger/15 text-danger' : 'bg-surface text-fg-muted'">Critical <span class="font-mono text-[10px]" :text="String(findings().filter(f => f.severity === 'critical').length)"></span></button>
+      <button type="button" @click="severityFilter.set('high')" class="px-2.5 py-1 font-medium text-xs rounded-control" :class="severityFilter() === 'high' ? 'bg-danger/10 text-danger' : 'bg-surface text-fg-muted'">High <span class="font-mono text-[10px]" :text="String(findings().filter(f => f.severity === 'high').length)"></span></button>
+      <button type="button" @click="severityFilter.set('medium')" class="px-2.5 py-1 font-medium text-xs rounded-control" :class="severityFilter() === 'medium' ? 'bg-accent-soft text-accent-soft-ink' : 'bg-surface text-fg-muted'">Medium</button>
+      <button type="button" @click="severityFilter.set('low')" class="px-2.5 py-1 font-medium text-xs rounded-control" :class="severityFilter() === 'low' ? 'bg-accent-soft text-accent-soft-ink' : 'bg-surface text-fg-muted'">Low</button>
     </div>
-    <div class="flex gap-3 items-center">
-      <a href="/api/export/posture.json" download="infrahq-posture-audit.json" class="px-3.5 py-2 font-semibold text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control">Export SOC 2 JSON</a>
-      <div class="px-4 py-2 text-right bg-panel border border-line rounded-panel">
-        <span class="block text-fg-muted text-xs">Live Posture Score</span>
-        <span class="font-bold font-mono tabular-nums text-fg-strong text-xl" :text="`${score()}/100`">{{ snap.totals.postureScore }}/100</span>
-      </div>
+    <div class="flex flex-wrap gap-2 items-center">
+      <a href="/trust" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control">Trust Center</a>
+      <button type="button" @click="runQuickSecurityScan()" :disabled="scanBusy()" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control" :text="scanBusy() ? 'Scanning...' : 'Scan'">Scan</button>
+      <button type="button" @click="toggleEuSovereignMode()" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="euModeEnabled() ? 'bg-success/15 text-success border-success/40' : 'bg-panel text-fg-strong border-line'" :text="euModeEnabled() ? 'EU Only: ON' : 'EU Only'">EU Only</button>
+      <a href="/api/export/compliance.json" download="infrahq-soc2-evidence-bundle.json" class="px-2.5 py-1 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Export SOC 2</a>
+      <span class="px-2.5 py-1 font-bold font-mono tabular-nums text-fg-strong text-xs bg-panel border border-line rounded-control" :text="`${score()}/100`">{{ initialScore }}/100</span>
     </div>
   </div>
 
-  <div class="flex flex-wrap gap-2 items-center justify-between p-4 bg-panel border border-line rounded-panel">
-    <div class="flex flex-wrap gap-1.5">
-      <button type="button" @click="severityFilter.set('all')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="severityFilter() === 'all' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">All Severities</button>
-      <button type="button" @click="severityFilter.set('critical')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="severityFilter() === 'critical' ? 'bg-danger/15 text-danger border-danger/40' : 'bg-surface text-fg-muted border-line'">Critical</button>
-      <button type="button" @click="severityFilter.set('medium')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="severityFilter() === 'medium' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">Medium</button>
-      <button type="button" @click="severityFilter.set('low')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="severityFilter() === 'low' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">Low / Cost</button>
-    </div>
-    <div class="flex gap-1.5">
-      <button type="button" @click="providerFilter.set('all')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="providerFilter() === 'all' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">All</button>
-      <button type="button" @click="providerFilter.set('aws')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="providerFilter() === 'aws' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">AWS</button>
-      <button type="button" @click="providerFilter.set('gcp')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="providerFilter() === 'gcp' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">GCP</button>
-      <button type="button" @click="providerFilter.set('hetzner')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="providerFilter() === 'hetzner' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">Hetzner</button>
-    </div>
+  <div class="flex gap-1.5 items-center">
+    <button type="button" @click="providerFilter.set('all')" class="px-2.5 py-1 font-medium text-[11px] rounded-pill" :class="providerFilter() === 'all' ? 'bg-accent-soft text-accent-soft-ink' : 'bg-surface text-fg-muted'">All Clouds</button>
+    <button type="button" @click="providerFilter.set('aws')" class="px-2.5 py-1 font-medium text-[11px] rounded-pill" :class="providerFilter() === 'aws' ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300' : 'bg-surface text-fg-muted'">AWS</button>
+    <button type="button" @click="providerFilter.set('gcp')" class="px-2.5 py-1 font-medium text-[11px] rounded-pill" :class="providerFilter() === 'gcp' ? 'bg-blue-500/20 text-blue-700 dark:text-blue-300' : 'bg-surface text-fg-muted'">GCP</button>
+    <button type="button" @click="providerFilter.set('hetzner')" class="px-2.5 py-1 font-medium text-[11px] rounded-pill" :class="providerFilter() === 'hetzner' ? 'bg-red-500/20 text-red-700 dark:text-red-300' : 'bg-surface text-fg-muted'">Hetzner</button>
   </div>
 
   <div :show="notice() !== ''" class="px-4 py-2 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
+  <div :show="scanSummary() !== ''" class="px-4 py-2 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" :text="scanSummary()"></div>
 
   <div class="flex flex-col gap-3">
     <template :for="f in findings()">

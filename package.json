@@ -1,9 +1,9 @@
 {
   "name": "infrahq",
   "type": "module",
-  "version": "1.0.0-rc.3",
+  "version": "1.1.0",
   "private": true,
-  "description": "InfraHQ - Unified multi-cloud infrastructure monitoring across AWS, Google Cloud, and Hetzner.",
+  "description": "InfraHQ - Open-source multi-cloud PaaS control plane, BYOC server manager, serverless deployer, FinOps guardrails, and security posture across AWS, GCP, Hetzner, and Cloudflare.",
   "author": "Chris Breuer <chris@stacksjs.com>",
   "contributors": [
     "Chris Breuer <chris@stacksjs.com>"
@@ -63,9 +63,15 @@
     "types:check": "bun run typecheck",
     "types:fix": "./buddy types:fix",
     "test": "./buddy test",
+    "test:security": "bun test tests/security.test.ts tests/security-rbac-crypto.test.ts tests/concurrency.test.ts",
     "test:ui": "./buddy test:ui",
     "test:coverage": "./buddy test --coverage",
     "test:types": "./buddy test:types",
+    "verify:all": "bun run typecheck:app && ./buddy lint && bun test",
+    "build:native-views": "bun run app/Desktop/build-views.ts",
+    "dev:mobile": "./buddy dev:mobile",
+    "build:mobile": "./buddy build:mobile",
+    "dr:drill": "bun run scripts/dr-drill.ts",
     "bud": "./buddy",
     "probe:integrations": "./buddy integrations:probe",
     "postinstall": "./buddy generate:types",

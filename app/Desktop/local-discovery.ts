@@ -1,12 +1,29 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 export interface DiscoveredCloudProfile {
-  provider: 'aws' | 'gcp' | 'hetzner'
+  provider: 'aws' | 'gcp' | 'hetzner' | 'cloudflare'
   label: string
   source: string
   region?: string
+}
+
+export interface DiscoveredLocalProject {
+  id: string
+  name: string
+  slug: string
+  localPath: string
+  source: 'stacks' | 'env' | 'registry'
+  hasCloudConfig: boolean
+  url: string
+}
+
+export interface LocalDesktopCapabilities {
+  clis: string[]
+  terminals: string[]
+  editors: string[]
+  stacksRegistryExists: boolean
 }
 
 /**
@@ -18,7 +35,6 @@ export function discoverLocalCloudProfiles(): DiscoveredCloudProfile[] {
   const home = homedir()
   const found: DiscoveredCloudProfile[] = []
 
-  // AWS named profiles
   const awsCreds = join(home, '.aws', 'credentials')
   if (existsSync(awsCreds)) {
     try {
@@ -30,12 +46,9 @@ export function discoverLocalCloudProfiles(): DiscoveredCloudProfile[] {
         }
       }
     }
-    catch {
-      // Ignore unreadable file
-    }
+    catch {}
   }
 
-  // Google Cloud ADC + active gcloud project
   const gcpAdc = join(home, '.config', 'gcloud', 'application_default_credentials.json')
   if (existsSync(gcpAdc)) {
     try {
@@ -46,10 +59,9 @@ export function discoverLocalCloudProfiles(): DiscoveredCloudProfile[] {
         source: '~/.config/gcloud/application_default_credentials.json',
       })
     }
-    catch {
-      // Ignore invalid JSON
-    }
+    catch {}
   }
+
   const gcloudCfg = join(home, '.config', 'gcloud', 'configurations', 'config_default')
   if (existsSync(gcloudCfg)) {
     try {
@@ -62,12 +74,9 @@ export function discoverLocalCloudProfiles(): DiscoveredCloudProfile[] {
         }
       }
     }
-    catch {
-      // Ignore unreadable config
-    }
+    catch {}
   }
 
-  // Hetzner CLI contexts or env token
   const hcloudCfg = join(home, '.config', 'hcloud', 'cli.toml')
   if (existsSync(hcloudCfg)) {
     try {
@@ -78,13 +87,103 @@ export function discoverLocalCloudProfiles(): DiscoveredCloudProfile[] {
         }
       }
     }
-    catch {
-      // Ignore unreadable toml
+    catch {}
+  }
+
+  if (process.env.HETZNER_API_TOKEN || process.env.HCLOUD_TOKEN) {
+    found.push({ provider: 'hetzner', label: process.env.HETZNER_API_TOKEN ? 'HETZNER_API_TOKEN' : 'HCLOUD_TOKEN', source: 'process.env' })
+  }
+  else {
+    for (const candidate of [join(home, 'Code', 'Libraries', 'ts-cloud', '.env'), join(home, 'Code', 'Apps', 'smakelo', '.env')]) {
+      if (!existsSync(candidate))
+        continue
+      try {
+        const text = readFileSync(candidate, 'utf8')
+        const m = text.match(/^(?:HETZNER_API_TOKEN|HCLOUD_TOKEN)\s*=\s*["']?([^\s"']+)["']?/m)
+        if (m?.[1] && m[1].length >= 32) {
+          found.push({ provider: 'hetzner', label: 'hetzner-local', source: candidate.replace(home, '~') })
+          break
+        }
+      }
+      catch {}
     }
   }
-  if (process.env.HETZNER_API_TOKEN) {
-    found.push({ provider: 'hetzner', label: 'HETZNER_API_TOKEN', source: 'process.env' })
+  if (process.env.CLOUDFLARE_API_TOKEN) {
+    found.push({ provider: 'cloudflare', label: 'CLOUDFLARE_API_TOKEN', source: 'process.env' })
   }
 
   return found
+}
+
+/**
+ * Discovers local Stacks apps containing `config/cloud.ts` under standard developer
+ * scan roots (`~/Code/Apps`, `~/Code`) plus the shared `~/.config/stacks/hq-desktop.json`.
+ */
+export function discoverLocalStacksProjects(scanRoots?: string[]): DiscoveredLocalProject[] {
+  const home = homedir()
+  const roots = scanRoots?.length ? scanRoots : [join(home, 'Code', 'Apps')]
+  const projects: DiscoveredLocalProject[] = []
+  const seen = new Set<string>()
+
+  for (const root of roots) {
+    if (!existsSync(root))
+      continue
+    try {
+      for (const entry of readdirSync(root, { withFileTypes: true })) {
+        if (!entry.isDirectory())
+          continue
+        const dir = join(root, entry.name)
+        const cloudCfg = join(dir, 'config', 'cloud.ts')
+        if (!existsSync(cloudCfg))
+          continue
+        const slug = entry.name.toLowerCase().replace(/[^a-z0-9-]+/g, '-')
+        if (seen.has(slug))
+          continue
+        seen.add(slug)
+        projects.push({
+          id: `local-${slug}`,
+          name: entry.name,
+          slug,
+          localPath: dir,
+          source: 'stacks',
+          hasCloudConfig: true,
+          url: `https://${slug}.org`,
+        })
+      }
+    }
+    catch {}
+  }
+
+  return projects.slice(0, 40)
+}
+
+export function detectLocalCapabilities(): LocalDesktopCapabilities {
+  const home = homedir()
+  const registryPath = join(home, '.config', 'stacks', 'hq-desktop.json')
+  const checkBin = (bin: string) => Boolean(Bun.which(bin))
+  const clis = ['bun', 'aws', 'gcloud', 'hcloud', 'docker', 'ssh', 'agy', 'rex'].filter(checkBin)
+  const terminals = ['Terminal']
+  if (existsSync('/Applications/iTerm.app'))
+    terminals.push('iTerm')
+  if (existsSync('/Applications/Ghostty.app'))
+    terminals.push('Ghostty')
+  if (existsSync('/Applications/Warp.app'))
+    terminals.push('Warp')
+  if (checkBin('rex'))
+    terminals.push('Rex')
+
+  const editors: string[] = []
+  if (existsSync('/Applications/Zed.app') || checkBin('zed'))
+    editors.push('Zed')
+  if (existsSync('/Applications/Cursor.app') || checkBin('cursor'))
+    editors.push('Cursor')
+  if (existsSync('/Applications/Visual Studio Code.app') || checkBin('code'))
+    editors.push('VS Code')
+
+  return {
+    clis,
+    terminals,
+    editors,
+    stacksRegistryExists: existsSync(registryPath),
+  }
 }

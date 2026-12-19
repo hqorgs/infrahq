@@ -1,0 +1,117 @@
+@extends('layouts/dashboard')
+
+<script server>
+const pageTitle = 'Billing, Quotas & Subscriptions'
+const navActive = '/dashboard/billing'
+</script>
+
+<script client>
+const billing = state<any>(null)
+const plans = state<any[]>([])
+const currency = state('USD')
+const notice = state('')
+const busyPlan = state('')
+
+async function loadBilling() {
+  try {
+    const res = await fetch('/api/billing')
+    if (res.ok) {
+      const body = await res.json()
+      billing.set(body.data)
+      plans.set(body.plans || [])
+      if (body.data?.subscription?.currency)
+        currency.set(body.data.subscription.currency)
+    }
+  }
+  catch {
+    // ignore offline error
+  }
+}
+
+async function upgradePlan(planId: string) {
+  busyPlan.set(planId)
+  notice.set('')
+  try {
+    const res = await fetch('/api/billing/checkout', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ plan: planId, currency: currency() }),
+    })
+    const body = await res.json()
+    if (!res.ok || !body.ok) {
+      notice.set(body.error || 'Could not start Stripe checkout')
+      return
+    }
+    notice.set(`Activated ${body.plan.toUpperCase()} (${body.priceLabel}) via ${body.mode}.`)
+    await loadBilling()
+  }
+  finally {
+    busyPlan.set('')
+  }
+}
+
+onMount(() => {
+  loadBilling()
+})
+</script>
+
+@section('content')
+<div class="flex flex-col gap-6">
+  <div class="flex flex-wrap gap-4 items-end justify-between">
+    <select :value="currency()" @change="currency.set($event.target.value)" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control">
+      <option value="USD">USD ($)</option>
+      <option value="EUR">EUR (€)</option>
+      <option value="GBP">GBP (£)</option>
+    </select>
+  </div>
+
+  <div :show="notice() !== ''" role="status" aria-live="polite" class="px-4 py-2.5 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
+
+  <div :show="billing() !== null" class="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-5">
+    <div class="p-4 bg-panel border border-line rounded-panel">
+      <p class="font-mono text-[11px] text-fg-muted uppercase">Active Plan</p>
+      <p class="mt-1 font-bold text-fg-strong text-xl uppercase" :text="billing()?.subscription?.plan || 'hobby'"></p>
+      <p class="mt-0.5 font-mono text-[11px] text-success" :text="billing()?.subscription?.status || 'active'"></p>
+    </div>
+    <div class="p-4 bg-panel border border-line rounded-panel">
+      <p class="font-mono text-[11px] text-fg-muted uppercase">Cloud Accounts</p>
+      <p class="mt-1 font-bold tabular-nums text-fg-strong text-xl" :text="`${billing()?.usage?.cloudAccounts?.used ?? 0} / ${billing()?.usage?.cloudAccounts?.limit ?? '∞'}`"></p>
+    </div>
+    <div class="p-4 bg-panel border border-line rounded-panel">
+      <p class="font-mono text-[11px] text-fg-muted uppercase">Managed Servers</p>
+      <p class="mt-1 font-bold tabular-nums text-fg-strong text-xl" :text="`${billing()?.usage?.servers?.used ?? 0} / ${billing()?.usage?.servers?.limit ?? '∞'}`"></p>
+    </div>
+    <div class="p-4 bg-panel border border-line rounded-panel">
+      <p class="font-mono text-[11px] text-fg-muted uppercase">Git Projects</p>
+      <p class="mt-1 font-bold tabular-nums text-fg-strong text-xl" :text="`${billing()?.usage?.projects?.used ?? 0} / ${billing()?.usage?.projects?.limit ?? '∞'}`"></p>
+    </div>
+    <div class="p-4 bg-panel border border-line rounded-panel">
+      <p class="font-mono text-[11px] text-fg-muted uppercase">Build Minutes</p>
+      <p class="mt-1 font-bold tabular-nums text-fg-strong text-xl" :text="`${billing()?.usage?.buildMinutes?.used ?? 0} / ${billing()?.usage?.buildMinutes?.limit ?? '∞'}`"></p>
+    </div>
+  </div>
+
+  <div class="grid gap-4 grid-cols-1 md:grid-cols-2 lg:grid-cols-4">
+    <template :for="p in plans()">
+      <article class="flex flex-col gap-4 justify-between p-5 bg-panel border border-line rounded-panel">
+        <div>
+          <div class="flex items-center justify-between">
+            <h2 class="font-semibold text-base text-fg-strong" :text="p.name"></h2>
+            <span :show="billing()?.subscription?.plan === p.slug" class="px-2 py-0.5 font-mono text-[10px] text-success bg-success/10 rounded-pill">Current</span>
+          </div>
+          <p class="mt-2 font-bold tabular-nums text-2xl text-fg-strong" :text="p.monthlyCents === 0 ? '$0/mo' : `$${(p.monthlyCents / 100).toFixed(0)}/mo`"></p>
+          <p class="mt-1 text-fg-muted text-xs" :text="p.tagline"></p>
+        </div>
+        <button
+          type="button"
+          @click="upgradePlan(p.slug)"
+          :disabled="busyPlan() === p.slug || billing()?.subscription?.plan === p.slug"
+          class="px-3 py-2 font-semibold text-xs rounded-control"
+          :class="billing()?.subscription?.plan === p.slug ? 'bg-surface text-fg-muted border border-line' : 'bg-accent-solid text-accent-ink hover:bg-accent-solid-hover'"
+          :text="billing()?.subscription?.plan === p.slug ? 'Active Plan' : (busyPlan() === p.slug ? 'Redirecting...' : `Switch to ${p.name}`)"
+        ></button>
+      </article>
+    </template>
+  </div>
+</div>
+@endsection

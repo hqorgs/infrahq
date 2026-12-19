@@ -1,0 +1,157 @@
+@extends('layouts/dashboard')
+
+<script server>
+import { getStorageDialectInfo } from '../../../app/Support/storage-dialect'
+
+const pageTitle = 'Database Studio, pgtune & PITR'
+const navActive = '/dashboard/studio'
+const dialectInfo = getStorageDialectInfo()
+</script>
+
+<script client>
+const sqlQuery = state('SELECT id, name, provider, region, status FROM servers LIMIT 25')
+const queryBusy = state(false)
+const queryError = state('')
+const columns = state<string[]>([])
+const rows = state<Record<string, unknown>[]>([])
+const elapsedMs = state(0)
+
+const ramGb = state(16)
+const vcpus = state(4)
+const pgTuneOut = state<Record<string, string | number> | null>(null)
+
+const pitrEngine = state<'sqlite' | 'postgres'>('postgres')
+const pitrTimestamp = state(new Date().toISOString())
+const pitrPlan = state<any>(null)
+
+async function runStudioQuery() {
+  queryBusy.set(true)
+  queryError.set('')
+  try {
+    const res = await fetch('/api/database/studio/query', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sql: sqlQuery(), maxRows: 50 }),
+    })
+    const body = await res.json()
+    if (!body.ok) {
+      queryError.set(body.error || 'Query blocked by Database Studio guard')
+      return
+    }
+    columns.set(body.columns || [])
+    rows.set(body.rows || [])
+    elapsedMs.set(body.elapsedMs || 0)
+  }
+  finally {
+    queryBusy.set(false)
+  }
+}
+
+async function runPgTune() {
+  const res = await fetch('/api/database/pgtune', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ramGb: ramGb(), vcpus: vcpus(), storage: 'nvme' }),
+  })
+  const body = await res.json()
+  if (body.ok)
+    pgTuneOut.set(body.data)
+}
+
+async function runPitrPlan() {
+  const res = await fetch('/api/database/pitr-plan', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ engine: pitrEngine(), targetTimestampIso: pitrTimestamp(), targetBranchName: 'pitr-preview' }),
+  })
+  const body = await res.json()
+  if (body.ok)
+    pitrPlan.set(body.data)
+}
+
+onMount(() => {
+  void runStudioQuery()
+  void runPgTune()
+})
+</script>
+
+@section('content')
+<div class="flex flex-col gap-4">
+  <div class="p-4 bg-panel border border-line rounded-panel">
+    <div class="flex flex-wrap gap-2 items-center justify-between mb-2.5">
+      <div class="flex gap-2 items-center">
+        <h2 class="font-semibold text-fg-strong text-sm">SQL Runner</h2>
+        <span class="px-2 py-0.5 font-mono text-[10px] text-fg-muted bg-surface border border-line rounded-pill">{{ dialectInfo.dialect.toUpperCase() }} · {{ dialectInfo.sqliteTableCount }} tables</span>
+      </div>
+      <div class="flex gap-1.5">
+        <button type="button" @click="sqlQuery.set('SELECT id, name, provider, region, status FROM servers LIMIT 25')" class="px-2.5 py-1 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">Servers</button>
+        <button type="button" @click="sqlQuery.set('SELECT id, actor, action, target_type, created_at FROM audit_logs ORDER BY created_at DESC LIMIT 20')" class="px-2.5 py-1 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">Audit Logs</button>
+        <button type="button" @click="sqlQuery.set('SELECT filename, batch, applied_at FROM _migrations ORDER BY batch DESC, filename ASC LIMIT 50')" class="px-2.5 py-1 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">Migrations Ledger</button>
+      </div>
+    </div>
+    <textarea rows="3" :value="sqlQuery()" @input="sqlQuery.set($event.target.value)" class="p-3 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control"></textarea>
+    <div class="flex flex-wrap gap-3 items-center justify-between mt-3">
+      <button type="button" @click="runStudioQuery()" :disabled="queryBusy()" class="px-4 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control" :text="queryBusy() ? 'Running...' : 'Run Read-Only Query'">Run Read-Only Query</button>
+      <span class="font-mono text-fg-muted text-xs" :text="`${rows().length} row(s) in ${elapsedMs()}ms`"></span>
+    </div>
+    <p :show="queryError() !== ''" class="mt-3 px-3 py-2 font-mono text-danger text-xs bg-danger/10 border border-danger/30 rounded-control" :text="queryError()"></p>
+    <div :show="rows().length > 0" class="overflow-x-auto mt-4 border border-line rounded-control">
+      <table class="w-full font-mono text-left text-xs">
+        <thead class="text-fg-muted bg-surface border-b border-line">
+          <tr>
+            <template :for="col in columns()">
+              <th class="px-3 py-2" :text="col"></th>
+            </template>
+          </tr>
+        </thead>
+        <tbody class="divide-line divide-y">
+          <template :for="row in rows()">
+            <tr>
+              <template :for="col in columns()">
+                <td class="px-3 py-2 text-fg" :text="String(row[col] ?? '')"></td>
+              </template>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="grid gap-6 grid-cols-1 lg:grid-cols-2">
+    <div class="p-5 bg-panel border border-line rounded-panel">
+      <h2 class="font-semibold text-fg-strong text-sm">PostgreSQL 17 NVMe pgtune Generator</h2>
+      <div class="flex flex-wrap gap-3 items-end mt-3">
+        <div>
+          <label class="block mb-1 text-fg-muted text-xs">RAM (GB)</label>
+          <input type="number" min="1" max="512" :value="ramGb()" @input="ramGb.set(Number($event.target.value) || 16)" class="px-3 py-1.5 w-24 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        </div>
+        <div>
+          <label class="block mb-1 text-fg-muted text-xs">vCPUs</label>
+          <input type="number" min="1" max="128" :value="vcpus()" @input="vcpus.set(Number($event.target.value) || 4)" class="px-3 py-1.5 w-24 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        </div>
+        <button type="button" @click="runPgTune()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Compute Config</button>
+      </div>
+      <pre :show="pgTuneOut() !== null" class="overflow-x-auto mt-4 p-3 font-mono text-fg text-xs bg-surface border border-line rounded-control" :text="JSON.stringify(pgTuneOut(), null, 2)"></pre>
+    </div>
+
+    <div class="p-4 bg-panel border border-line rounded-panel">
+      <h2 class="font-semibold text-fg-strong text-sm">Point-in-Time Restore</h2>
+      <div class="grid gap-3 grid-cols-1 items-end md:grid-cols-3 mt-3">
+        <div class="min-w-0">
+          <label class="block mb-1 text-fg-muted text-xs">Engine</label>
+          <select :value="pitrEngine()" @change="pitrEngine.set($event.target.value)" class="px-2.5 py-1.5 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control">
+            <option value="postgres">PostgreSQL</option>
+            <option value="sqlite">SQLite</option>
+          </select>
+        </div>
+        <div class="min-w-0">
+          <label class="block mb-1 text-fg-muted text-xs">Timestamp (UTC ISO)</label>
+          <input type="text" :value="pitrTimestamp()" @input="pitrTimestamp.set($event.target.value)" class="px-2.5 py-1.5 min-w-0 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        </div>
+        <button type="button" @click="runPitrPlan()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Plan Restore</button>
+      </div>
+      <pre :show="pitrPlan() !== null" class="overflow-x-auto mt-4 p-3 font-mono text-fg text-xs bg-surface border border-line rounded-control" :text="JSON.stringify(pitrPlan(), null, 2)"></pre>
+    </div>
+  </div>
+</div>
+@endsection

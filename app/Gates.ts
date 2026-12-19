@@ -77,21 +77,29 @@ export default defineGates({
      * 'run-remote-command': async (user, hostKey) =>
      *   hostKey === 'app' && await holdsRole(user, ['on-call']),
      */
-    // 'run-remote-command': (user: GateUser | null, hostKey: string, commandKey: string) => false,
+    'run-remote-command': async (user: GateUser | null) => {
+      return await holdsRole(user, [...ADMIN_ROLES, 'operator'])
+    },
 
-    /**
-     * Whether a user may open an interactive terminal on a configured host
-     * (stacksjs/stacks#960).
-     *
-     * A terminal is every command at once, so this is its own ability, and
-     * the host must also allow it with `terminal: true` in `config/remote.ts`.
-     * Without this gate defined, every session is refused.
-     *
-     * @example Only admins, and only on the app box
-     * 'open-remote-terminal': async (user, hostKey) =>
-     *   hostKey === 'app' && await holdsRole(user, ADMIN_ROLES),
-     */
-    // 'open-remote-terminal': (user: GateUser | null, hostKey: string) => false,
+    'open-remote-terminal': async (user: GateUser | null) => {
+      return await holdsRole(user, ADMIN_ROLES)
+    },
+
+    'trigger-deploy': async (user: GateUser | null) => {
+      return await holdsRole(user, [...ADMIN_ROLES, 'operator'])
+    },
+
+    'rollback-deploy': async (user: GateUser | null) => {
+      return await holdsRole(user, [...ADMIN_ROLES, 'operator'])
+    },
+
+    'manage-secrets': async (user: GateUser | null) => {
+      return await holdsRole(user, ADMIN_ROLES)
+    },
+
+    'override-deploy-freeze': async (user: GateUser | null) => {
+      return await holdsRole(user, ['owner', 'superadmin', 'super-admin'])
+    },
 
     // Add more gates here...
     // 'ability-name': (user, ...args) => boolean,
