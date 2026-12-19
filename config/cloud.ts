@@ -78,7 +78,7 @@ export const tsCloud: TsCloudConfig = {
       port: WEB_PORT,
       scheduler: false,
       inheritEnv: false,
-      env: { PORT: String(WEB_PORT) },
+      env: { PORT: String(WEB_PORT), API_URL: `https://${APP_DOMAIN}` },
       memoryHigh: '64M',
       memoryMax: '128M',
     },

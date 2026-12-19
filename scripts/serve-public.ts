@@ -4,6 +4,7 @@ const files = new Map([
   ['/', 'index.html'],
   ['/pricing', 'pricing/index.html'],
   ['/pricing/', 'pricing/index.html'],
+  ['/api/plans', 'plans.json'],
   ['/site.css', 'site.css'],
   ['/favicon.svg', 'favicon.svg'],
   ['/map.svg', 'map.svg'],
