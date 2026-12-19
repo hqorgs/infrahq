@@ -84,14 +84,18 @@ describe('HQ Connect Protocol, Native Client Helpers & Cross-Repo Source Upgrade
     expect(Array.isArray(localProjects)).toBe(true)
   })
 
-  it('verifies HQ federation route files exist across sibling HQ apps', () => {
+  it('verifies HQ federation route files exist across InfraHQ and any local sibling HQ apps', () => {
+    const root = process.cwd()
+    expect(existsSync(join(root, 'routes', 'hq.ts'))).toBe(true)
+    expect(existsSync(join(root, 'resources', 'native', 'desktop', 'Main.stx'))).toBe(true)
+    expect(existsSync(join(root, 'resources', 'native', 'desktop', 'Settings.stx'))).toBe(true)
+    expect(existsSync(join(root, 'resources', 'native', 'mobile', 'Fleet.stx'))).toBe(true)
+    expect(existsSync(join(root, 'config', 'mobile.ts'))).toBe(true)
+
     const appsRoot = join(homedir(), 'Code', 'Apps')
-    for (const app of ['bughq', 'loghq', 'searchhq', 'storagehq', 'projectshq', 'infrahq']) {
-      expect(existsSync(join(appsRoot, app, 'routes', 'hq.ts'))).toBe(true)
+    for (const app of ['bughq', 'loghq', 'searchhq', 'storagehq', 'projectshq']) {
+      if (existsSync(join(appsRoot, app)))
+        expect(existsSync(join(appsRoot, app, 'routes', 'hq.ts'))).toBe(true)
     }
-    expect(existsSync(join(appsRoot, 'infrahq', 'resources', 'native', 'desktop', 'Main.stx'))).toBe(true)
-    expect(existsSync(join(appsRoot, 'infrahq', 'resources', 'native', 'desktop', 'Settings.stx'))).toBe(true)
-    expect(existsSync(join(appsRoot, 'infrahq', 'resources', 'native', 'mobile', 'Fleet.stx'))).toBe(true)
-    expect(existsSync(join(appsRoot, 'infrahq', 'config', 'mobile.ts'))).toBe(true)
   })
 })

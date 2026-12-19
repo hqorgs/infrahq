@@ -516,9 +516,9 @@ export function getLocalCloudDiscoveryStatus(teamId = 'team-default'): {
   if (cachedGcloudProjects && cachedGcloudProjects.expiresAt > Date.now()) {
     discoveredGcp = cachedGcloudProjects.projects
   }
-  else {
+  else if (process.env.APP_ENV !== 'test' && process.env.NODE_ENV !== 'test' && !process.env.CI && existsSync(join(home, '.config', 'gcloud', 'credentials.db'))) {
     try {
-      const proc = Bun.spawnSync(['gcloud', 'projects', 'list', '--format=json'], { stdout: 'pipe', stderr: 'pipe' })
+      const proc = Bun.spawnSync(['gcloud', 'projects', 'list', '--format=json'], { stdout: 'pipe', stderr: 'pipe', timeout: 3000 })
       if (proc.exitCode === 0) {
         const parsed = JSON.parse(proc.stdout.toString()) as Array<{ projectId?: string, name?: string, lifecycleState?: string }>
         discoveredGcp = parsed

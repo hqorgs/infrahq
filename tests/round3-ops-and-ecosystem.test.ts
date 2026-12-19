@@ -182,20 +182,21 @@ describe('Round 3 SRE Ops, GPU Fleet, AI Copilot, FinOps, Metrics & HQ Super-Eco
     expect(catalog.some(c => c.slug === 'reportshq')).toBe(true)
     expect(catalog.some(c => c.slug === 'reviewos')).toBe(true)
 
-    // Verify all sibling HQ route files exist on disk
+    // Verify sibling HQ route files when running in local multi-repo workspace
     const appsDir = join(homedir(), 'Code', 'Apps')
-    for (const rel of [
-      'hq.support/routes/hq.ts',
-      'commshq/routes/hq.ts',
-      'bughq/routes/hq.ts',
-      'loghq/routes/hq.ts',
-      'statushq/routes/api.ts',
-      'storagehq/routes/hq.ts',
-      'searchhq/routes/hq.ts',
-      'projectshq/routes/hq.ts',
-      'hqorgs/routes/api.ts',
-    ]) {
-      expect(existsSync(join(appsDir, rel))).toBe(true)
+    for (const [app, rel] of [
+      ['hq.support', 'routes/hq.ts'],
+      ['commshq', 'routes/hq.ts'],
+      ['bughq', 'routes/hq.ts'],
+      ['loghq', 'routes/hq.ts'],
+      ['statushq', 'routes/api.ts'],
+      ['storagehq', 'routes/hq.ts'],
+      ['searchhq', 'routes/hq.ts'],
+      ['projectshq', 'routes/hq.ts'],
+      ['hqorgs', 'routes/api.ts'],
+    ] as const) {
+      if (existsSync(join(appsDir, app)))
+        expect(existsSync(join(appsDir, app, rel))).toBe(true)
     }
   })
 })
