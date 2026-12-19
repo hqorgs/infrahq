@@ -915,6 +915,25 @@ export function updateProjectAddons(projectId: string, addons: string[], teamId 
   return res.changes > 0
 }
 
+/** Replace a project's deploy hook token, so the old hook URL stops working. */
+export function updateProjectDeployHook(projectId: string, token: string, teamId = 'team-default'): boolean {
+  // Stored the way insertProject stores it: a masked prefix to show, and a hash to match on.
+  const res = getDb().prepare('UPDATE projects SET deploy_hook_token = ?, deploy_hook_token_hash = ? WHERE id = ? AND team_id = ?')
+    .run(`${token.slice(0, 8)}***`, hashApiToken(token), projectId, teamId)
+  return res.changes > 0
+}
+
+/** Point a project at a different repository or branch. */
+export function updateProjectSource(
+  projectId: string,
+  patch: { repoUrl: string, gitProvider: ProjectRecord['gitProvider'], defaultBranch: string },
+  teamId = 'team-default',
+): boolean {
+  const res = getDb().prepare('UPDATE projects SET repo_url = ?, git_provider = ?, default_branch = ? WHERE id = ? AND team_id = ?')
+    .run(patch.repoUrl, patch.gitProvider, patch.defaultBranch, projectId, teamId)
+  return res.changes > 0
+}
+
 export function listEnvironments(teamId = 'team-default', projectId?: string): EnvironmentRecord[] {
   const rows = projectId
     ? getDb().query('SELECT * FROM environments WHERE team_id = ? AND project_id = ? ORDER BY updated_at DESC').all(teamId, projectId) as any[]
@@ -1053,9 +1072,8 @@ export function updateDeploymentStatus(id: string, patch: Partial<Pick<Deploymen
 
 // --- Forge Servers, Sites, Daemons, Crons, Databases, Backups ---
 
-export function listServers(teamId = 'team-default'): ServerRecord[] {
-  const rows = getDb().query('SELECT * FROM servers WHERE team_id = ? ORDER BY created_at DESC').all(teamId) as any[]
-  return rows.map(r => ({
+function serverFromRow(r: any): ServerRecord {
+  return {
     id: r.id,
     teamId: r.team_id,
     accountId: r.account_id || undefined,
@@ -1078,11 +1096,65 @@ export function listServers(teamId = 'team-default'): ServerRecord[] {
     monthlyCents: r.monthly_cents,
     lastProbeAt: r.last_probe_at || undefined,
     createdAt: r.created_at,
-  }))
+  }
 }
 
+export function listServers(teamId = 'team-default'): ServerRecord[] {
+  const rows = getDb().query('SELECT * FROM servers WHERE team_id = ? ORDER BY created_at DESC').all(teamId) as any[]
+  return rows.map(serverFromRow)
+}
+
+/** One server by primary key, rather than loading and parsing the whole fleet to find it. */
 export function getServer(id: string, teamId = 'team-default'): ServerRecord | null {
-  return listServers(teamId).find(s => s.id === id) ?? null
+  const row = getDb().query('SELECT * FROM servers WHERE id = ? AND team_id = ?').get(id, teamId)
+  return row ? serverFromRow(row) : null
+}
+
+export function updateServer(
+  id: string,
+  patch: Partial<Pick<ServerRecord, 'name' | 'ipv4' | 'status' | 'sshUser' | 'runtimeStack'>>,
+  teamId = 'team-default',
+): boolean {
+  const sets: string[] = []
+  const values: Array<string | number> = []
+  if (patch.name !== undefined) {
+    sets.push('name = ?')
+    values.push(patch.name)
+  }
+  if (patch.ipv4 !== undefined) {
+    sets.push('ipv4 = ?')
+    values.push(patch.ipv4)
+  }
+  if (patch.status !== undefined) {
+    sets.push('status = ?')
+    values.push(patch.status)
+  }
+  if (patch.sshUser !== undefined) {
+    sets.push('ssh_user = ?')
+    values.push(patch.sshUser)
+  }
+  if (patch.runtimeStack !== undefined) {
+    sets.push('runtime_stack_json = ?')
+    values.push(JSON.stringify(patch.runtimeStack))
+  }
+  if (sets.length === 0)
+    return false
+  return getDb().prepare(`UPDATE servers SET ${sets.join(', ')} WHERE id = ? AND team_id = ?`).run(...values, id, teamId).changes > 0
+}
+
+/**
+ * Remove a server and everything that only exists on it. One transaction, so
+ * a failure part way through cannot leave sites or daemons pointing at a
+ * server that is gone.
+ */
+export function deleteServer(id: string, teamId = 'team-default'): boolean {
+  const db = getDb()
+  return db.transaction(() => {
+    db.prepare('DELETE FROM sites WHERE server_id = ? AND team_id = ?').run(id, teamId)
+    db.prepare('DELETE FROM daemons WHERE server_id = ? AND team_id = ?').run(id, teamId)
+    db.prepare('DELETE FROM cron_jobs WHERE server_id = ? AND team_id = ?').run(id, teamId)
+    return db.prepare('DELETE FROM servers WHERE id = ? AND team_id = ?').run(id, teamId).changes > 0
+  })()
 }
 
 export function insertServer(s: ServerRecord): void {
@@ -1101,7 +1173,11 @@ export function listSites(teamId = 'team-default', serverId?: string): SiteRecor
   const rows = serverId
     ? getDb().query('SELECT * FROM sites WHERE team_id = ? AND server_id = ? ORDER BY created_at DESC').all(teamId, serverId) as any[]
     : getDb().query('SELECT * FROM sites WHERE team_id = ? ORDER BY created_at DESC').all(teamId) as any[]
-  return rows.map(r => ({
+  return rows.map(siteFromRow)
+}
+
+function siteFromRow(r: any): SiteRecord {
+  return {
     id: r.id,
     teamId: r.team_id,
     serverId: r.server_id,
@@ -1115,7 +1191,46 @@ export function listSites(teamId = 'team-default', serverId?: string): SiteRecor
     currentReleaseSha: r.current_release_sha || undefined,
     maintenanceMode: Boolean(r.maintenance_mode),
     createdAt: r.created_at,
-  }))
+  }
+}
+
+export function getSite(id: string, teamId = 'team-default'): SiteRecord | null {
+  const row = getDb().query('SELECT * FROM sites WHERE id = ? AND team_id = ?').get(id, teamId)
+  return row ? siteFromRow(row) : null
+}
+
+export function updateSite(
+  id: string,
+  patch: Partial<Pick<SiteRecord, 'domain' | 'projectId' | 'rootPath' | 'sslMode' | 'sslExpiresAt' | 'currentReleaseSha' | 'maintenanceMode'>>,
+  teamId = 'team-default',
+): boolean {
+  const sets: string[] = []
+  const values: Array<string | number | null> = []
+  const columns: Array<[keyof typeof patch, string]> = [
+    ['domain', 'domain'],
+    ['projectId', 'project_id'],
+    ['rootPath', 'root_path'],
+    ['sslMode', 'ssl_mode'],
+    ['sslExpiresAt', 'ssl_expires_at'],
+    ['currentReleaseSha', 'current_release_sha'],
+  ]
+  for (const [key, column] of columns) {
+    if (patch[key] !== undefined) {
+      sets.push(`${column} = ?`)
+      values.push((patch[key] as string) || null)
+    }
+  }
+  if (patch.maintenanceMode !== undefined) {
+    sets.push('maintenance_mode = ?')
+    values.push(patch.maintenanceMode ? 1 : 0)
+  }
+  if (sets.length === 0)
+    return false
+  return getDb().prepare(`UPDATE sites SET ${sets.join(', ')} WHERE id = ? AND team_id = ?`).run(...values, id, teamId).changes > 0
+}
+
+export function deleteSite(id: string, teamId = 'team-default'): boolean {
+  return getDb().prepare('DELETE FROM sites WHERE id = ? AND team_id = ?').run(id, teamId).changes > 0
 }
 
 export function insertSite(site: SiteRecord): void {
@@ -1129,7 +1244,11 @@ export function listDaemons(teamId = 'team-default', serverId?: string): DaemonR
   const rows = serverId
     ? getDb().query('SELECT * FROM daemons WHERE team_id = ? AND server_id = ? ORDER BY name ASC').all(teamId, serverId) as any[]
     : getDb().query('SELECT * FROM daemons WHERE team_id = ? ORDER BY name ASC').all(teamId) as any[]
-  return rows.map(r => ({
+  return rows.map(daemonFromRow)
+}
+
+function daemonFromRow(r: any): DaemonRecord {
+  return {
     id: r.id,
     teamId: r.team_id,
     serverId: r.server_id,
@@ -1142,20 +1261,33 @@ export function listDaemons(teamId = 'team-default', serverId?: string): DaemonR
     status: r.status,
     restarts: r.restarts,
     updatedAt: r.updated_at,
-  }))
+  }
+}
+
+export function getDaemon(id: string, teamId = 'team-default'): DaemonRecord | null {
+  const row = getDb().query('SELECT * FROM daemons WHERE id = ? AND team_id = ?').get(id, teamId)
+  return row ? daemonFromRow(row) : null
+}
+
+export function deleteDaemon(id: string, teamId = 'team-default'): boolean {
+  return getDb().prepare('DELETE FROM daemons WHERE id = ? AND team_id = ?').run(id, teamId).changes > 0
 }
 
 export function upsertDaemon(d: DaemonRecord): void {
   getDb().prepare(`
     INSERT INTO daemons (id, team_id, server_id, name, command, user, replicas, memory_high_mb, memory_max_mb, status, restarts, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET status = excluded.status, replicas = excluded.replicas, restarts = excluded.restarts, updated_at = excluded.updated_at
+    ON CONFLICT(id) DO UPDATE SET name = excluded.name, command = excluded.command, user = excluded.user, status = excluded.status, replicas = excluded.replicas, memory_high_mb = excluded.memory_high_mb, memory_max_mb = excluded.memory_max_mb, restarts = excluded.restarts, updated_at = excluded.updated_at
   `).run(d.id, d.teamId, d.serverId, d.name, d.command, d.user, d.replicas, d.memoryHighMb, d.memoryMaxMb, d.status, d.restarts, d.updatedAt)
 }
 
 export function listCronJobs(teamId = 'team-default'): CronJobRecord[] {
   const rows = getDb().query('SELECT * FROM cron_jobs WHERE team_id = ? ORDER BY name ASC').all(teamId) as any[]
-  return rows.map(r => ({
+  return rows.map(cronJobFromRow)
+}
+
+function cronJobFromRow(r: any): CronJobRecord {
+  return {
     id: r.id,
     teamId: r.team_id,
     serverId: r.server_id || undefined,
@@ -1168,7 +1300,16 @@ export function listCronJobs(teamId = 'team-default'): CronJobRecord[] {
     enabled: Boolean(r.enabled),
     lastRunAt: r.last_run_at || undefined,
     lastExitCode: r.last_exit_code ?? undefined,
-  }))
+  }
+}
+
+export function getCronJob(id: string, teamId = 'team-default'): CronJobRecord | null {
+  const row = getDb().query('SELECT * FROM cron_jobs WHERE id = ? AND team_id = ?').get(id, teamId)
+  return row ? cronJobFromRow(row) : null
+}
+
+export function deleteCronJob(id: string, teamId = 'team-default'): boolean {
+  return getDb().prepare('DELETE FROM cron_jobs WHERE id = ? AND team_id = ?').run(id, teamId).changes > 0
 }
 
 export function insertCronJob(c: CronJobRecord): void {
@@ -1789,6 +1930,11 @@ export function listTeams(): TeamRecord[] {
     createdBy: r.created_by,
     createdAt: r.created_at,
   }))
+}
+
+export function getTeam(id: string): TeamRecord | null {
+  const r = getDb().query('SELECT * FROM teams WHERE id = ?').get(id) as any
+  return r ? { id: r.id, slug: r.slug, name: r.name, createdBy: r.created_by, createdAt: r.created_at } : null
 }
 
 export function createTeamRecord(input: { name: string, slug?: string, createdBy: string, ownerEmail: string }): TeamRecord {
