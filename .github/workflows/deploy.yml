@@ -158,6 +158,13 @@ jobs:
           ssh-keygen -y -f ~/.ssh/id_ed25519 > ~/.ssh/id_ed25519.pub
           chmod 644 ~/.ssh/id_ed25519.pub
 
+      - name: Build and check the public production release
+        if: steps.check.outputs.configured == 'true' && (github.event.inputs.environment || 'production') == 'production'
+        run: |
+          HQ_PUBLIC_SITE_ONLY=1 bun --no-env-file scripts/public-site.ts
+          bun --no-env-file scripts/check-public.ts
+          echo 'HQ_PUBLIC_SITE_ONLY=1' >> "$GITHUB_ENV"
+
       - name: Deploy
         id: deploy
         if: steps.check.outputs.configured == 'true'

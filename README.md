@@ -1,6 +1,26 @@
-# Infrahq
+# InfraHQ
 
 A [Stacks](https://stacksjs.com) application.
+
+## Public preview
+
+The public host serves the product page, pricing, sample map and read-only
+`/api/plans` data. It has no database, cloud account access or workspace API.
+The Stacks bundle calculator estimates monthly savings for the preview prices.
+Self-hosting remains free.
+
+Build and verify the same release as production with the following commands.
+
+```bash
+export HQ_PUBLIC_SITE_ONLY=1
+bun --no-env-file scripts/public-site.ts
+bun --no-env-file scripts/check-public.ts
+./buddy deploy --prod --dry-run --json
+```
+
+The shared HQ host uses the public release directory and Cloudflare DNS.
+Keep `HQ_PUBLIC_SITE_ONLY=1` set for a real production deployment. GitHub Pages
+publishes a separate static copy without the server entry.
 
 ## Getting started
 
