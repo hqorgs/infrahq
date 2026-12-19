@@ -6,11 +6,10 @@ const APP_SLUG = 'infrahq'
 const APP_DOMAIN = env.APP_DOMAIN || 'infrahq.org'
 const DATA_DIR = `/var/lib/${APP_SLUG}`
 
-// Shared HQ host loopback ports (`hq-production-app`):
-// MapsHQ 3000/3008, StatusHQ 3050/3058, PredictHQ 3070/3078,
-// SearchHQ 3080/3088, HQOrgs 3560/3568, InfraHQ 3570/3578.
-const WEB_PORT = 3570
-const API_PORT = 3578
+// ProjectsHQ already uses 3570 and 3578 on the shared HQ host.
+const WEB_PORT = 3590
+const API_PORT = 3598
+const publicOnly = process.env.HQ_PUBLIC_SITE_ONLY === '1'
 
 export const tsCloud: TsCloudConfig = {
   project: {
@@ -50,7 +49,7 @@ export const tsCloud: TsCloudConfig = {
 
   infrastructure: {
     dns: {
-      provider: 'cloudflare',
+      provider: publicOnly ? 'porkbun' : 'cloudflare',
       domain: 'infrahq.org',
     },
 
@@ -70,7 +69,24 @@ export const tsCloud: TsCloudConfig = {
     },
   },
 
-  sites: {
+  // Deploy only the public build until the hosted workspace is ready.
+  sites: publicOnly ? {
+    main: {
+      root: 'storage/framework/runtime/public-release',
+      domain: APP_DOMAIN,
+      start: 'bun --smol serve-public.ts',
+      port: WEB_PORT,
+      scheduler: false,
+      inheritEnv: false,
+      env: { PORT: String(WEB_PORT) },
+      memoryHigh: '64M',
+      memoryMax: '128M',
+    },
+    wwwMain: {
+      domain: `www.${APP_DOMAIN}`,
+      redirect: `https://${APP_DOMAIN}`,
+    },
+  } : {
     main: {
       root: '.',
       path: '/',
