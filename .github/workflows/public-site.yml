@@ -15,7 +15,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile --ignore-scripts
-      - run: bun scripts/public-site.ts
+      - run: HQ_PUBLIC_SITE_ONLY=1 bun --no-env-file scripts/public-site.ts
+      - run: bun --no-env-file scripts/check-public.ts
       - uses: actions/upload-pages-artifact@v4
         with:
           path: storage/framework/runtime/public-site
