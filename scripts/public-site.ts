@@ -28,3 +28,11 @@ await Bun.write(`${target}/pricing/index.html`, html.replace('href="#plans"', 'h
 await Bun.write(`${target}/site.css`, css)
 await Bun.write(`${target}/favicon.svg`, Bun.file('public/favicon.svg'))
 await Bun.write(`${target}/map.svg`, map)
+
+// The server entry stays outside the GitHub Pages artifact.
+if (process.env.HQ_PUBLIC_SITE_ONLY === '1') {
+  const release = 'storage/framework/runtime/public-release'
+  for (const file of ['index.html', 'pricing/index.html', 'favicon.svg', 'map.svg', 'site.css'])
+    await Bun.write(`${release}/${file}`, Bun.file(`${target}/${file}`))
+  await Bun.write(`${release}/serve-public.ts`, Bun.file('scripts/serve-public.ts'))
+}
