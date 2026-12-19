@@ -11,6 +11,9 @@ const WEB_PORT = 3590
 const API_PORT = 3598
 const publicOnly = process.env.HQ_PUBLIC_SITE_ONLY === '1'
 
+// Buddy owns migrateOnDeploy. This server needs no database or app secrets.
+const publicRuntime = { scheduler: false, inheritEnv: false, migrateOnDeploy: false } as const
+
 export const tsCloud: TsCloudConfig = {
   project: {
     name: APP_SLUG,
@@ -76,8 +79,7 @@ export const tsCloud: TsCloudConfig = {
       domain: APP_DOMAIN,
       start: 'bun --smol serve-public.ts',
       port: WEB_PORT,
-      scheduler: false,
-      inheritEnv: false,
+      ...publicRuntime,
       env: { PORT: String(WEB_PORT), API_URL: `https://${APP_DOMAIN}` },
       memoryHigh: '64M',
       memoryMax: '128M',
