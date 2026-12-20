@@ -1,0 +1,13 @@
+{
+  "name": "@infrahq/forge-cli",
+  "version": "1.0.0",
+  "description": "Drop-in replacement for the Laravel Forge CLI that talks to InfraHQ",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "bin": {
+    "forge": "./src/cli.ts",
+    "infrahq-forge": "./src/cli.ts"
+  },
+  "license": "MIT"
+}
