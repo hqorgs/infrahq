@@ -7,8 +7,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { application, authenticatedClient, commands, ConfigRepository, localFiles, parseArguments, parseSignature, PhpVersion, RemoteRepository, systemClock } from '../../packages/forge-cli/src/index'
-import { Forge } from '../../packages/sdk/src/forge'
+import { PassThrough } from 'node:stream'
+import { application, authenticatedClient, CliAbort, commands, ConfigRepository, localFiles, parseArguments, parseSignature, PhpVersion, RemoteRepository, systemClock, TerminalIO } from '../../packages/forge-cli/src/index'
+import { shellPath, shellWord } from '../../packages/forge-cli/src/remote'
+import * as F from '../../packages/sdk/src/forge'
+import { DEFAULT_BASE_URL, Forge } from '../../packages/sdk/src/forge'
 import { CliTestCase } from './cli-port.harness'
 import { BASE, bootForgeApi, forge as send, ORG, shutdownForgeApi, TOKEN } from './harness'
 
@@ -213,7 +216,8 @@ describe('forge CLI against the InfraHQ API', () => {
     const { code, io } = await forge('server:list')
     t.config.set('token', token)
     expect(code).toBe(1)
-    expect(io.lines).toEqual(['Unauthenticated.'])
+    // Laravel's CLI says it in these words.
+    expect(io.lines).toEqual(['Your API Token is invalid.'])
   })
 
   it('switches server and lists what is on it', async () => {
@@ -273,9 +277,12 @@ describe('forge CLI against the InfraHQ API', () => {
     expect(events.data.map((event: any) => event.attributes.description)).toEqual(expect.arrayContaining(['Restarting Nginx.', 'Restarting PHP 8.4.']))
   })
 
-  it('logs out', async () => {
+  it('logs out, and remembers which InfraHQ it was', async () => {
+    const base = t.config.get('base')
     expect((await forge('logout')).io.infos).toEqual(['Logged out successfully'])
-    expect(existsSync(t.config.path)).toBe(false)
+    expect([t.config.get('token'), t.config.get('organization'), t.config.get('server')]).toEqual([null, null, null])
+    // Logging in again sends the next token to the same address, not to a default one.
+    expect(t.config.get('base')).toBe(base)
     expect((await forge('organization:list')).io.lines).toEqual(['Please authenticate using the \'login\' command before proceeding.'])
   })
 
@@ -316,3 +323,230 @@ describe('the ssh command line', () => {
       expect(argument.startsWith('-') && argument.includes(' ')).toBe(false)
   })
 })
+
+/** A stand-in for ssh on PATH, which answers by the command it was given and writes down its arguments. */
+function fakeSsh(script: string): { dir: string, calls: () => string[][], restore: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), 'forge-ssh-'))
+  const seen = join(dir, 'argv')
+  writeFileSync(join(dir, 'ssh'), `#!/bin/sh\nfor argument in "$@"; do printf '%s\\n' "$argument" >> ${seen}; done\nprintf -- '---\\n' >> ${seen}\nlast=""\nfor argument in "$@"; do last="$argument"; done\n${script}\n`)
+  chmodSync(join(dir, 'ssh'), 0o755)
+  const path = process.env.PATH
+  process.env.PATH = `${dir}:${path}`
+  return {
+    dir,
+    calls: () => existsSync(seen) ? readFileSync(seen, 'utf8').split('---\n').filter(Boolean).map(call => call.split('\n').filter(Boolean)) : [],
+    restore: () => {
+      process.env.PATH = path
+      rmSync(dir, { recursive: true, force: true })
+    },
+  }
+}
+
+describe('what this CLI does differently from Laravel\'s, on purpose', () => {
+  const password = 'p@ss\'word"1 $(id); rm -rf ~'
+  const stored = '/tmp/forge-db.Ab12Cd34'
+  const handOver = 'umask 077 && file=$(mktemp /tmp/forge-db.XXXXXXXX) && cat > "$file" && echo "$file"'
+
+  it('hands a database password to the server on standard input, never on a command line', async () => {
+    const t = new CliTestCase()
+    await t.run(async () => {
+      t.client.shouldReceive('server').with('personal', 1).andReturn(new F.Server({ id: 1, name: 'production', databaseType: 'mysql', ipAddress: '203.0.113.5' }))
+      t.client.shouldReceive('databases').with('personal', 1).andReturn(t.fakePaginator([new F.Database({ id: 1, name: 'forge-default-database' })]))
+      t.remote.shouldReceive('exec').with(handOver, password).andReturn([0, [stored]])
+      t.remote.shouldReceive('passthru').with(`MYSQL_PWD="$(cat ${stored})"; rm -f ${stored}; export MYSQL_PWD; exec mysql -u forge forge-default-database`).andReturn(0)
+      await t.artisan('database:shell').expectsPromptsInfo('Establishing shell connection to production@forge-default-database database').expectsQuestion('Enter the password for database user forge', password).run()
+    })
+  })
+
+  it('connects to Postgres over TCP, quotes what needs it, and returns the shell\'s exit code', async () => {
+    const t = new CliTestCase()
+    await t.run(async () => {
+      t.client.shouldReceive('server').with('personal', 1).andReturn(new F.Server({ id: 1, name: 'production', databaseType: 'postgres16', ipAddress: '203.0.113.5' }))
+      t.remote.shouldReceive('exec').with(handOver, 'secret').andReturn([0, [stored]])
+      t.remote.shouldReceive('passthru').with(`PGPASSWORD="$(cat ${stored})"; rm -f ${stored}; export PGPASSWORD; exec psql -h 127.0.0.1 -U 'shop owner' shop`).andReturn(2)
+      await t.artisan('database:shell', { 'database': 'shop', '--user': 'shop owner' }).expectsPromptsInfo('Establishing shell connection to production@shop database').expectsQuestion('Enter the password for database user shop owner', 'secret').assertExitCode(2).run()
+    })
+  })
+
+  it('stops when the server would not take the password', async () => {
+    const t = new CliTestCase()
+    await t.run(async () => {
+      t.client.shouldReceive('server').with('personal', 1).andReturn(new F.Server({ id: 1, name: 'production', databaseType: 'mysql', ipAddress: '203.0.113.5' }))
+      t.remote.shouldReceive('exec').with(handOver, 'secret').andReturn([1, ['mktemp: failed']])
+      await t.artisan('database:shell', { database: 'shop' }).expectsPromptsInfo('Establishing shell connection to production@shop database').expectsQuestion('Enter the password for database user forge', 'secret').run()
+    }, 'Unable to hand the password to the server.')
+  })
+
+  it('asks systemd about postgresql, the name its service has', async () => {
+    const t = new CliTestCase()
+    await t.run(async () => {
+      t.client.shouldReceive('server').with('personal', 1).andReturn(new F.Server({ id: 1, databaseType: 'postgres16' }))
+      t.remote.shouldReceive('exec').with('systemctl is-active --quiet postgresql').andReturn([0])
+      await t.artisan('database:status').expectsPromptsInfo('The database is up and running').run()
+    })
+  })
+
+  it('will not start tinker on a site without PHP', async () => {
+    const t = new CliTestCase()
+    await t.run(async () => {
+      t.client.shouldReceive('server').with('personal', 1).andReturn(new F.Server({ id: 1 }))
+      t.client.shouldReceive('serverSites').with('personal', 1).andReturn(t.fakePaginator([new F.Site({ id: 2, name: 'static.test' })]))
+      t.client.shouldReceive('organizationSite').with('personal', 2).andReturn(new F.Site({ id: 2, name: 'static.test', phpVersion: null, user: 'forge' }))
+      await t.artisan('tinker', { site: 2 }).run()
+    }, 'This site does not run PHP.')
+  })
+
+  it('refuses a login address that is not one', async () => {
+    const t = new CliTestCase()
+    await t.run(async () => {
+      await t.artisan('login', { '--url': 'infra.example.com', '--token': 'abc' }).run()
+    }, '"infra.example.com" is not an address. Give it in full, such as https://infra.example.com.')
+  })
+
+  it('does not send a Laravel Forge token to a default address', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'forge-cli-token-'))
+    const seen: Array<[string, string]> = []
+    const client = new Forge('', async (url, init) => {
+      seen.push([String(url), init.headers.Authorization!])
+      return new Response(JSON.stringify({ data: [] }), { headers: { 'content-type': 'application/json' } })
+    })
+    try {
+      const config = new ConfigRepository(join(home, 'config.json'))
+      await expect(authenticatedClient(client, config, { FORGE_API_TOKEN: 'forge-token' }).organizations!()).rejects.toThrow('FORGE_API_TOKEN is set but no InfraHQ address is.')
+      expect(seen).toEqual([])
+      // With an address chosen for it, or with a token meant for InfraHQ, the request goes.
+      await authenticatedClient(client, config, { FORGE_API_TOKEN: 'forge-token', FORGE_API_BASE: 'https://infra.example.com/api/forge' }).organizations!()
+      await authenticatedClient(client, config, { INFRAHQ_API_TOKEN: 'infrahq-token' }).organizations!()
+      expect(seen.map(([url, auth]) => [new URL(url).origin, auth])).toEqual([
+        ['https://infra.example.com', 'Bearer forge-token'],
+        [new URL(DEFAULT_BASE_URL).origin, 'Bearer infrahq-token'],
+      ])
+    }
+    finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('takes Symfony\'s global options anywhere, and answers with defaults under -n', async () => {
+    const out = new PassThrough() as unknown as NodeJS.WriteStream
+    const input = Object.assign(new PassThrough(), { isTTY: true }) as unknown as NodeJS.ReadStream
+    let written = ''
+    ;(out as unknown as PassThrough).on('data', chunk => void (written += String(chunk)))
+    const io = new TerminalIO(out, input)
+    const t = new CliTestCase()
+    const ctx = { ...t.context(), io }
+    expect(await application.run(['-q', 'list', '--no-ansi'], ctx)).toBe(0)
+    expect(written).toBe('')
+    io.configure({ quiet: false })
+    // No question is put: the default is the answer, as Laravel's prompts give it.
+    io.configure({ interactive: false })
+    expect(await io.confirm('Restart nginx?')).toBe(true)
+    expect(await io.confirm('Delete it?', false)).toBe(false)
+    expect(await io.text('Name', 'forge')).toBe('forge')
+    await expect(io.text('Token')).rejects.toThrow('there is no terminal to ask on')
+    expect(await application.run(['-n', '--version'], ctx)).toBe(0)
+  })
+
+  it('ends with exit code 130 when a question is answered with Control+C', async () => {
+    const input = Object.assign(new PassThrough(), { isTTY: true }) as unknown as NodeJS.ReadStream
+    const io = new TerminalIO(new PassThrough() as unknown as NodeJS.WriteStream, input)
+    const asked = io.text('Which server')
+    ;(input as unknown as PassThrough).end()
+    const error = await asked.then(() => null, (reason: unknown) => reason)
+    expect(error).toBeInstanceOf(CliAbort)
+    expect((error as CliAbort).code).toBe(130)
+  })
+
+  it('prints log lines as they are, tags and indentation included', () => {
+    let written = ''
+    const out = new PassThrough() as unknown as NodeJS.WriteStream
+    ;(out as unknown as PassThrough).on('data', chunk => void (written += String(chunk)))
+    new TerminalIO(out, new PassThrough() as unknown as NodeJS.ReadStream).line('  <error>render() returned </> in App.tsx')
+    expect(written).toBe('  <error>render() returned </> in App.tsx\n')
+  })
+
+  it('quotes for the remote shell only what needs it', () => {
+    expect(shellWord('/home/forge/example.com')).toBe('/home/forge/example.com')
+    expect(shellWord('my site')).toBe('\'my site\'')
+    expect(shellWord('it\'s; reboot')).toBe('\'it\'\\\'\'s; reboot\'')
+    expect(shellPath('/home/forge/example.com/storage/logs/*.log')).toBe('/home/forge/example.com/storage/logs/*.log')
+    expect(shellPath('/home/forge/my site/storage/logs/*.log')).toBe('\'/home/forge/my site/storage/logs/\'*.log')
+    expect(shellPath('/home/forge/x/$(reboot).log')).toBe('\'/home/forge/x/$(reboot).log\'')
+  })
+})
+
+describe('the ssh connection, against a stand-in ssh', () => {
+  it('follows a log line by line, without a terminal, and drops only the banner', async () => {
+    const ssh = fakeSsh(`case "$last" in
+  "exit 0") echo "Welcome to the box"; exit 0;;
+  ls*) exit 0;;
+  tail*) printf 'Welcome to the box\\nfirst li'; sleep 0.3; printf 'ne\\n  indented line\\n'; exit 0;;
+esac`)
+    const shown: string[] = []
+    try {
+      const remote = new RemoteRepository(join(ssh.dir, 'sockets'))
+      remote.resolveServerUsing(async () => ({ ipAddress: '198.51.100.7', sshPort: 22 }))
+      const [code, output] = await remote.tail('/home/forge/my site/storage/logs/*.log', chunk => shown.push(chunk), ['-f'])
+      expect(code).toBe(0)
+      expect(output).toEqual(['first line', '  indented line'])
+      expect(shown.join('\n')).toBe('first line\n  indented line')
+      const tail = ssh.calls().at(-1)!
+      // ssh gets no terminal, and the path is quoted while its glob is left to the shell.
+      expect(tail).toContain('-T')
+      expect(tail).not.toContain('-t')
+      expect(tail.at(-1)).toBe('tail -n 500 -f "$(ls -1td \'/home/forge/my site/storage/logs/\'*.log 2>/dev/null | head -n1)"')
+      // A server seen before has to show the same host key.
+      expect(tail).toContain('StrictHostKeyChecking=accept-new')
+    }
+    finally {
+      ssh.restore()
+    }
+  })
+
+  it('says why it could not connect, and checks the user a key was added for', async () => {
+    const ssh = fakeSsh(`case " $* " in
+  *LogLevel=ERROR*) echo "deploy@198.51.100.7: Permission denied (publickey)." >&2; exit 255;;
+esac
+exit 255`)
+    try {
+      const remote = new RemoteRepository(join(ssh.dir, 'sockets'))
+      remote.resolveServerUsing(async () => ({ ipAddress: '198.51.100.7', sshPort: 22 }))
+      remote.connectAs('deploy')
+      await expect(remote.ensureSshIsConfigured()).rejects.toThrow('Unable to connect to remote server. Maybe run [ssh:configure] to configure an SSH Key?\ndeploy@198.51.100.7: Permission denied (publickey).')
+      expect(ssh.calls()[0]).toContain('deploy@198.51.100.7')
+    }
+    finally {
+      ssh.restore()
+    }
+  })
+
+  it('tests a key over a connection of its own', async () => {
+    const ssh = fakeSsh('exit 0')
+    try {
+      const remote = new RemoteRepository(join(ssh.dir, 'sockets'))
+      remote.resolveServerUsing(async () => ({ ipAddress: '198.51.100.7', sshPort: 22 }))
+      remote.resolvePrivateKeyUsing(() => '/keys/ci', { share: false })
+      await remote.ensureSshIsConfigured()
+      expect(ssh.calls()[0]).toContain('ControlPath=none')
+      expect(ssh.calls()[0]).not.toContain('ControlMaster=auto')
+    }
+    finally {
+      ssh.restore()
+    }
+  })
+
+  it('says so when there is no ssh at all', async () => {
+    const path = process.env.PATH
+    process.env.PATH = mkdtempSync(join(tmpdir(), 'forge-no-ssh-'))
+    try {
+      const remote = new RemoteRepository(join(tmpdir(), 'unused'))
+      remote.resolveServerUsing(async () => ({ ipAddress: '198.51.100.7', sshPort: 22 }))
+      await expect(remote.ensureSshIsConfigured()).rejects.toThrow('ssh is not installed on this machine.')
+    }
+    finally {
+      rmSync(process.env.PATH!, { recursive: true, force: true })
+      process.env.PATH = path
+    }
+  })
+})
+
