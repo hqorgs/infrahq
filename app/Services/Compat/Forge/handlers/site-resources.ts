@@ -330,10 +330,12 @@ on('POST @$%/commands', (call) => {
       siteId: site.id,
       timeoutMs: 10 * 60_000,
       script: () => scripts.command(target, line),
+      progress: output => void patchRecord(row.id, { data: { output } }),
       done: result => void patchRecord(row.id, {
         status: result.ok ? 'finished' : 'failed',
         data: { exit_code: result.exitCode, output: result.output, duration: `${Math.max(1, Math.round((Date.now() - started) / 1000))}s` },
       }),
+      unfinished: { records: [{ id: row.id, status: 'failed' }] },
     })
     return commands.item(call, row, commands.scoped(call))
   }

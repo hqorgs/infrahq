@@ -229,6 +229,7 @@ function announce(
     siteId: scoped.siteId,
     script,
     done: track ? result => void patchRecord(row.id, { status: result.ok ? 'installed' : 'failed' }) : undefined,
+    unfinished: track ? { records: [{ id: row.id, status: 'failed' }] } : undefined,
   })
   if (handed && track)
     updateRecord(row, { status: 'installing' })

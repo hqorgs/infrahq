@@ -52,6 +52,7 @@ export function installPhpOn(call: ForgeCall, server: ServerCtx, version: string
         script: () => scripts.installPhp(number),
         timeoutMs: 20 * 60_000,
         done: result => void patchRecord(row.id, { status: result.ok ? 'installed' : 'failed' }),
+        unfinished: { records: [{ id: row.id, status: 'failed' }] },
       }
     : undefined)
   if (handed)

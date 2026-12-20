@@ -73,7 +73,9 @@ function run(call: ForgeCall, recipe: { id: number, name: string, script: string
       act(call, server, `Running recipe ${recipe.name}.`, {
         timeoutMs: 30 * 60_000,
         script: () => scripts.recipe(recipe.user, recipe.script),
+        progress: output => void patchRecord(row.id, { data: { output } }),
         done: result => void patchRecord(row.id, { status: result.ok ? 'finished' : 'failed', data: { output: result.output, finished_at: timestamp() } }),
+        unfinished: { records: [{ id: row.id, status: 'failed' }] },
       })
       continue
     }

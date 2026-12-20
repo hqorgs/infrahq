@@ -25,7 +25,7 @@ import { allSites, recordEvent, remoteSite, serverOf, siteOf, sitePath, stamp } 
 import { idParam } from '../engine'
 import { conflict, failedAction, ForgeError, invalidField, notFound } from '../http'
 import { on } from '../registry'
-import { act, isLinked } from '../remote'
+import { act, cancelRemote, isLinked } from '../remote'
 import * as scripts from '../remote-scripts'
 import { resource } from '../resource'
 import { findRecord, handlesFor, insertRecord, patchRecord, seal, unseal, updateRecord } from '../store'
@@ -178,10 +178,14 @@ function deployOnServer(call: ForgeCall, deployment: DeploymentCtx): DeploymentC
   updateRecord(row, { data: { on_server: true } })
   const script = deployScript(site)
   const target = remoteSite(site)
-  act(call, site.server, `Deploying ${site.native.domain}.`, {
+  const event = act(call, site.server, `Deploying ${site.native.domain}.`, {
     siteId: site.id,
     timeoutMs: 30 * 60_000,
     script: () => scripts.deploy({ site: target, script, branch: site.row.data.branch ?? 'main', env: { FORGE_DEPLOYMENT_ID: String(row.id) } }),
+    // The log fills in while the script runs, so `forge deploy` and a
+    // dashboard watching it show what the server is doing now.
+    progress: output => void updateDeploymentStatus(native.id, { buildLogs: output.split('\n').filter(line => !scripts.DEPLOYED.test(line)) }, teamId),
+    unfinished: { records: [{ id: site.row.id, data: { deployment_status: null } }], deployment: { id: native.id, teamId } },
     done: (result) => {
       const ended: Record<string, string> = {}
       const lines = result.output.split('\n').filter((line) => {
@@ -192,7 +196,8 @@ function deployOnServer(call: ForgeCall, deployment: DeploymentCtx): DeploymentC
       })
       const commit = /^[0-9a-f]{7,40}$/.test(ended.COMMIT ?? '') ? ended.COMMIT : undefined
       updateDeploymentStatus(native.id, {
-        status: result.ok ? 'live' : 'failed',
+        // 130 is a deployment that was told to stop.
+        status: result.ok ? 'live' : result.exitCode === 130 ? 'cancelled' : 'failed',
         buildLogs: lines,
         durationMs: Date.now() - started,
         finishedAt: new Date().toISOString(),
@@ -207,6 +212,8 @@ function deployOnServer(call: ForgeCall, deployment: DeploymentCtx): DeploymentC
       patchRecord(site.row.id, { data: { deployment_status: null } })
     },
   })
+  if (event)
+    updateRecord(row, { data: { event_id: event } })
   return deployment
 }
 
@@ -235,12 +242,17 @@ on('GET @$%/deployments/status', (call) => {
   }
 })
 
-// Resetting the status cancels a deployment that is still running.
-on('DELETE @$%/deployments/status', (call) => {
+// Resetting the status cancels a deployment that is still running. On a
+// linked server that stops the script: one still waiting never starts, and
+// one that is running has its processes ended.
+on('DELETE @$%/deployments/status', async (call) => {
   const site = siteOf(call)
   const latest = deploymentsOf(call, site)[0]
-  if (latest && STATUS[latest.native.status] !== 'finished' && STATUS[latest.native.status] !== 'failed' && STATUS[latest.native.status] !== 'cancelled')
+  if (latest && STATUS[latest.native.status] !== 'finished' && STATUS[latest.native.status] !== 'failed' && STATUS[latest.native.status] !== 'cancelled') {
     updateDeploymentStatus(latest.native.id, { status: 'cancelled', finishedAt: new Date().toISOString() }, call.org.teamId)
+    if (latest.row.data.event_id)
+      await cancelRemote(site.server, Number(latest.row.data.event_id))
+  }
   updateRecord(site.row, { data: { deployment_status: null } })
   recordEvent(call, site.server.id, `Resetting deployment status of ${site.native.domain}.`, '', site.id)
 })
