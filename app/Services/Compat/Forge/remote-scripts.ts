@@ -331,16 +331,66 @@ function webRoot(site: Site): string {
   return `${siteRoot(site)}${directory}`
 }
 
-/** The configuration a new site is given. A later edit through the API replaces it whole. */
-export function nginxConfig(site: Site): string {
-  const domain = must(DOMAIN, site.domain, 'domain')
+/** One of a site's names, and how it is served. */
+export interface NginxDomain {
+  name: string
+  /** `from-www` sends www.name to name; `to-www` serves www.name and sends name there. */
+  www?: string | null
+  wildcard?: boolean
+  /** Where its certificate and key are on the server, once it has them. */
+  tls?: { certificate: string, key: string } | null
+}
+
+export interface NginxOptions {
+  /** Every name the site answers to. Left out, it answers to the name it was made with. */
+  domains?: NginxDomain[]
+  /** In the order nginx is to try them. */
+  redirects?: Array<{ from: string, to: string, type?: string | null }>
+  /** Paths that ask for a password, and the file of users each is checked against. */
+  protect?: Array<{ name?: string | null, path?: string | null, file: string }>
+}
+
+// What may stand in an nginx directive unquoted: no space, no end of
+// statement, no block, no quote, no comment.
+const NGINX_WORD = /^[^\s;{}"'`#]{1,2000}$/
+const REALM = /^[\w .,:()@/-]{1,100}$/
+const AUTH_PATH = /^\/[\w./-]*$/
+const SERVER_FILE = /^\/[\w./-]+$/
+
+function serverNames(domain: NginxDomain): { served: string[], redirected: string | null, target: string } {
+  const name = must(DOMAIN, domain.name, 'domain')
+  const toWww = domain.www === 'to-www'
+  const served = [toWww ? `www.${name}` : name]
+  if (domain.wildcard)
+    served.push(`*.${name}`)
+  const redirected = toWww ? name : domain.www === 'from-www' ? `www.${name}` : null
+  return { served, redirected: domain.wildcard && redirected?.startsWith('www.') ? null : redirected, target: served[0]! }
+}
+
+/**
+ * A site's whole nginx configuration: one place that knows every name the
+ * site answers to, which of them have a certificate, where it redirects and
+ * what it asks a password for. It is written out again in full whenever any
+ * of those change, so the file on the server never holds a half of one
+ * change and a half of another.
+ */
+export function nginxConfig(site: Site, options: NginxOptions = {}): string {
+  const key = must(DOMAIN, site.domain, 'domain')
   const php = site.php ? must(PHP, site.php, 'PHP version') : null
-  return [
-    'server {',
-    '    listen 80;',
-    '    listen [::]:80;',
-    `    server_name ${domain};`,
-    `    root ${webRoot(site)};`,
+  const web = webRoot(site)
+  const fallback = php ? '/index.php?$query_string' : '=404'
+  const domains = options.domains?.length ? options.domains : [{ name: site.domain }]
+
+  const everywhere = (options.protect ?? []).filter(rule => !rule.path || rule.path === '/')
+  const below = (options.protect ?? []).filter(rule => rule.path && rule.path !== '/')
+  const realm = (rule: { name?: string | null }): string => REALM.test(String(rule.name ?? '')) ? String(rule.name) : 'Restricted'
+  const ask = (rule: { name?: string | null, file: string }, indent: string): string[] => [
+    `${indent}auth_basic "${realm(rule)}";`,
+    `${indent}auth_basic_user_file ${must(SERVER_FILE, rule.file, 'password file')};`,
+  ]
+
+  const body = [
+    `    root ${web};`,
     '',
     '    add_header X-Frame-Options "SAMEORIGIN";',
     '    add_header X-Content-Type-Options "nosniff";',
@@ -348,15 +398,35 @@ export function nginxConfig(site: Site): string {
     `    index index.html${php ? ' index.php' : ''};`,
     '    charset utf-8;',
     '',
+    ...(options.redirects ?? []).map((rule) => {
+      const from = must(NGINX_WORD, rule.from, 'redirect source')
+      return `    rewrite ${from.startsWith('^') ? from : `^${from}`} ${must(NGINX_WORD, rule.to, 'redirect target')} ${rule.type === 'permanent' ? 'permanent' : 'redirect'};`
+    }),
+    ...(options.redirects?.length ? [''] : []),
+    ...(everywhere[0]
+      ? [
+          ...ask(everywhere[0], '    '),
+          // A certificate authority checking the site must not be asked for a password.
+          '    location ^~ /.well-known/acme-challenge/ { auth_basic off; }',
+          '',
+        ]
+      : []),
     '    location / {',
-    php ? '        try_files $uri $uri/ /index.php?$query_string;' : '        try_files $uri $uri/ =404;',
+    `        try_files $uri $uri/ ${fallback};`,
     '    }',
     '',
+    ...below.flatMap(rule => [
+      `    location ${must(AUTH_PATH, rule.path, 'protected path')} {`,
+      ...ask(rule, '        '),
+      `        try_files $uri $uri/ ${fallback};`,
+      '    }',
+      '',
+    ]),
     '    location = /favicon.ico { access_log off; log_not_found off; }',
     '    location = /robots.txt  { access_log off; log_not_found off; }',
     '',
-    `    access_log /var/log/nginx/${domain}-access.log;`,
-    `    error_log  /var/log/nginx/${domain}-error.log error;`,
+    `    access_log /var/log/nginx/${key}-access.log;`,
+    `    error_log  /var/log/nginx/${key}-error.log error;`,
     '',
     ...(php
       ? [
@@ -373,9 +443,151 @@ export function nginxConfig(site: Site): string {
     '    location ~ /\\.(?!well-known).* {',
     '        deny all;',
     '    }',
-    '}',
-    '',
-  ].join('\n')
+  ]
+
+  const plain = ['    listen 80;', '    listen [::]:80;']
+  const secure = (tls: { certificate: string, key: string }): string[] => [
+    '    listen 443 ssl http2;',
+    '    listen [::]:443 ssl http2;',
+    `    ssl_certificate ${must(SERVER_FILE, tls.certificate, 'certificate file')};`,
+    `    ssl_certificate_key ${must(SERVER_FILE, tls.key, 'certificate key file')};`,
+    '    ssl_protocols TLSv1.2 TLSv1.3;',
+  ]
+  const block = (lines: string[]): string => ['server {', ...lines, '}', ''].join('\n')
+  const blocks: string[] = []
+
+  // The names without a certificate are one server; each name with one is its own.
+  const open = domains.filter(domain => !domain.tls).map(serverNames)
+  if (open.length)
+    blocks.push(block([...plain, `    server_name ${open.flatMap(names => names.served).join(' ')};`, ...body]))
+  for (const names of open) {
+    if (names.redirected)
+      blocks.push(block([...plain, `    server_name ${names.redirected};`, `    return 301 $scheme://${names.target}$request_uri;`]))
+  }
+  for (const domain of domains.filter(entry => entry.tls)) {
+    const names = serverNames(domain)
+    const all = [...names.served, ...(names.redirected ? [names.redirected] : [])].join(' ')
+    blocks.push(block([
+      ...plain,
+      `    server_name ${all};`,
+      // Renewal is checked over plain HTTP; everything else goes to HTTPS.
+      `    location ^~ /.well-known/acme-challenge/ { root ${web}; default_type text/plain; }`,
+      `    location / { return 301 https://${names.target}$request_uri; }`,
+    ]))
+    blocks.push(block([...secure(domain.tls!), `    server_name ${names.served.join(' ')};`, ...body]))
+    if (names.redirected)
+      blocks.push(block([...secure(domain.tls!), `    server_name ${names.redirected};`, `    return 301 https://${names.target}$request_uri;`]))
+  }
+  return blocks.join('\n')
+}
+
+/**
+ * Write the password files a site's protected paths are checked against, and
+ * remove the ones no rule uses any more. Passwords are hashed on the server
+ * and reach it encoded, never on a command line.
+ */
+export function passwordFiles(domain: string, rules: Array<{ file: string, credentials: Array<{ username: string, password: string }> }>): string {
+  const directory = `/etc/nginx/forge-auth/${must(DOMAIN, domain, 'domain')}`
+  const lines = [`install -d -m 750 -o root -g www-data ${directory}`]
+  for (const rule of rules) {
+    const file = must(SERVER_FILE, rule.file, 'password file')
+    if (!file.startsWith(`${directory}/`))
+      throw new Error(`Refusing to run: password file "${file}" is not one of this site's.`)
+    lines.push(`: > ${file}.next`)
+    for (const credential of rule.credentials)
+      lines.push(`printf '%s:%s\\n' ${q(must(/^[\w.@-]{1,64}$/, credential.username, 'username'))} "$(printf %s ${q(b64(credential.password))} | base64 -d | openssl passwd -6 -stdin)" >> ${file}.next`)
+    lines.push(`chown root:www-data ${file}.next`, `chmod 640 ${file}.next`, `mv ${file}.next ${file}`)
+  }
+  const kept = rules.map(rule => `! -name ${q(rule.file.slice(directory.length + 1))}`).join(' ')
+  lines.push(`find ${directory} -maxdepth 1 -type f ${kept} -delete`)
+  return lines.join('\n')
+}
+
+/** Where a certificate InfraHQ was handed is kept on the server. */
+export function certificatePaths(domain: string, id: number): { certificate: string, key: string } {
+  const directory = `/etc/nginx/ssl/${must(DOMAIN, domain, 'domain')}/${Number(id)}`
+  return { certificate: `${directory}/server.crt`, key: `${directory}/server.key` }
+}
+
+/** Printed by a certificate's script: when the certificate stops being valid. */
+export const CERTIFICATE_EXPIRES = /^FORGE_CERTIFICATE_EXPIRES=(.+)$/m
+
+/**
+ * Put a certificate and its key on the server, after checking that they are
+ * a pair: nginx would refuse to start with a key that does not match, and a
+ * site would go down for a mistake that can be caught here.
+ */
+export function installCertificate(domain: string, id: number, certificate: string, key: string): string {
+  const paths = certificatePaths(domain, id)
+  const directory = paths.certificate.slice(0, paths.certificate.lastIndexOf('/'))
+  return `${HEAD}install -d -m 750 -o root -g root ${directory}
+${write(paths.certificate, certificate.endsWith('\n') ? certificate : `${certificate}\n`, '644', 'root:root')}
+${write(paths.key, key.endsWith('\n') ? key : `${key}\n`, '600', 'root:root')}
+of_certificate=$(openssl x509 -in ${paths.certificate} -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum)
+of_key=$(openssl pkey -in ${paths.key} -pubout -outform DER | sha256sum)
+if [ "$of_certificate" != "$of_key" ]; then
+  rm -rf ${directory}
+  echo "The key is not the key of this certificate."
+  exit 1
+fi
+echo "FORGE_CERTIFICATE_EXPIRES=$(openssl x509 -in ${paths.certificate} -noout -enddate | cut -d= -f2)"
+echo "Certificate installed for ${domain}."
+`
+}
+
+/** Copy a certificate already on this server for another of its sites. */
+export function copyCertificate(domain: string, id: number, from: { certificate: string, key: string }): string {
+  const paths = certificatePaths(domain, id)
+  const directory = paths.certificate.slice(0, paths.certificate.lastIndexOf('/'))
+  return `${HEAD}install -d -m 750 -o root -g root ${directory}
+cp -L ${must(SERVER_FILE, from.certificate, 'certificate file')} ${paths.certificate}
+cp -L ${must(SERVER_FILE, from.key, 'certificate key file')} ${paths.key}
+chmod 644 ${paths.certificate}
+chmod 600 ${paths.key}
+echo "FORGE_CERTIFICATE_EXPIRES=$(openssl x509 -in ${paths.certificate} -noout -enddate | cut -d= -f2)"
+echo "Certificate copied for ${domain}."
+`
+}
+
+/** Where certbot keeps the certificate it obtained under `name`. */
+export function letsEncryptPaths(name: string): { certificate: string, key: string } {
+  const directory = `/etc/letsencrypt/live/${must(DOMAIN, name, 'domain')}`
+  return { certificate: `${directory}/fullchain.pem`, key: `${directory}/privkey.pem` }
+}
+
+/**
+ * Obtain a certificate from Let's Encrypt for names this site already
+ * serves, proving control by a file under the site's web root. certbot's own
+ * timer renews it, and nginx is reloaded when it does.
+ */
+export function letsEncrypt(site: Site, names: string[], options: { keyType?: string | null, preferredChain?: string | null, staging?: boolean } = {}): string {
+  const web = webRoot(site)
+  const user = must(USER, site.user, 'user')
+  const checked = names.map(name => must(DOMAIN, name, 'domain'))
+  const chain = options.preferredChain ? ` --preferred-chain ${q(must(/^[\w .-]{1,80}$/, options.preferredChain, 'preferred chain'))}` : ''
+  const paths = letsEncryptPaths(checked[0]!)
+  return `${HEAD}if ! command -v certbot >/dev/null 2>&1; then
+  apt-get update -qq
+  apt-get install -y -qq certbot
+fi
+install -d -m 755 -o ${user} -g ${user} ${q(`${web}/.well-known`)} ${q(`${web}/.well-known/acme-challenge`)}
+certbot certonly --webroot -w ${q(web)} --cert-name ${checked[0]} ${checked.map(name => `-d ${name}`).join(' ')} \\
+  --non-interactive --agree-tos --register-unsafely-without-email --keep-until-expiring \\
+  --key-type ${options.keyType === 'rsa' ? 'rsa' : 'ecdsa'}${chain}${options.staging ? ' --staging' : ''} \\
+  --deploy-hook 'systemctl reload nginx'
+echo "FORGE_CERTIFICATE_EXPIRES=$(openssl x509 -in ${paths.certificate} -noout -enddate | cut -d= -f2)"
+echo "Certificate obtained for ${checked.join(', ')}."
+`
+}
+
+/** Take a certificate off the server. One from Let's Encrypt also stops being renewed. */
+export function removeCertificate(domain: string, id: number, letsEncryptName: string | null): string {
+  const paths = certificatePaths(domain, id)
+  const directory = paths.certificate.slice(0, paths.certificate.lastIndexOf('/'))
+  const name = letsEncryptName ? must(DOMAIN, letsEncryptName, 'domain') : null
+  return `${HEAD}rm -rf ${directory}
+${name ? `if command -v certbot >/dev/null 2>&1; then certbot delete --non-interactive --cert-name ${name} || true; fi\n` : ''}echo "Certificate removed."
+`
 }
 
 /**
@@ -409,7 +621,7 @@ rm -f ${available}.previous
 ${RELOAD_NGINX}`
 }
 
-export function addSite(site: Site, config: string): string {
+export function addSite(site: Site, config: string, before = ''): string {
   const user = must(USER, site.user, 'user')
   const root = siteRoot(site)
   const web = webRoot(site)
@@ -424,19 +636,21 @@ install -d -m 755 -o ${user} -g ${user} ${q(root)} ${q(web)}
 if [ -z "$(ls -A ${q(web)})" ]; then
 ${write(`${web}/index.html`, page, '644', `${user}:${user}`)}
 fi
+${before}
 ${installNginx(site.domain, config)}
 echo "Site ${site.domain} is being served from ${web}."
 `
 }
 
-export function updateNginx(domain: string, config: string): string {
-  return `${HEAD}${installNginx(must(DOMAIN, domain, 'domain'), config)}\necho "nginx reloaded."\n`
+export function updateNginx(domain: string, config: string, before = ''): string {
+  return `${HEAD}${before ? `${before}\n` : ''}${installNginx(must(DOMAIN, domain, 'domain'), config)}\necho "nginx reloaded."\n`
 }
 
 export function removeSite(site: Pick<Site, 'domain' | 'user'>): string {
   const domain = must(DOMAIN, site.domain, 'domain')
   const root = siteRoot(site)
   return `${HEAD}rm -f /etc/nginx/sites-enabled/${domain} /etc/nginx/sites-available/${domain}
+rm -rf /etc/nginx/ssl/${domain} /etc/nginx/forge-auth/${domain}
 nginx -t
 ${RELOAD_NGINX}
 rm -rf -- ${q(root)}
