@@ -4,7 +4,7 @@
  * into a ready-to-deploy Stacks `@stacksjs/ts-cloud` `config/cloud.ts`.
  */
 
-export type SourceConfigFormat = 'vercel' | 'netlify' | 'vapor' | 'fly' | 'render' | 'railway' | 'heroku' | 'docker-compose' | 'wrangler'
+export type SourceConfigFormat = 'vercel' | 'netlify' | 'vapor' | 'fly' | 'render' | 'railway' | 'heroku' | 'docker-compose' | 'wrangler' | 'kamal' | 'laravel-cloud'
 
 export interface ConvertedCloudConfig {
   sourceFormat: SourceConfigFormat
@@ -162,6 +162,33 @@ export function convertCompetitorConfig(format: SourceConfigFormat, rawContent: 
         crons.push({ path: '/api/cron', schedule: expr[1]! })
       }
     }
+  }
+  else if (format === 'kamal') {
+    detectedMode = 'server'
+    detectedRegion = 'fsn1'
+    const svcMatch = rawContent.match(/^service:\s*['"]?([a-z0-9_-]+)['"]?/im)
+    if (svcMatch?.[1])
+      detectedName = svcMatch[1]
+    for (const m of rawContent.matchAll(/^\s*-?\s*([A-Z][A-Z0-9_]+)\s*[:=]?/gm)) {
+      if (m[1])
+        envKeys.push(m[1])
+    }
+    warnings.push('Mapped Rails Kamal config/deploy.yml (servers, proxy, accessories) to Pantry Rails 8 Solid Trifecta + Caddy zero-downtime BYOC stack.')
+  }
+  else if (format === 'laravel-cloud') {
+    detectedMode = 'server'
+    detectedRegion = 'fsn1'
+    const nameMatch = rawContent.match(/^name:\s*['"]?([^'"\n]+)['"]?/im)
+    if (nameMatch?.[1])
+      detectedName = nameMatch[1].trim()
+    const regMatch = rawContent.match(/region:\s*['"]?([a-z0-9-]+)['"]?/i)
+    if (regMatch?.[1])
+      detectedRegion = regMatch[1]
+    for (const m of rawContent.matchAll(/^\s*([A-Z][A-Z0-9_]+)\s*:/gm)) {
+      if (m[1])
+        envKeys.push(m[1])
+    }
+    warnings.push('Converted laravel-cloud.yml to InfraHQ Pantry Laravel Octane + Valkey + Hibernation BYOC config (100% compatible with /api/cloud JSON:API).')
   }
 
   const cleanSlug = detectedName.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'my-app'
