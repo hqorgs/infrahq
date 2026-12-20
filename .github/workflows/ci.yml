@@ -41,5 +41,7 @@ jobs:
           APP_ENV: test
           APP_KEY: ci-test-key-0123456789abcdef0123456789
         run: bun test
+      - name: Build the npm packages, install them somewhere empty and run them
+        run: bun scripts/build-packages.ts && bun scripts/check-packages.ts
       - name: Run Disaster Recovery & APP_KEY Rotation Drill
         run: bun run scripts/dr-drill.ts
