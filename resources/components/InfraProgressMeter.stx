@@ -17,9 +17,9 @@ const barColor = derived(() => {
 </script>
 
 <view class="gap-1.5">
-  <view class="flex-row items-center justify-between">
-    <text class="font-medium text-neutral-900 text-sm dark:text-white" :text="props.label"></text>
-    <text class="font-semibold text-neutral-700 text-xs dark:text-neutral-300" :text="props.valueText"></text>
+  <view class="flex-row gap-2 items-center justify-between">
+    <text class="flex-1 font-medium text-neutral-900 text-sm dark:text-white" :numberOfLines="1" :text="props.label"></text>
+    <text class="shrink-0 font-semibold text-neutral-700 text-xs dark:text-neutral-300" :numberOfLines="1" :text="props.valueText"></text>
   </view>
   <view class="overflow-hidden h-[6px] bg-stone-100 dark:bg-neutral-800 rounded-full">
     <view class="h-[6px] rounded-full" :style="'background-color: ' + barColor() + '; width: ' + clamped() + '%'"></view>

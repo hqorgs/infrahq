@@ -31,30 +31,32 @@ async function copyAllLogs(): Promise<void> {
 
 <view class="gap-2 p-3 bg-neutral-950 border border-neutral-800 rounded-xl">
   <view class="flex-row items-center justify-between">
-    <text class="font-semibold text-[11px] text-neutral-400 uppercase" :text="'Build / Runtime Logs (' + visibleLines().length + ')'"></text>
-    <view class="flex-row gap-1.5">
-      <a class="px-2 py-1 rounded-md" :class="errorsOnly() ? 'bg-rose-600' : 'bg-neutral-800'" @click="errorsOnly.set(!errorsOnly())">
-        <text class="font-medium text-[10px] text-white" :text="errorsOnly() ? 'Errors Only' : 'All Lines'"></text>
+    <text class="font-semibold text-[11px] text-neutral-400 uppercase" :numberOfLines="1" :text="'Build / Runtime Logs (' + visibleLines().length + ')'"></text>
+    <view class="flex-row gap-1.5 shrink-0">
+      <a class="items-center justify-center py-1 w-[74px] rounded-md" :class="errorsOnly() ? 'bg-rose-600' : 'bg-neutral-800'" @click="errorsOnly.set(!errorsOnly())">
+        <text class="font-medium text-[10px] text-white" :numberOfLines="1" :text="errorsOnly() ? 'Errors Only' : 'All Lines'"></text>
       </a>
-      <a class="px-2 py-1 bg-neutral-800 rounded-md" @click="copyAllLogs">
-        <text class="font-medium text-[10px] text-neutral-200" :text="copied() ? 'Copied' : 'Copy'"></text>
+      <a class="items-center justify-center py-1 w-[54px] bg-neutral-800 rounded-md" @click="copyAllLogs">
+        <text class="font-medium text-[10px] text-neutral-200" :numberOfLines="1" :text="copied() ? 'Copied' : 'Copy'"></text>
       </a>
       @if(props.loghqUrl)
-        <a class="px-2 py-1 bg-amber-600 rounded-md" @click="openExternalUrl(props.loghqUrl || '')">
-          <text class="font-medium text-[10px] text-white">LogHQ</text>
+        <a class="items-center justify-center py-1 w-[52px] bg-amber-600 rounded-md" @click="openExternalUrl(props.loghqUrl || '')">
+          <text class="font-medium text-[10px] text-white" :numberOfLines="1">LogHQ</text>
         </a>
       @endif
     </view>
   </view>
-  @if(props.loading)
-    <text class="font-mono text-neutral-400 text-xs">Streaming log output...</text>
-  @elseif(visibleLines().length === 0)
-    <text class="font-mono text-neutral-500 text-xs">No matching log lines.</text>
-  @else
-    <view class="gap-1">
-      @foreach(visibleLines() as line)
-        <text class="font-mono text-[11px]" :class="/error|fail|fatal/i.test(line) ? 'text-rose-400' : 'text-neutral-200'" :text="line"></text>
-      @endforeach
-    </view>
-  @endif
+  <view class="min-h-[76px]">
+    @if(props.loading)
+      <text class="font-mono text-neutral-400 text-xs">Streaming log output...</text>
+    @elseif(visibleLines().length === 0)
+      <text class="font-mono text-neutral-500 text-xs">No matching log lines.</text>
+    @else
+      <view class="gap-1">
+        @foreach(visibleLines() as line)
+          <text class="font-mono text-[11px]" :class="/error|fail|fatal/i.test(line) ? 'text-rose-400' : 'text-neutral-200'" :text="line"></text>
+        @endforeach
+      </view>
+    @endif
+  </view>
 </view>

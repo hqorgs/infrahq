@@ -1,0 +1,31 @@
+{{-- Reusable Slide-Over Inspection / Action Drawer (#1034, #1089) --}}
+<script client>
+const props = defineProps<{
+  open: boolean
+  title: string
+  subtitle?: string
+  onClose: () => void
+}>()
+</script>
+
+<div
+  :show="props.open"
+  role="dialog"
+  aria-modal="true"
+  :aria-label="props.title"
+  class="flex fixed inset-0 z-50 justify-end bg-black/40 backdrop-blur-[2px] ihq-backdrop-fade"
+  @click.self="props.onClose()"
+>
+  <div class="flex flex-col max-w-lg w-full h-full bg-panel border-l border-line shadow-2xl ihq-drawer-panel">
+    <div class="flex gap-3 items-start justify-between px-5 py-4 border-b border-line">
+      <div class="min-w-0">
+        <h2 class="font-semibold text-base text-fg-strong truncate" :text="props.title"></h2>
+        <p :show="Boolean(props.subtitle)" class="mt-0.5 font-mono text-fg-muted text-xs truncate" :text="props.subtitle || ''"></p>
+      </div>
+      <button type="button" @click="props.onClose()" aria-label="Close panel" class="px-2 py-1 font-mono text-[11px] text-fg-muted hover:text-fg-strong bg-surface border border-line rounded-control">ESC</button>
+    </div>
+    <div class="flex-1 overflow-y-auto p-5">
+      <slot />
+    </div>
+  </div>
+</div>

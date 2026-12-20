@@ -1,0 +1,24 @@
+{{-- Reusable Zero-CLS Segmented Sub-Tab Bar (#1033, #1089) --}}
+<script client>
+const props = defineProps<{
+  tabs: Array<{ id: string, label: string, count?: number }>
+  active: string
+  onSelect: (id: string) => void
+}>()
+</script>
+
+<div role="tablist" aria-label="Section tabs" class="inline-flex flex-wrap gap-1 p-1 bg-surface/90 border border-line rounded-control select-none">
+  <template :for="tab in props.tabs" :key="tab.id">
+    <button
+      type="button"
+      role="tab"
+      :aria-selected="props.active === tab.id ? 'true' : 'false'"
+      @click="props.onSelect(tab.id)"
+      class="inline-flex gap-1.5 items-center px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      :class="props.active === tab.id ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'"
+    >
+      <span :text="tab.label"></span>
+      <span :show="tab.count !== undefined && tab.count > 0" class="px-1.5 py-0.25 font-mono text-[10px] tabular-nums text-fg-muted bg-surface rounded-pill" :text="String(tab.count ?? '')"></span>
+    </button>
+  </template>
+</div>

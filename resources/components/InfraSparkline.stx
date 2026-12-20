@@ -3,9 +3,18 @@ const props = defineProps<{
   label: string
   values: number[]
   tone?: 'amber' | 'emerald' | 'rose'
+  unit?: string
 }>()
 
+const hoveredIdx = state<number | null>(null)
 const maxVal = derived(() => Math.max(1, ...(props.values || [1])))
+const peakVal = derived(() => Math.max(0, ...(props.values || [0])))
+const activeVal = derived(() => {
+  const idx = hoveredIdx()
+  if (idx === null || !props.values?.length)
+    return null
+  return props.values[idx] ?? null
+})
 const barBg = derived(() => {
   if (props.tone === 'emerald')
     return '#059669'
@@ -16,10 +25,18 @@ const barBg = derived(() => {
 </script>
 
 <view class="gap-1.5">
-  <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400" :text="props.label"></text>
-  <view class="flex-row gap-1 items-end h-[28px]">
-    @foreach(props.values as v)
-      <view class="flex-1 rounded-t-sm" :style="'background-color: ' + barBg() + '; height: ' + Math.max(4, Math.round((v / maxVal()) * 28)) + 'px'"></view>
+  <view class="flex-row items-center justify-between">
+    <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400" :text="props.label"></text>
+    <text class="font-mono tabular-nums text-[10px] text-neutral-500 dark:text-neutral-400" :text="activeVal() !== null ? `${activeVal()}${props.unit || '%'}` : `Peak ${peakVal()}${props.unit || '%'}`"></text>
+  </view>
+  <view class="flex-row gap-1 items-end h-[28px]" @mouseleave="hoveredIdx.set(null)">
+    @foreach(props.values as v, idx)
+      <view
+        class="flex-1 rounded-t-sm transition-opacity"
+        @mouseenter="hoveredIdx.set({{ idx }})"
+        :title="`${props.label}: {{ v }}${props.unit || '%'}`"
+        :style="'background-color: ' + barBg() + '; opacity: ' + (hoveredIdx() === null || hoveredIdx() === {{ idx }} ? '1' : '0.45') + '; height: ' + Math.max(4, Math.round((v / maxVal()) * 28)) + 'px'"
+      ></view>
     @endforeach
   </view>
 </view>

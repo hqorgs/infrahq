@@ -27,6 +27,6 @@ const textClass = derived(() => {
 })
 </script>
 
-<view class="px-2 py-0.5 rounded-full" :class="toneClass()">
-  <text class="font-bold text-[10px] uppercase" :class="textClass()" :text="(props.value || '').replace(/_/g, ' ')"></text>
+<view class="items-center justify-center shrink-0 px-2 py-0.5 min-w-[58px] rounded-full" :class="toneClass()">
+  <text class="font-bold text-[10px] uppercase" :class="textClass()" :numberOfLines="1" :text="(props.value || '').replace(/_/g, ' ')"></text>
 </view>

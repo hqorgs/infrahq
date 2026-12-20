@@ -21,10 +21,11 @@ function launchApp(scheme: string): void {
 
 <view class="gap-2">
   <text class="px-1 font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">Cross-App HQ Switcher</text>
-  <view class="flex-row flex-wrap gap-1.5">
+  <view class="flex-row flex-wrap gap-2">
     @foreach(apps as app)
-      <a class="px-3 py-1.5 bg-white dark:bg-neutral-900 rounded-xl" @click="launchApp(app.scheme)">
-        <text class="font-semibold text-neutral-800 text-xs dark:text-neutral-100" :text="app.name"></text>
+      <a class="flex-row gap-2 items-center px-3 py-2 w-[48%] bg-white dark:bg-neutral-900 border border-stone-200/80 rounded-xl dark:border-neutral-800" @click="launchApp(app.scheme)">
+        <view class="shrink-0 h-[8px] w-[8px] rounded-full" :style="'background-color: ' + app.color"></view>
+        <text class="flex-1 font-semibold text-neutral-800 text-xs dark:text-neutral-100" :numberOfLines="1" :text="app.name"></text>
       </a>
     @endforeach
   </view>
