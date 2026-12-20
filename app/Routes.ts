@@ -15,4 +15,5 @@ export default {
   forge: { path: 'forge', prefix: 'api/forge' },
   round4: { path: 'round4', prefix: '' },
   vapor: { path: 'vapor', prefix: 'api/vapor' },
+  cloud: { path: 'cloud', prefix: 'api/cloud' },
 } satisfies Record<string, string | RouteDefinition>

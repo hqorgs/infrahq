@@ -36,6 +36,12 @@ const navActive = '/compare/laravel-cloud'
       </tbody>
     </table>
   </div>
+  <div class="p-5 bg-surface border border-line rounded-panel">
+    <p class="font-mono text-accent text-xs uppercase">Drop-In JSON:API 1.0 Compatible</p>
+    <p class="mt-1 text-fg-muted text-sm">Keep your existing Laravel Cloud CI scripts and SDKs while running on your own AWS, GCP, or Hetzner accounts:</p>
+    <pre class="overflow-x-auto mt-3 p-3 font-mono text-fg-strong text-xs bg-panel border border-line rounded-control">export LARAVEL_CLOUD_API_URL="https://infrahq.org/api/cloud"
+export LARAVEL_CLOUD_API_TOKEN="&lt;your-infrahq-token&gt;"</pre>
+  </div>
   <a href="/dashboard/deployments" class="self-start px-4 py-2 font-semibold text-accent-ink text-sm bg-accent-solid rounded-control">Launch Deployments Control Plane</a>
 </section>
 @endsection
