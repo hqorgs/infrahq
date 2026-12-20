@@ -65,6 +65,12 @@ async function named(path: string, name: string): Promise<any> {
 }
 
 /** A site, read where the API serves one. */
+/** Redirect rules are created without a body in reply, so they are found by where they send from. */
+async function redirectFrom(path: string, from: string): Promise<any> {
+  const listed = await forge('GET', `${path}/redirect-rules?page[size]=200`)
+  return listed.data.find((entry: any) => entry.attributes.from === from)
+}
+
 async function siteAttributes(path: string): Promise<any> {
   return (await forge('GET', org(`/sites/${path.split('/').pop()}`))).data.attributes
 }
@@ -137,6 +143,56 @@ describe('scripts for a linked server', () => {
     expect(php).toContain('root /home/shop/b.test/public;')
     expect(php).toContain('try_files $uri $uri/ /index.php?$query_string;')
     expect(php).toContain('fastcgi_pass unix:/var/run/php/php8.4-fpm.sock;')
+  })
+
+  it('writes one configuration for every name, certificate, redirect and protected path a site has', () => {
+    const site = { domain: 'a.test', user: 'forge', webDirectory: '/public', php: '8.4' }
+    const tls = { certificate: '/etc/nginx/ssl/a.test/7/server.crt', key: '/etc/nginx/ssl/a.test/7/server.key' }
+    const config = scripts.nginxConfig(site, {
+      domains: [{ name: 'a.test', www: 'from-www', tls }, { name: 'b.test' }, { name: 'c.test', www: 'to-www', wildcard: true }],
+      redirects: [{ from: '/old', to: '/new', type: 'permanent' }, { from: '^/blog/(.*)$', to: 'https://blog.a.test/$1', type: 'redirect' }],
+      protect: [{ name: 'Staff only', path: '/admin', file: '/etc/nginx/forge-auth/a.test/3' }],
+    })
+    // The names without a certificate share a server; www.c.test is the one served for c.test.
+    expect(config).toContain('    listen 80;\n    listen [::]:80;\n    server_name b.test www.c.test *.c.test;\n    root /home/forge/a.test/public;')
+    // The name with a certificate is served over HTTPS, and plain HTTP sends there.
+    expect(config).toContain('    server_name a.test www.a.test;\n    location ^~ /.well-known/acme-challenge/ { root /home/forge/a.test/public; default_type text/plain; }\n    location / { return 301 https://a.test$request_uri; }')
+    expect(config).toContain('    listen 443 ssl http2;\n    listen [::]:443 ssl http2;\n    ssl_certificate /etc/nginx/ssl/a.test/7/server.crt;\n    ssl_certificate_key /etc/nginx/ssl/a.test/7/server.key;\n    ssl_protocols TLSv1.2 TLSv1.3;\n    server_name a.test;')
+    expect(config).toContain('    server_name www.a.test;\n    return 301 https://a.test$request_uri;')
+    expect(config).toContain('    rewrite ^/old /new permanent;\n    rewrite ^/blog/(.*)$ https://blog.a.test/$1 redirect;')
+    expect(config).toContain('    location /admin {\n        auth_basic "Staff only";\n        auth_basic_user_file /etc/nginx/forge-auth/a.test/3;\n        try_files $uri $uri/ /index.php?$query_string;\n    }')
+    // Logs keep the name the site was made with.
+    expect(config).toContain('access_log /var/log/nginx/a.test-access.log;')
+    // Every server opened is closed.
+    expect(config.match(/^server \{$/gm)!.length).toBe(config.match(/^\}$/gm)!.length)
+
+    const whole = scripts.nginxConfig(site, { protect: [{ name: 'x"; evil', path: null, file: '/etc/nginx/forge-auth/a.test/4' }] })
+    expect(whole).toContain('    auth_basic "Restricted";\n    auth_basic_user_file /etc/nginx/forge-auth/a.test/4;\n    location ^~ /.well-known/acme-challenge/ { auth_basic off; }')
+
+    expect(() => scripts.nginxConfig(site, { redirects: [{ from: '/a', to: '/b; } server { listen 81', type: 'redirect' }] })).toThrow('Refusing to run')
+    expect(() => scripts.nginxConfig(site, { redirects: [{ from: '/a {', to: '/b', type: 'redirect' }] })).toThrow('Refusing to run')
+    expect(() => scripts.nginxConfig(site, { protect: [{ path: '/admin { }', file: '/etc/nginx/forge-auth/a.test/3' }] })).toThrow('Refusing to run')
+    expect(() => scripts.nginxConfig(site, { domains: [{ name: 'a.test', tls: { certificate: '/etc/x; include /etc/shadow', key: '/k' } }] })).toThrow('Refusing to run')
+    expect(() => scripts.nginxConfig(site, { domains: [{ name: 'a.test evil.test' }] })).toThrow('Refusing to run')
+  })
+
+  it('hashes passwords on the server and checks a key against its certificate', () => {
+    const files = scripts.passwordFiles('a.test', [{ file: '/etc/nginx/forge-auth/a.test/3', credentials: [{ username: 'ada', password: 's3cret\'"$(id)' }] }])
+    expect(files).not.toContain('s3cret')
+    expect(files).toContain(`printf '%s:%s\\n' 'ada' "$(printf %s '${Buffer.from('s3cret\'"$(id)').toString('base64')}' | base64 -d | openssl passwd -6 -stdin)" >> /etc/nginx/forge-auth/a.test/3.next`)
+    // Files of rules that no longer exist are removed.
+    expect(files).toContain('find /etc/nginx/forge-auth/a.test -maxdepth 1 -type f ! -name \'3\' -delete')
+    expect(() => scripts.passwordFiles('a.test', [{ file: '/etc/passwd', credentials: [] }])).toThrow('not one of this site\'s')
+    expect(() => scripts.passwordFiles('a.test', [{ file: '/etc/nginx/forge-auth/a.test/3', credentials: [{ username: 'a:b', password: 'x' }] }])).toThrow('Refusing to run')
+
+    const install = scripts.installCertificate('a.test', 7, '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----', '-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----')
+    expect(install).not.toContain('MIIE')
+    expect(install).toContain('chmod 600 \'/etc/nginx/ssl/a.test/7/server.key\'')
+    expect(install).toContain('if [ "$of_certificate" != "$of_key" ]; then\n  rm -rf /etc/nginx/ssl/a.test/7\n  echo "The key is not the key of this certificate."\n  exit 1')
+    const obtain = scripts.letsEncrypt({ domain: 'a.test', user: 'forge', webDirectory: '/public', php: null }, ['a.test', 'www.a.test'], { keyType: 'rsa' })
+    expect(obtain).toContain('certbot certonly --webroot -w \'/home/forge/a.test/public\' --cert-name a.test -d a.test -d www.a.test')
+    expect(obtain).toContain('--key-type rsa')
+    expect(() => scripts.letsEncrypt({ domain: 'a.test', user: 'forge', webDirectory: '/', php: null }, ['a.test; reboot'])).toThrow('Refusing to run')
   })
 
   it('refuses a firewall rule that would deny SSH to everyone', () => {
@@ -578,5 +634,141 @@ describe('linked servers', () => {
     await remoteSettled()
     expect((await forge('POST', `${base}/firewall-rules`, { name: 'One more', port: '30000', type: 'allow' })).status).toBe(202)
     await remoteSettled()
+  })
+
+  it('serves a site under every name it has, and keeps its directory when another becomes primary', async () => {
+    const { base } = await linkedServer()
+    const path = await linkedSite(base, { name: 'shop.example.com' })
+    runs.length = 0
+    const alias = await forge('POST', `${path}/domains`, { name: 'shop.example.org', www_redirect_type: 'from-www', allow_wildcard_subdomains: false })
+    expect(alias.status).toBeLessThan(300)
+    await remoteSettled()
+    expect(decoded(runs[0]!.script)).toContain('server_name shop.example.com shop.example.org;')
+    expect(decoded(runs[0]!.script)).toContain('server_name www.shop.example.org;\n    return 301 $scheme://shop.example.org$request_uri;')
+    expect((await forge('GET', `${path}/nginx`)).data.attributes.content).toContain('server_name shop.example.com shop.example.org;')
+
+    runs.length = 0
+    expect((await forge('POST', `${path}/domains/${alias.data.id}/actions`, { action: 'mark-as-primary' })).status).toBeLessThan(300)
+    await remoteSettled()
+    // Still the same directory and the same file: only the site's name changed.
+    expect(runs[0]!.script).toContain('/etc/nginx/sites-available/shop.example.com')
+    expect(decoded(runs[0]!.script)).toContain('root /home/forge/shop.example.com;')
+    runs.length = 0
+    await forge('POST', `${path}/deployments`)
+    await remoteSettled()
+    expect(runs[0]!.script).toContain('/home/forge/shop.example.com')
+
+    runs.length = 0
+    expect((await forge('DELETE', `${path}/domains/${(await named(`${path}/domains`, 'shop.example.com')).id}`)).status).toBeLessThan(300)
+    await remoteSettled()
+    expect(decoded(runs[0]!.script)).toContain('server_name shop.example.org;')
+    expect(decoded(runs[0]!.script)).not.toContain('server_name shop.example.com')
+  })
+
+  it('puts redirect rules and password protection into the site\'s configuration', async () => {
+    const { base } = await linkedServer()
+    const path = await linkedSite(base)
+    runs.length = 0
+    let held = (): void => {}
+    answer = () => new Promise(resolve => void (held = () => resolve({})))
+    expect((await forge('POST', `${path}/redirect-rules`, { from: '/old', to: '/new', type: 'permanent' })).status).toBe(202)
+    const rule = await redirectFrom(path, '/old')
+    expect(rule.attributes.status).toBe('installing')
+    held()
+    await remoteSettled()
+    expect(decoded(runs[0]!.script)).toContain('rewrite ^/old /new permanent;')
+    expect((await forge('GET', `${path}/redirect-rules/${rule.id}`)).data.attributes.status).toBe('installed')
+
+    // A rule nginx will not take fails, and the site keeps the configuration that works.
+    const before = (await forge('GET', `${path}/nginx`)).data.attributes.content
+    answer = () => ({ ok: false, exitCode: 1, output: 'nginx refused the configuration; the previous one is still in place.' })
+    await forge('POST', `${path}/redirect-rules`, { from: '/(unclosed', to: '/x', type: 'redirect' })
+    await remoteSettled()
+    const bad = await redirectFrom(path, '/(unclosed')
+    expect(bad.attributes.status).toBe('failed')
+    expect((await forge('GET', `${path}/nginx`)).data.attributes.content).toBe(before)
+    answer = () => ({})
+    await forge('DELETE', `${path}/redirect-rules/${bad.id}`)
+    await remoteSettled()
+
+    runs.length = 0
+    const guarded = await forge('POST', `${path}/security-rules`, { name: 'Staff', path: '/admin', credentials: [{ username: 'ada', password: 'correct horse' }] })
+    expect(guarded.status).toBeLessThan(300)
+    await remoteSettled()
+    const sent = decoded(runs[0]!.script)
+    expect(runs[0]!.script).not.toContain('correct horse')
+    expect(sent).toMatch(/auth_basic_user_file \/etc\/nginx\/forge-auth\/site-\d+\.example\.com\/\d+;/)
+    expect(sent).toContain('location /admin {\n        auth_basic "Staff";')
+    expect(sent).toContain('rewrite ^/old /new permanent;')
+    expect(runs[0]!.script).toContain('openssl passwd -6 -stdin')
+
+    runs.length = 0
+    await forge('DELETE', `${path}/security-rules/${guarded.data.id}`)
+    await remoteSettled()
+    expect(decoded(runs[0]!.script)).not.toContain('auth_basic')
+  })
+
+  it('installs a certificate, serves the site over HTTPS, and never names one the server does not have', async () => {
+    const { base } = await linkedServer()
+    const path = await linkedSite(base, { name: 'secure.example.com' })
+    const domain = await named(`${path}/domains`, 'secure.example.com')
+    const certificates = `${path}/domains/${domain.id}/certificates`
+    const pem = '-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIU\n-----END CERTIFICATE-----'
+    const key = '-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49\n-----END PRIVATE KEY-----'
+
+    // The key is not this certificate's: it fails, and nginx is never told about it.
+    runs.length = 0
+    answer = script => script.includes('server.crt') && script.includes('of_key=')
+      ? { ok: false, exitCode: 1, output: 'The key is not the key of this certificate.' }
+      : {}
+    const wrong = await forge('POST', certificates, { type: 'existing', existing: { certificate: pem, key }, enable: true })
+    expect(wrong.status).toBeLessThan(300)
+    expect(wrong.data.attributes.status).toBe('installing')
+    await remoteSettled()
+    expect((await forge('GET', `${certificates}/${wrong.data.id}`)).data.attributes.status).toBe('failed')
+    expect(runs).toHaveLength(2)
+    expect(decoded(runs[1]!.script)).not.toContain('listen 443')
+
+    runs.length = 0
+    answer = script => script.includes('of_key=') ? { output: 'FORGE_CERTIFICATE_EXPIRES=Mar  1 12:00:00 2027 GMT\nCertificate installed for secure.example.com.' } : {}
+    const good = await forge('POST', certificates, { type: 'existing', existing: { certificate: pem, key }, enable: true })
+    await remoteSettled()
+    const installed = (await forge('GET', `${certificates}/${good.data.id}`)).data.attributes
+    expect(installed).toMatchObject({ status: 'installed', active: true })
+    expect(runs[0]!.script).not.toContain('MIGHAgEAMBMGByqGSM49')
+    const served = decoded(runs.at(-1)!.script)
+    expect(served).toContain(`ssl_certificate /etc/nginx/ssl/secure.example.com/${good.data.id}/server.crt;`)
+    expect(served).toContain('location / { return 301 https://secure.example.com$request_uri; }')
+
+    // Deactivated: back to plain HTTP. Removed: its files go after nginx has let go of them.
+    runs.length = 0
+    await forge('POST', `${certificates}/${good.data.id}/actions`, { action: 'disable' })
+    await remoteSettled()
+    expect(decoded(runs[0]!.script)).not.toContain('listen 443')
+    runs.length = 0
+    await forge('DELETE', `${certificates}/${good.data.id}`)
+    await remoteSettled()
+    expect(runs.map(run => run.script.includes('sites-available') ? 'nginx' : run.script.includes(`rm -rf /etc/nginx/ssl/secure.example.com/${good.data.id}`) ? 'files' : '?')).toEqual(['nginx', 'files'])
+
+    runs.length = 0
+    const managed = await forge('POST', certificates, { type: 'letsencrypt', letsencrypt: { verification_method: 'http-01', key_type: 'ecdsa' }, enable: true })
+    await remoteSettled()
+    expect(runs[0]!.script).toContain('certbot certonly --webroot -w \'/home/forge/secure.example.com\' --cert-name secure.example.com -d secure.example.com')
+    expect(decoded(runs[1]!.script)).toContain('ssl_certificate /etc/letsencrypt/live/secure.example.com/fullchain.pem;')
+    expect((await forge('GET', `${certificates}/${managed.data.id}`)).data.attributes.status).toBe('installed')
+  })
+
+  it('leaves a configuration someone edited by hand alone, and says so', async () => {
+    const { base } = await linkedServer()
+    const path = await linkedSite(base)
+    await forge('PUT', `${path}/nginx`, { config: 'server { listen 80; server_name mine.test; }' })
+    await remoteSettled()
+    runs.length = 0
+    answer = script => script.includes('edited by hand') ? { ok: false, exitCode: 1, output: 'left as it is' } : {}
+    await forge('POST', `${path}/redirect-rules`, { from: '/a', to: '/b', type: 'redirect' })
+    await remoteSettled()
+    expect(runs[0]!.script).toContain('was edited by hand, so it was left as it is')
+    expect((await redirectFrom(path, '/a')).attributes.status).toBe('failed')
+    expect((await forge('GET', `${path}/nginx`)).data.attributes.content).toBe('server { listen 80; server_name mine.test; }')
   })
 })
