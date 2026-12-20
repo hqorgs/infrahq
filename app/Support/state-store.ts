@@ -322,6 +322,8 @@ export interface ApiTokenRecord {
   tokenHash: string
   role: string
   scopes: string[]
+  allowedProjects?: string[]
+  allowedCidrs?: string[]
   expiresAt?: string
   revokedAt?: string
   createdAt: string
@@ -399,7 +401,41 @@ function getDb(): Database {
 
   dbInstance = db
   activeDbPath = dbPath
+  stmtCache.clear()
   return db
+}
+
+const stmtCache = new Map<string, ReturnType<Database['prepare']>>()
+
+/**
+ * Memoized SQLite prepared statement cache per active DB connection (#1025).
+ */
+export function cachedPrepare(sql: string) {
+  const db = getDb()
+  let stmt = stmtCache.get(sql)
+  if (!stmt) {
+    stmt = db.prepare(sql)
+    if (stmtCache.size > 256)
+      stmtCache.clear()
+    stmtCache.set(sql, stmt)
+  }
+  return stmt
+}
+
+/**
+ * Periodic SQLite WAL checkpoint & query-planner optimization for self-hosted installs (#1022).
+ */
+export function runSqliteMaintenanceCheckpoint(): { ok: boolean, walCheckpointed: boolean, pageCount: number } {
+  const db = getDb()
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);')
+    db.exec('PRAGMA optimize;')
+    const row = db.query('PRAGMA page_count;').get() as { page_count?: number } | null
+    return { ok: true, walCheckpointed: true, pageCount: Number(row?.page_count || 0) }
+  }
+  catch {
+    return { ok: false, walCheckpointed: false, pageCount: 0 }
+  }
 }
 
 function ensureColumnMigrations(db: Database): void {
@@ -423,10 +459,59 @@ function ensureColumnMigrations(db: Database): void {
   safeAlter(`ALTER TABLE audit_logs ADD COLUMN prev_hash TEXT NOT NULL DEFAULT 'GENESIS'`)
   safeAlter(`ALTER TABLE audit_logs ADD COLUMN entry_hash TEXT NOT NULL DEFAULT ''`)
   safeAlter(`ALTER TABLE api_tokens ADD COLUMN last_used_at TEXT`)
+  safeAlter(`ALTER TABLE api_tokens ADD COLUMN allowed_projects_json TEXT DEFAULT '[]'`)
+  safeAlter(`ALTER TABLE api_tokens ADD COLUMN allowed_cidrs_json TEXT DEFAULT '[]'`)
   safeAlter(`ALTER TABLE environments ADD COLUMN require_approval INTEGER NOT NULL DEFAULT 0`)
   // Databases that created forge_records before these two indexes existed.
   safeAlter(`CREATE INDEX IF NOT EXISTS "forge_records_kind_idx" ON "forge_records" ("team_id", "kind")`)
   safeAlter(`CREATE INDEX IF NOT EXISTS "forge_records_server_idx" ON "forge_records" ("team_id", "kind", "server_id")`)
+}
+
+let txDepth = 0
+
+/**
+ * Re-entrant atomic SQLite IMMEDIATE transaction wrapper (#881, #974).
+ * Prevents concurrent read-modify-write lost updates across compat layers and parallel API mutations.
+ */
+export function withStateTransaction<T>(fn: () => T): T {
+  const db = getDb()
+  if (txDepth > 0) {
+    return fn()
+  }
+  txDepth++
+  db.exec('BEGIN IMMEDIATE;')
+  try {
+    const result = fn()
+    db.exec('COMMIT;')
+    return result
+  }
+  catch (err) {
+    try {
+      db.exec('ROLLBACK;')
+    }
+    catch {}
+    throw err
+  }
+  finally {
+    txDepth--
+  }
+}
+
+export function listAllTeamIds(): string[] {
+  const db = getDb()
+  const rows = db.query(`
+    SELECT DISTINCT team_id FROM (
+      SELECT id AS team_id FROM teams
+      UNION SELECT team_id FROM cloud_accounts
+      UNION SELECT team_id FROM projects
+      UNION SELECT team_id FROM servers
+    )
+    WHERE team_id IS NOT NULL AND team_id != ''
+  `).all() as Array<{ team_id: string }>
+  const ids = rows.map(r => r.team_id)
+  if (!ids.includes('team-default'))
+    ids.unshift('team-default')
+  return ids
 }
 
 function seedDefaultWorkspaceData(db: Database): void {
@@ -812,6 +897,16 @@ export function setOverride(namespace: string, key: string, value: string, teamI
     VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(team_id, namespace, item_key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
   `).run(teamId, namespace, key, value, new Date().toISOString())
+}
+
+export function getOverrideValue(namespace: string, key: string, teamId = 'team-default'): string | null {
+  const row = getDb().query('SELECT value FROM kv_overrides WHERE team_id = ? AND namespace = ? AND item_key = ?').get(teamId, namespace, key) as { value: string } | null
+  return row ? row.value : null
+}
+
+export function deleteOverride(namespace: string, key: string, teamId = 'team-default'): boolean {
+  const res = getDb().prepare('DELETE FROM kv_overrides WHERE team_id = ? AND namespace = ? AND item_key = ?').run(teamId, namespace, key)
+  return res.changes > 0
 }
 
 export function getBudgetSettings(teamId = 'team-default'): BudgetSettings {
@@ -1740,8 +1835,20 @@ export function touchApiTokenLastUsed(id: string): void {
 }
 
 export function insertApiToken(t: ApiTokenRecord): void {
-  getDb().prepare('INSERT INTO api_tokens (id, team_id, label, token_hash, role, scopes_json, expires_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(t.id, t.teamId, t.label, t.tokenHash, t.role, JSON.stringify(t.scopes), t.expiresAt || null, t.revokedAt || null, t.createdAt)
+  getDb().prepare('INSERT INTO api_tokens (id, team_id, label, token_hash, role, scopes_json, allowed_projects_json, allowed_cidrs_json, expires_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(
+      t.id,
+      t.teamId,
+      t.label,
+      t.tokenHash,
+      t.role,
+      JSON.stringify(t.scopes),
+      JSON.stringify(t.allowedProjects || []),
+      JSON.stringify(t.allowedCidrs || []),
+      t.expiresAt || null,
+      t.revokedAt || null,
+      t.createdAt,
+    )
 }
 
 export function findApiTokenByHash(tokenHash: string): ApiTokenRecord | null {
@@ -1755,6 +1862,8 @@ export function findApiTokenByHash(tokenHash: string): ApiTokenRecord | null {
     tokenHash: r.token_hash,
     role: r.role,
     scopes: JSON.parse(r.scopes_json || '["*"]'),
+    allowedProjects: JSON.parse(r.allowed_projects_json || '[]'),
+    allowedCidrs: JSON.parse(r.allowed_cidrs_json || '[]'),
     expiresAt: r.expires_at || undefined,
     revokedAt: r.revoked_at || undefined,
     createdAt: r.created_at,
@@ -1762,13 +1871,15 @@ export function findApiTokenByHash(tokenHash: string): ApiTokenRecord | null {
 }
 
 export function listApiTokens(teamId = 'team-default'): Omit<ApiTokenRecord, 'tokenHash'>[] {
-  const rows = getDb().query('SELECT id, team_id, label, role, scopes_json, expires_at, revoked_at, created_at FROM api_tokens WHERE team_id = ? ORDER BY created_at DESC').all(teamId) as any[]
+  const rows = getDb().query('SELECT id, team_id, label, role, scopes_json, allowed_projects_json, allowed_cidrs_json, expires_at, revoked_at, created_at FROM api_tokens WHERE team_id = ? ORDER BY created_at DESC').all(teamId) as any[]
   return rows.map(r => ({
     id: r.id,
     teamId: r.team_id,
     label: r.label,
     role: r.role,
     scopes: JSON.parse(r.scopes_json || '["*"]'),
+    allowedProjects: JSON.parse(r.allowed_projects_json || '[]'),
+    allowedCidrs: JSON.parse(r.allowed_cidrs_json || '[]'),
     expiresAt: r.expires_at || undefined,
     revokedAt: r.revoked_at || undefined,
     createdAt: r.created_at,

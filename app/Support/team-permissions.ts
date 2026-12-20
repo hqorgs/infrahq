@@ -20,6 +20,67 @@ export interface AuthContext {
   role: InfraRole
   authMethod: 'session' | 'api-token' | 'oidc' | 'local-dev'
   scopes: string[]
+  allowedProjects?: string[]
+  allowedCidrs?: string[]
+}
+
+export const FINE_GRAINED_TOKEN_SCOPES = [
+  '*',
+  'deploys:read',
+  'deploys:write',
+  'vapor:read',
+  'vapor:deploy',
+  'cloud:read',
+  'cloud:write',
+  'forge:read',
+  'forge:write',
+  'vercel:write',
+  'netlify:write',
+  'secrets:read',
+  'secrets:write',
+  'servers:ssh',
+  'billing:read',
+  'audit:read',
+] as const
+
+export function hasTokenScope(ctx: AuthContext, requiredScope?: string): boolean {
+  if (!requiredScope)
+    return true
+  if (ctx.scopes.includes('*'))
+    return true
+  if (ctx.scopes.includes(requiredScope))
+    return true
+  const prefix = requiredScope.split(':')[0]
+  return Boolean(prefix && ctx.scopes.includes(`${prefix}:*`))
+}
+
+function ipMatchesAllowedCidrs(clientIp: string, allowedCidrs: string[]): boolean {
+  if (!allowedCidrs.length)
+    return true
+  const ip = clientIp.trim()
+  if (!ip)
+    return false
+  for (const cidr of allowedCidrs) {
+    const clean = cidr.trim()
+    if (!clean)
+      continue
+    if (clean === '0.0.0.0/0' || clean === '::/0' || clean === ip)
+      return true
+    if (clean.includes('/')) {
+      const [base, maskStr] = clean.split('/')
+      const mask = Number(maskStr)
+      const ipParts = ip.split('.').map(Number)
+      const baseParts = (base || '').split('.').map(Number)
+      if (ipParts.length === 4 && baseParts.length === 4 && mask >= 0 && mask <= 32) {
+        const ipInt = ((ipParts[0]! << 24) | (ipParts[1]! << 16) | (ipParts[2]! << 8) | ipParts[3]!) >>> 0
+        const baseInt = ((baseParts[0]! << 24) | (baseParts[1]! << 16) | (baseParts[2]! << 8) | baseParts[3]!) >>> 0
+        const maskInt = mask === 0 ? 0 : (~0 << (32 - mask)) >>> 0
+        if ((ipInt & maskInt) === (baseInt & maskInt))
+          return true
+      }
+    }
+  }
+  return false
 }
 
 export const ROLE_RANK: Record<InfraRole, number> = {
@@ -223,6 +284,8 @@ export function resolveAuthContext(request: any): AuthContext | null {
       role,
       authMethod: 'api-token',
       scopes: record.scopes,
+      allowedProjects: record.allowedProjects || [],
+      allowedCidrs: record.allowedCidrs || [],
     }
   }
 
@@ -306,6 +369,7 @@ export function resolveAuthContext(request: any): AuthContext | null {
 export function authorizeRequest(
   request: any,
   permission: InfraPermission,
+  options?: { requiredScope?: string, projectId?: string },
 ): { ok: true, ctx: AuthContext } | { ok: false, status: 401 | 403, error: string } {
   const ctx = resolveAuthContext(request)
   if (!ctx || !ctx.authenticated) {
@@ -313,6 +377,25 @@ export function authorizeRequest(
       ok: false,
       status: 401,
       error: 'Authentication required. Sign in or provide a valid Bearer API token.',
+    }
+  }
+
+  if (ctx.allowedCidrs && ctx.allowedCidrs.length > 0) {
+    const clientIp = (readRequestHeader(request, 'x-forwarded-for').split(',')[0] || readRequestHeader(request, 'x-real-ip') || '').trim()
+    if (!ipMatchesAllowedCidrs(clientIp, ctx.allowedCidrs)) {
+      return {
+        ok: false,
+        status: 403,
+        error: `Forbidden: request IP "${clientIp || 'unknown'}" is not in API token allowlist.`,
+      }
+    }
+  }
+
+  if (options?.projectId && ctx.allowedProjects && ctx.allowedProjects.length > 0 && !ctx.allowedProjects.includes(options.projectId)) {
+    return {
+      ok: false,
+      status: 403,
+      error: `Forbidden: API token is not permitted to access project "${options.projectId}".`,
     }
   }
 
@@ -324,7 +407,15 @@ export function authorizeRequest(
     }
   }
 
-  if (!ctx.scopes.includes('*') && !ctx.scopes.includes(permission)) {
+  if (options?.requiredScope && !hasTokenScope(ctx, options.requiredScope) && !ctx.scopes.includes(permission)) {
+    return {
+      ok: false,
+      status: 403,
+      error: `Forbidden: API token lacks required scope "${options.requiredScope}"`,
+    }
+  }
+
+  if (!options?.requiredScope && !ctx.scopes.includes('*') && !ctx.scopes.includes(permission)) {
     return {
       ok: false,
       status: 403,
