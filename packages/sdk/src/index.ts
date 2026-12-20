@@ -11,32 +11,41 @@ export interface InfraHqClientOptions {
 
 export class InfraHqClient {
   private readonly baseUrl: string
-  private readonly apiKey: string
-  private readonly fetchImpl: typeof fetch
+  // Private fields: kept out of JSON.stringify and console.log.
+  readonly #apiKey: string
+  readonly #fetchImpl: typeof fetch
 
   constructor(options: InfraHqClientOptions) {
     this.baseUrl = (options.baseUrl || 'https://infrahq.org').replace(/\/+$/, '')
-    this.apiKey = options.apiKey
-    this.fetchImpl = options.fetchImpl || fetch
+    this.#apiKey = options.apiKey
+    this.#fetchImpl = options.fetchImpl || fetch
   }
 
   async request<T = any>(
     path: string,
     init: { method?: string, body?: unknown, idempotencyKey?: string } = {},
   ): Promise<T> {
-    const res = await this.fetchImpl(`${this.baseUrl}${path.startsWith('/') ? path : `/${path}`}`, {
+    const res = await this.#fetchImpl(`${this.baseUrl}${path.startsWith('/') ? path : `/${path}`}`, {
       method: init.method || 'GET',
       headers: {
-        authorization: `Bearer ${this.apiKey}`,
+        authorization: `Bearer ${this.#apiKey}`,
         'content-type': 'application/json',
         ...(init.idempotencyKey ? { 'idempotency-key': init.idempotencyKey } : {}),
       },
       ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
     })
-    const data = await res.json()
+    // An empty answer, or a proxy's HTML page, is not JSON; the status still says what happened.
+    const text = await res.text()
+    let data: any = null
+    try {
+      data = text ? JSON.parse(text) : null
+    }
+    catch {
+      data = null
+    }
     if (!res.ok)
-      throw new Error((data as any)?.error || `InfraHQ HTTP ${res.status}`)
-    return data as T
+      throw Object.assign(new Error(data?.error || data?.message || `InfraHQ HTTP ${res.status}`), { status: res.status, body: text })
+    return (data ?? text) as T
   }
 
   getOverview() {
@@ -87,10 +96,14 @@ export function verifyStandardWebhookV2Signature(input: {
   const expected = createHmac('sha256', input.secret)
     .update(`${input.webhookId}.${input.webhookTimestamp}.${input.rawBody}`)
     .digest('base64')
-  const provided = input.webhookSignature.slice(3).trim()
-  if (provided.length !== expected.length)
+  const provided = Buffer.from(input.webhookSignature.slice(3).trim())
+  const wanted = Buffer.from(expected)
+  // Compared as bytes: a signature with a character outside ASCII is as many
+  // characters long as the right one and more bytes, which timingSafeEqual
+  // throws on rather than answering false.
+  if (provided.length !== wanted.length)
     return false
-  return timingSafeEqual(Buffer.from(provided), Buffer.from(expected))
+  return timingSafeEqual(provided, wanted)
 }
 
 /**

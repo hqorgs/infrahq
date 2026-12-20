@@ -6,7 +6,7 @@
  */
 
 /** A `fetch`, or anything that answers like one. */
-export type ForgeFetch = (url: string, init: { method: string, headers: Record<string, string>, body?: string }) => Promise<Response>
+export type ForgeFetch = (url: string, init: { method: string, headers: Record<string, string>, body?: string, redirect?: 'manual' }) => Promise<Response>
 
 export interface ForgeOptions {
   /** Where the API lives. Ends up with one trailing slash. */
@@ -15,6 +15,20 @@ export interface ForgeOptions {
 }
 
 export const DEFAULT_BASE_URL = 'https://infrahq.org/api/forge/'
+
+/**
+ * The HTTP status and body of a failed request, on every error the SDK
+ * throws for one, so a caller can tell a 401 from a 502 without parsing a
+ * message.
+ */
+export interface ResponseError extends Error {
+  status?: number
+  body?: string
+}
+
+function withResponse<T extends Error>(error: T, response: Response, body: string): T & ResponseError {
+  return Object.assign(error, { status: response.status, body })
+}
 
 export class ValidationException extends Error {
   constructor(public errorBag: any) {
@@ -140,14 +154,17 @@ export class Resource {
   relationships: Record<string, any> = {}
   links: Record<string, any> = {}
   /** The response's `included` list. Read it through included(). */
-  protected includedResources: any[]
-  protected forge: any;
+  // Declared only: set in the constructor as properties JSON never sees.
+  protected declare includedResources: any[]
+  protected declare forge: any;
   [property: string]: any
 
   constructor(attributes: Record<string, any> = {}, forge: any = null, included: any[] = []) {
     this.attributes = isMap(attributes) ? attributes : {}
-    this.forge = forge
-    this.includedResources = included
+    // Not enumerable: the client holds the API token, and a resource handed
+    // to JSON.stringify, console.log or a response must not carry it along.
+    Object.defineProperty(this, 'forge', { value: forge, writable: true, enumerable: false, configurable: true })
+    Object.defineProperty(this, 'includedResources', { value: included, writable: true, enumerable: false, configurable: true })
     const props = propsOf(this.constructor)
     for (const name in props) {
       const [type, fallback] = props[name]!
@@ -314,7 +331,8 @@ const INSTALLED_KEYS: Record<string, string> = {
 }
 
 export class ForgeHttp {
-  protected apiKey = ''
+  // A private field: never enumerated, never serialised, never logged.
+  #apiKey = ''
   protected fetchImpl: ForgeFetch = (url, init) => fetch(url, init)
   baseUrl = DEFAULT_BASE_URL
   /** Seconds the create-and-wait methods poll for. */
@@ -325,7 +343,7 @@ export class ForgeHttp {
   }
 
   setApiKey(apiKey: string, client: ForgeOptions | ForgeFetch | null = null): this {
-    this.apiKey = apiKey
+    this.#apiKey = apiKey
     const options = typeof client === 'function' ? { fetch: client } : client
     if (options?.fetch)
       this.fetchImpl = options.fetch
@@ -366,17 +384,24 @@ export class ForgeHttp {
   /** The decoded body; `null` when there is none, the text when it is not JSON. */
   async request(verb: string, uri: string, payload: Record<string, any> = {}, query: Record<string, any> = {}): Promise<any> {
     const headers: Record<string, string> = {
-      'Authorization': `Bearer ${this.apiKey}`,
+      'Authorization': `Bearer ${this.#apiKey}`,
       'Accept': 'application/vnd.api+json',
       'Content-Type': 'application/vnd.api+json',
       'User-Agent': 'InfraHQ Forge JS/1.0',
     }
     const search = isEmpty(query) ? '' : buildQuery(query)
+    // A redirect is not followed: fetch drops the token on the way to
+    // another host and turns a POST into a GET, so the request would fail
+    // with a misleading answer. Saying where it was sent is more use.
     const response = await this.fetchImpl(
       `${this.baseUrl}${uri}${search ? `?${search}` : ''}`,
-      isEmpty(payload) ? { method: verb, headers } : { method: verb, headers, body: JSON.stringify(payload) },
+      isEmpty(payload) ? { method: verb, headers, redirect: 'manual' } : { method: verb, headers, body: JSON.stringify(payload), redirect: 'manual' },
     )
     const body = await response.text()
+    if (response.status >= 300 && response.status <= 399) {
+      const location = response.headers.get('location')
+      throw withResponse(new Error(`The API answered with a redirect${location ? ` to ${location}` : ''}. Use that address as the base URL.`), response, body)
+    }
     if (response.status < 200 || response.status > 299)
       this.handleRequestError(response, body)
     if (body === '')
@@ -396,19 +421,19 @@ export class ForgeHttp {
         errors = JSON.parse(body)
       }
       catch {}
-      throw new ValidationException(errors)
+      throw withResponse(new ValidationException(errors), response, body)
     }
     if (response.status === 403)
-      throw new ForbiddenException(body)
+      throw withResponse(new ForbiddenException(body), response, body)
     if (response.status === 404)
-      throw new NotFoundException()
+      throw withResponse(new NotFoundException(), response, body)
     if (response.status === 400)
-      throw new FailedActionException(body)
+      throw withResponse(new FailedActionException(body), response, body)
     if (response.status === 429) {
       const reset = response.headers.get('x-ratelimit-reset')
-      throw new RateLimitExceededException(reset === null ? null : Math.trunc(Number(reset)))
+      throw withResponse(new RateLimitExceededException(reset === null ? null : Math.trunc(Number(reset))), response, body)
     }
-    throw new Error(body)
+    throw withResponse(new Error(body || `The request failed with status ${response.status}.`), response, body)
   }
 
   /** Call until it answers with something truthy, or `timeout` seconds pass. */
