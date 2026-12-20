@@ -22,6 +22,8 @@ import { contextList, recordEvent, serverOf, siteById, siteOf } from '../context
 import { idParam } from '../engine'
 import { invalidField, notFound } from '../http'
 import { on } from '../registry'
+import { act, readRemote } from '../remote'
+import * as scripts from '../remote-scripts'
 import { deleteRecord, findRecord, handlesFor, insertRecord, timestamp, updateRecord } from '../store'
 import { isCron, nextRun } from './schedule'
 
@@ -117,7 +119,21 @@ on('POST @$/background-processes', (call) => {
       stopsignal: body.stopsignal ?? null,
     },
   })
-  recordEvent(call, server.id, `Creating background process ${daemon.name}.`, '', siteId)
+  act(call, server, `Creating background process ${daemon.name}.`, {
+    siteId,
+    script: () => scripts.addDaemon({
+      id: row.id,
+      user: daemon.user,
+      command: daemon.command,
+      directory: row.data.directory,
+      processes: daemon.replicas,
+      startsecs: row.data.startsecs,
+      stopwaitsecs: row.data.stopwaitsecs,
+      stopsignal: row.data.stopsignal,
+    }),
+    // Whether supervisor has it running, not whether it was asked to.
+    done: result => void upsertDaemon({ ...daemon, status: result.ok ? 'running' : 'failed', updatedAt: new Date().toISOString() }),
+  })
   return processItem(call, { id: row.id, row, daemon })
 })
 
@@ -135,14 +151,15 @@ on('DELETE @$/background-processes/{backgroundProcess}', (call) => {
   const process = processOf(call)
   deleteDaemon(process.daemon.id, call.org.teamId)
   deleteRecord(process.row)
-  recordEvent(call, process.row.serverId, `Removing background process ${process.daemon.name}.`)
+  act(call, serverOf(call), `Removing background process ${process.daemon.name}.`, { script: () => scripts.removeDaemon(process.id) })
 })
 
-on('GET @$/background-processes/{backgroundProcess}/log', (call) => {
+on('GET @$/background-processes/{backgroundProcess}/log', async (call) => {
   const process = processOf(call)
+  const live = await readRemote(serverOf(call), scripts.tail(scripts.daemonLog({ id: process.id, user: process.daemon.user })))
   return {
     id: process.id,
-    attrs: { content: process.row.data.log ?? '' },
+    attrs: { content: live ?? process.row.data.log ?? '' },
     self: `orgs/${call.org.slug}/servers/${process.row.serverId}/background-processes/${process.id}/log`,
   }
 })
@@ -168,7 +185,9 @@ on('POST @$/background-processes/{backgroundProcess}/actions', (call) => {
   else {
     updateRecord(process.row, { data: { log: '' } })
   }
-  recordEvent(call, process.row.serverId, `${action.text} background process ${process.daemon.name}.`)
+  act(call, serverOf(call), `${action.text} background process ${process.daemon.name}.`, {
+    script: () => scripts.daemonAction({ id: process.id, user: process.daemon.user }, call.body.action),
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -273,7 +292,10 @@ function jobRoutes(route: '@$' | '@$%') {
       siteId: siteId ?? 0,
       data: { user: body.user, frequency: body.frequency, grace_period: body.grace_period ?? null },
     })
-    recordEvent(call, server.id, `Creating scheduled job ${cron.name || cron.command}.`, '', siteId ?? 0)
+    act(call, server, `Creating scheduled job ${cron.name || cron.command}.`, {
+      siteId: siteId ?? 0,
+      script: () => scripts.addJob({ id: row.id, name: cron.name, user: body.user, schedule: cron.schedule, command: cron.command }),
+    })
     return jobItem({ id: row.id, row, cron }, base)
   })
 
@@ -286,15 +308,17 @@ function jobRoutes(route: '@$' | '@$%') {
     const { job } = find(call)
     deleteCronJob(job.cron.id, call.org.teamId)
     deleteRecord(job.row)
-    recordEvent(call, job.row.serverId, `Removing scheduled job ${job.cron.name || job.cron.command}.`, '', job.row.siteId)
+    act(call, target(call).server, `Removing scheduled job ${job.cron.name || job.cron.command}.`, { siteId: job.row.siteId, script: () => scripts.removeJob(job.id) })
   })
 
-  on(`GET ${route}/scheduled-jobs/{job}/output`, (call) => {
+  on(`GET ${route}/scheduled-jobs/{job}/output`, async (call) => {
     const { job, base } = find(call)
     const ran = job.cron.lastRunAt
+    // What the job last printed, where the server can be read.
+    const live = await readRemote(target(call).server, scripts.tail(scripts.jobLog({ id: job.id, user: job.row.data.user ?? 'forge' })))
     return {
       id: job.id,
-      attrs: { output: ran ? `Last run at ${ran} exited with code ${job.cron.lastExitCode ?? 0}.` : '' },
+      attrs: { output: live ?? (ran ? `Last run at ${ran} exited with code ${job.cron.lastExitCode ?? 0}.` : '') },
       self: `${base}/scheduled-jobs/${job.id}/output`,
     }
   })
