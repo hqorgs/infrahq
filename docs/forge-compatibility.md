@@ -37,6 +37,29 @@ curl https://your-infrahq.example/api/forge/orgs \
   it, or to `0` to turn it off. A limited request gets a 429 with `Retry-After` and
   `X-RateLimit-Reset`.
 
+### The API before organizations (v1)
+
+Forge's earlier API, the one `forge-sdk` 3 and `forge-cli` 1 speak, is served beside the current
+one at `/api/forge/v1`:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" https://<host>/api/forge/v1/servers
+# { "servers": [ { "id": 12, "name": "web-1", ... } ] }
+```
+
+- **Paths and names** are the old ones: `/servers/{id}/daemons`, `/jobs`, `/keys`, `/databases`,
+  `/backup-configs`, `/sites/{id}/env`, `/deployment/script`, `/deployment/deploy`,
+  `/deployment-history`, `/certificates/letsencrypt`, `/recipes/{id}/run`. `GET /api/forge/v1`
+  lists all 91.
+- **Responses** are plain JSON keyed by resource name, with whole lists and no pages. An
+  environment file, a deploy script, an Nginx config and a deploy log come back as text.
+- **One store.** Each v1 route is a translation in `app/Services/Compat/Forge/v1.ts` that hands
+  the request to the current operation, so a record has the same id in both, and permissions,
+  validation and the rate limit are the same code. A v1 call that the current API needs two
+  requests for counts as two against the limit.
+- **Not carried over:** paths the current API has no counterpart for, such as removing a site's
+  repository or the per-site worker endpoints. Use the current API for those.
+
 ### How it is built
 
 `app/Services/Compat/Forge/contract.json` is generated from Forge's OpenAPI document. The
@@ -151,6 +174,7 @@ that go through the real router:
 | `tests/forge/sdk-client.test.ts` | The client against the real API, and the SDK's retry tests by hand |
 | `tests/forge/cli-port.generated.test.ts` | 106 of the Forge CLI's tests, translated |
 | `tests/forge/cli.test.ts` | The CLI end to end against the real API |
+| `tests/forge/v1.test.ts` | Every v1 route through the real router, cross-checked against the current API |
 | `tests/forge/store.test.ts` | Paging in every scope, and that each list reads from an index |
 | `tests/forge/boot.test.ts` | The app booted from its own route registry on a real port, with authentication required, used over HTTP and by the `forge` binary |
 
