@@ -87,9 +87,13 @@ jobs:
 
     steps:
       # A fresh app has nowhere to deploy to, and a red X on day one is worse
-      # than no deploy, so every step below is gated on the two secrets that
+      # than no deploy, so every step below is gated on the secrets that
       # cannot be defaulted. Without them this finishes green with a notice
-      # saying exactly what to add.
+      # naming the ones still missing.
+      #
+      # The DNS token is one of them: config/cloud.ts puts the zone at
+      # Cloudflare, and a deploy that ships the release and then cannot
+      # reconcile its records fails after the cutover, not before it.
       #
       # Checked here rather than in `if:` on the job, because a job-level
       # condition cannot read `secrets`.
@@ -98,12 +102,17 @@ jobs:
         env:
           DOTENV_PRIVATE_KEY_PRODUCTION: ${{ secrets.DOTENV_PRIVATE_KEY_PRODUCTION }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
-          if [ -n "$DOTENV_PRIVATE_KEY_PRODUCTION" ] && [ -n "$DEPLOY_SSH_KEY" ]; then
+          missing=''
+          [ -n "$DOTENV_PRIVATE_KEY_PRODUCTION" ] || missing="$missing DOTENV_PRIVATE_KEY_PRODUCTION (from .env.keys),"
+          [ -n "$DEPLOY_SSH_KEY" ] || missing="$missing DEPLOY_SSH_KEY (a private key the target server trusts),"
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || missing="$missing CLOUDFLARE_API_TOKEN (DNS edit on the zone),"
+          if [ -z "$missing" ]; then
             echo 'configured=true' >> "$GITHUB_OUTPUT"
           else
             echo 'configured=false' >> "$GITHUB_OUTPUT"
-            echo '::notice::Deployment is not configured, so this run did nothing. Add DEPLOY_SSH_KEY (a private key the target server trusts) and DOTENV_PRIVATE_KEY_PRODUCTION (from .env.keys) to deploy on every green push to main.'
+            echo "::notice::Deployment is not configured, so this run did nothing. Still missing from this environment's secrets:${missing%,}. With all three set, every green push to main deploys."
           fi
 
       - name: Checkout
