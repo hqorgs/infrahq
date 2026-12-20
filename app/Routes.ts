@@ -17,4 +17,5 @@ export default {
   vapor: { path: 'vapor', prefix: 'api/vapor' },
   cloud: { path: 'cloud', prefix: 'api/cloud' },
   envoyer: { path: 'envoyer', prefix: 'api/envoyer' },
+  compatShims: { path: 'vercel-netlify', prefix: 'api' },
 } satisfies Record<string, string | RouteDefinition>
