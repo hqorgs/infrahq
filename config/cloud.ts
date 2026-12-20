@@ -98,7 +98,10 @@ export const tsCloud: TsCloudConfig = {
       domain: APP_DOMAIN,
       start: 'bun --smol node_modules/@stacksjs/buddy/dist/serve-entry.js',
       port: WEB_PORT,
-      scheduler: true,
+      // The default ceiling for a scheduler is 2G. This one runs InfraHQ's
+      // polling in process, like the API it sits beside, so it gets the same
+      // order of ceiling rather than one sized for a process nobody measured.
+      scheduler: { memoryHigh: '512M', memoryMax: '1G' },
       // In production the framework queues what it dispatches (password reset
       // and other auth mail included) to the `jobs` table. This worker runs it.
       queues: [{ connection: 'database', queue: 'emails,default' }],
