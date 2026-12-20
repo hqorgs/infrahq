@@ -431,10 +431,28 @@ route.post('/api/finops/carbon', (request: any) => {
   return jsonRes({ ok: true, data: estimateRegionCarbonFootprint(String(b.region || 'us-east-1'), Number(b.vcpus || 4)) })
 }).skipCsrf()
 
+function readRound4Query(request: any, key: string, fallback: string): string {
+  if (typeof request?.query === 'function')
+    return String(request.query(key) || fallback)
+  if (request?.query && typeof request.query === 'object' && request.query[key] !== undefined)
+    return String(request.query[key] || fallback)
+  if (typeof request?.get === 'function')
+    return String(request.get(key) || fallback)
+  try {
+    const rawUrl = String(request?.url || '')
+    if (rawUrl) {
+      const u = new URL(rawUrl, 'http://localhost')
+      return String(u.searchParams.get(key) || fallback)
+    }
+  }
+  catch {}
+  return fallback
+}
+
 route.get('/api/export/terraform', (request: any) => {
-  const slug = String(request?.query?.('project') || 'infrahq-web')
-  const provider = String(request?.query?.('provider') || 'hetzner')
-  const region = String(request?.query?.('region') || 'fsn1')
+  const slug = readRound4Query(request, 'project', 'infrahq-web')
+  const provider = readRound4Query(request, 'provider', 'hetzner')
+  const region = readRound4Query(request, 'region', 'fsn1')
   return new Response(generateInfraHqTerraformHcl({ projectSlug: slug, provider, region }), {
     status: 200,
     headers: { 'content-type': 'text/plain; charset=utf-8' },
@@ -442,7 +460,7 @@ route.get('/api/export/terraform', (request: any) => {
 })
 
 route.get('/api/export/github-action.yml', (request: any) => {
-  const slug = String(request?.query?.('project') || 'infrahq-web')
+  const slug = readRound4Query(request, 'project', 'infrahq-web')
   return new Response(generateGitHubOidcActionYaml(slug), {
     status: 200,
     headers: { 'content-type': 'text/yaml; charset=utf-8' },
@@ -461,7 +479,7 @@ route.post('/api/chatops/approval-card', (request: any) => {
 }).skipCsrf()
 
 route.get('/api/trust/recoverability-badge', (request: any) => {
-  const teamId = String(request?.query?.('teamId') || 'team-default')
+  const teamId = readRound4Query(request, 'teamId', 'team-default')
   return jsonRes(buildSignedRecoverabilityBadge({
     teamId,
     verifiedAtIso: new Date().toISOString(),

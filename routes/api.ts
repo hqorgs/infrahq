@@ -4,6 +4,12 @@ import { response, route } from '@stacksjs/router'
 import { INFRA_PLAN_LIST } from '../app/Billing/limits'
 import { getTeamJobsOverview } from '../app/Jobs/JobDispatcher'
 import { computePgTuneConfig } from '../app/Services/CloudRuntimeEngineService'
+import { setCloudEnvironmentPower } from '../app/Services/Compat/CloudCompatService'
+import { listForgeCompatServers } from '../app/Services/Compat/ForgeCompatService'
+import { applyVaporManifestYaml } from '../app/Services/Compat/VaporCompatService'
+import { listEnvoyerProjects, triggerEnvoyerZeroDowntimeDeploy } from '../app/Services/EnvoyerDeploymentService'
+import { scanPayloadForSecretLeaks } from '../app/Services/EnterpriseSecurityService'
+import { analyzeCrossCloudArbitrage } from '../app/Services/ReliabilityFinOpsMoatService'
 import { clusterLogPatterns, diffEnvironmentsSideBySide, evaluatePolicyAdmission, executeGuardedStudioQuery } from '../app/Services/DevDatabaseAndAiService'
 import { estimateRegionCarbonFootprint, planCompetitorMigration, SELF_HOSTED_MARKETPLACE_BLUEPRINTS } from '../app/Services/EnterpriseAndEcosystemService'
 import { provisionSingleHqService } from '../app/Services/HqProvisioningService'
@@ -52,11 +58,21 @@ import {
   createOrUpdateDaemon,
   getForgeInventory,
   provisionManagedDatabase,
+  provisionPantryFrameworkStack,
   provisionServer,
   runEncryptedBackup,
   runSafeRemoteCommand,
   validateCloudAccountCredentials,
 } from '../app/Services/ForgeServerService'
+import {
+  generatePantryAtomicDeployScript,
+  generatePantryDepsYaml,
+  generatePantrySiteWebConfig,
+  getPantryStackProfile,
+  listPantryStackProfiles,
+  PANTRY_STACK_PROFILES,
+  type OptimizedFramework,
+} from '../app/Services/PantryStackOptimizerService'
 import { processInboundHqWebhook } from '../app/Services/HqFederationClient'
 import {
   buildServiceTopologyGraph,
@@ -234,6 +250,77 @@ route.post('/tools/vercel-compare', (request: any) => {
       previewProtection: Boolean(body.previewProtection),
     }),
   })
+})
+
+route.get('/stacks/profiles', (request: any) => {
+  const g = guard(request, 'inventory.view')
+  if (g.denied)
+    return g.denied
+  const profiles = listPantryStackProfiles().map(p => ({
+    ...p,
+    depsYaml: generatePantryDepsYaml({ framework: p.framework }),
+    sampleDeployScript: generatePantryAtomicDeployScript({
+      framework: p.framework,
+      domain: `${p.framework}.example.com`,
+      rootPath: `/srv/sites/${p.framework}.example.com/current`,
+      commitSha: 'main',
+    }),
+    sampleWebConfig: generatePantrySiteWebConfig({
+      framework: p.framework,
+      domain: `${p.framework}.example.com`,
+      rootPath: `/srv/sites/${p.framework}.example.com/current`,
+      loopbackPort: p.defaultPort,
+    }),
+  }))
+  return response.json({ ok: true, manager: 'pantry', data: profiles })
+})
+
+route.post('/stacks/deps-yaml', (request: any) => {
+  const g = guard(request, 'inventory.view')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  const fw = String(body.framework || 'laravel')
+  const framework: OptimizedFramework = (fw in PANTRY_STACK_PROFILES ? fw : 'laravel') as OptimizedFramework
+  const profile = getPantryStackProfile(framework)
+  const depsYaml = generatePantryDepsYaml({
+    framework,
+    domain: body.domain ? String(body.domain) : undefined,
+    runtimeVersion: body.runtimeVersion ? String(body.runtimeVersion) : undefined,
+    database: body.database as any,
+    cache: body.cache as any,
+    proxy: body.proxy as any,
+    includeSearch: Boolean(body.includeSearch),
+    includeMailpit: Boolean(body.includeMailpit),
+    enableOctane: Boolean(body.enableOctane),
+    enableReverb: Boolean(body.enableReverb),
+    enableWooCommerce: Boolean(body.enableWooCommerce),
+    enableSidekiq: Boolean(body.enableSidekiq),
+  })
+  return response.json({ ok: true, framework, profile, depsYaml })
+})
+
+route.post('/stacks/provision', (request: any) => {
+  const g = guard(request, 'servers.provision')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  const fw = String(body.framework || 'laravel')
+  const framework: OptimizedFramework = (fw in PANTRY_STACK_PROFILES ? fw : 'laravel') as OptimizedFramework
+  const result = provisionPantryFrameworkStack({
+    framework,
+    name: String(body.name || `${framework}-prod`),
+    domain: String(body.domain || `${framework}.infrahq.app`),
+    provider: (body.provider || 'hetzner') as any,
+    region: body.region ? String(body.region) : undefined,
+    vcpus: body.vcpus ? Number(body.vcpus) : undefined,
+    memoryGb: body.memoryGb ? Number(body.memoryGb) : undefined,
+    enableOctane: Boolean(body.enableOctane),
+    enableReverb: Boolean(body.enableReverb),
+    enableWooCommerce: Boolean(body.enableWooCommerce),
+    enableSidekiq: Boolean(body.enableSidekiq),
+  }, g.ctx)
+  return response.json({ ok: true, data: result })
 })
 
 route.post('/tools/laravel-cloud-compare', (request: any) => {
@@ -1818,7 +1905,29 @@ route.get('/openapi.json', () => response.json({
     '/export/compliance.json': { get: { summary: 'Export SOC 2 / HIPAA readiness evidence bundle' } },
     '/hq/catalog': { get: { summary: 'List connected HQ Suite services' } },
     '/tools/convert-config': { post: { summary: 'Convert vercel/netlify/vapor/fly/render/railway/heroku/docker-compose/wrangler configs' } },
-    '/mcp': { post: { summary: 'Authenticated MCP 2025-03-26 JSON-RPC 2.0 DevOps server (11 tools, resources, prompts)' } },
+    '/stacks/profiles': { get: { summary: 'List Pantry-optimized polyglot stack profiles (12 frameworks: Laravel, WordPress, Rails, Stacks, Next.js, Nuxt, Astro, Django, FastAPI, Go, Rust, Phoenix)' } },
+    '/stacks/provision': { post: { summary: '1-click Pantry stack provisioner (server, site, DB, daemons, crons, deps.yaml)' } },
+    '/pantry/profiles': { get: { summary: 'List all 12 Pantry polyglot stack profiles and verified recipe marketplace' } },
+    '/pantry/drift-audit': { post: { summary: 'Audit fleet-wide Pantry runtime version drift and CVE advisories' } },
+    '/pantry/canary-upgrade': { post: { summary: 'Plan rolling canary Pantry runtime upgrades across a server group' } },
+    '/vapor': { get: { summary: 'Drop-in Laravel Vapor CLI & Core SDK compatible REST API root (/api/vapor, 65+ endpoints)' } },
+    '/vapor/openapi.json': { get: { summary: 'Machine-readable Laravel Vapor OpenAPI 3.1 JSON specification' } },
+    '/cloud': { get: { summary: 'Drop-in Laravel Cloud JSON:API 1.0 compatible REST API root (/api/cloud, 55+ endpoints)' } },
+    '/cloud/openapi.json': { get: { summary: 'Machine-readable Laravel Cloud OpenAPI 3.1 JSON specification' } },
+    '/forge/v1': { get: { summary: 'Drop-in Laravel Forge REST API v2 & v1 (/api/forge & /api/forge/v1, OpenAPI: /api/forge/openapi.json)' } },
+    '/envoyer': { get: { summary: 'Laravel Envoyer-compatible zero-downtime atomic deployment API (/api/envoyer, OpenAPI: /api/envoyer/openapi.json)' } },
+    '/vercel/v9/projects': { get: { summary: 'Drop-in Vercel REST API compatible projects endpoint (/api/vercel)' } },
+    '/netlify/api/v1/sites': { get: { summary: 'Drop-in Netlify REST API v1 compatible sites endpoint (/api/netlify)' } },
+    '/import/provider': { post: { summary: '1-click live provider importer from Forge, Vapor, Cloud, or Vercel' } },
+    '/events/stream': { get: { summary: 'Multiplexed live EventStream SSE (fleet + events + jobs, Last-Event-ID resumable)' } },
+    '/security/secret-scan': { post: { summary: 'Pre-deploy secret leak scanner & credential redactor' } },
+    '/security/waf-packs': { get: { summary: 'List and toggle OWASP CRS, WP-Shield, bot & geo-block WAF rule packs' } },
+    '/enterprise/sso': { get: { summary: 'Get SAML 2.0 / OIDC Enterprise SSO & SCIM role mapping' }, put: { summary: 'Configure Enterprise SSO & SCIM' } },
+    '/finops/arbitrage': { get: { summary: 'Cross-cloud AWS/GCP to Hetzner ARM64 right-sizing and savings advisor' } },
+    '/export/terraform': { get: { summary: 'Export workspace infrastructure as Terraform / OpenTofu HCL' } },
+    '/export/workflow': { get: { summary: 'Generate keyless OIDC GitHub Actions or GitLab CI deployment workflow' } },
+    '/sdk/manifest': { get: { summary: 'Typed TypeScript (@infrahq/sdk) and PHP (infrahq/php-sdk) spec manifest' } },
+    '/mcp': { post: { summary: 'Authenticated MCP 2025-03-26 JSON-RPC 2.0 DevOps server (26 tools, resources, prompts)' } },
   },
 }))
 
@@ -1826,21 +1935,31 @@ export function buildLlmsTxt(): string {
   return [
     '# InfraHQ (https://infrahq.org)',
     '',
-    '> Open-source multi-cloud deployment, BYOC server management, serverless control plane, FinOps guardrails, and security posture across AWS, Google Cloud, Hetzner, and Cloudflare. Competes with Laravel Forge, Laravel Vapor, Laravel Cloud, Vercel, and Netlify.',
+    '> Open-source multi-cloud deployment, BYOC server management, serverless control plane, FinOps guardrails, and security posture across AWS, Google Cloud, Hetzner, and Cloudflare. Drop-in compatible with Laravel Forge, Laravel Vapor, Laravel Cloud, Vercel, and Netlify.',
     '',
-    '## Install Native macOS App (Apple Notarized, Craft AppKit)',
-    '- Pantry: `pantry install infrahq.org`',
+    '## Install Native macOS App & Self-Host',
+    '- Pantry macOS App: `pantry install infrahq.org`',
+    '- 1-Command Self-Host: `curl -fsSL https://infrahq.org/install.sh | sh`',
     '- GitHub Releases: https://github.com/hqorgs/infrahq/releases',
     '',
     '## Key Endpoints',
     '- OpenAPI 3.1: https://infrahq.org/api/openapi.json',
-    '- DevOps MCP Server (JSON-RPC 2.0): https://infrahq.org/api/mcp',
+    '- Laravel Cloud JSON:API 1.0 Compat API: https://infrahq.org/api/cloud (OpenAPI: /api/cloud/openapi.json)',
+    '- Laravel Vapor CLI & Core SDK Compat API: https://infrahq.org/api/vapor',
+    '- Laravel Forge v2 & v1 Compat API: https://infrahq.org/api/forge (v1: /api/forge/v1, OpenAPI: /api/forge/openapi.json)',
+    '- Laravel Envoyer Zero-Downtime API: https://infrahq.org/api/envoyer (OpenAPI: /api/envoyer/openapi.json)',
+    '- Vercel & Netlify Compat Shims: https://infrahq.org/api/vercel & https://infrahq.org/api/netlify',
+    '- Live Multiplexed SSE EventStream: https://infrahq.org/api/events/stream',
+    '- Pantry Polyglot Profiles (12 Frameworks): https://infrahq.org/api/pantry/profiles',
+    '- Terraform HCL & CI/CD OIDC Export: https://infrahq.org/api/export/terraform & https://infrahq.org/api/export/workflow',
+    '- Health & Prometheus Metrics: /healthz, /readyz, /metrics',
+    '- DevOps MCP Server (JSON-RPC 2.0, 26 tools): https://infrahq.org/api/mcp',
     '- HQ Connect: POST https://infrahq.org/api/cli/connect',
     '- Multi-Cloud Cost Calculator: https://infrahq.org/tools/cloud-cost-compare',
     '- Vercel Bill Calculator: https://infrahq.org/tools/vercel-cost-calculator',
     '- Competitor Config Converter: https://infrahq.org/tools/config-converter',
     '- Deploy Templates: https://infrahq.org/templates',
-    '- SOC 2 Evidence Export: https://infrahq.org/api/export/compliance.json',
+    '- SOC 2 / HIPAA Evidence Export: https://infrahq.org/api/compliance/evidence',
   ].join('\n')
 }
 
@@ -1949,7 +2068,14 @@ route.post('/mcp', async (request: any) => {
           { name: 'compute_pgtune', description: 'Compute optimal PostgreSQL 17 tuning parameters for given RAM and vCPUs.', inputSchema: { type: 'object', properties: { ramGb: { type: 'number' }, vcpus: { type: 'number' } } } },
           { name: 'compare_carbon', description: 'Estimate monthly kg CO2e and green-region recommendation for a workload.', inputSchema: { type: 'object', properties: { region: { type: 'string' }, vcpus: { type: 'number' } } } },
           { name: 'competitor_migrate_plan', description: 'Generate annual savings and migration steps from Vercel, Forge, Vapor, Netlify, Railway, or Coolify.', inputSchema: { type: 'object', properties: { source: { type: 'string' }, currentMonthlyUsd: { type: 'number' }, projectCount: { type: 'number' } } } },
-          { name: 'list_marketplace_blueprints', description: 'List 30 verified 1-click self-hosted Marketplace blueprints (Plausible, Ghost, n8n, PocketBase, Supabase, vLLM, etc.).', inputSchema: { type: 'object', properties: {} } },
+          { name: 'list_marketplace_blueprints', description: 'List 32 verified 1-click self-hosted Marketplace blueprints (Laravel, WordPress, Rails, Plausible, Ghost, n8n, PocketBase, Supabase, vLLM, etc.).', inputSchema: { type: 'object', properties: {} } },
+          { name: 'pantry_stack_plan', description: 'Generate a Pantry deps.yaml, zero-downtime atomic deploy script, hardened web config, daemons, and cron plan for Laravel, WordPress, Rails, Stacks, Next.js, Django, FastAPI, Go, Rust, or Phoenix.', inputSchema: { type: 'object', required: ['framework'], properties: { framework: { type: 'string' }, domain: { type: 'string' }, enableOctane: { type: 'boolean' }, enableWooCommerce: { type: 'boolean' }, enableSidekiq: { type: 'boolean' } } } },
+          { name: 'vapor_manifest_apply', description: 'Declaratively reconcile a vapor.yml manifest onto InfraHQ environments, DBs, and caches.', inputSchema: { type: 'object', required: ['yaml'], properties: { yaml: { type: 'string' } } } },
+          { name: 'cloud_env_power', description: 'Wake (start) or hibernate (stop to $0 compute) a Laravel Cloud compatible environment.', inputSchema: { type: 'object', required: ['environmentId', 'action'], properties: { environmentId: { type: 'string' }, action: { type: 'string', enum: ['start', 'stop'] } } } },
+          { name: 'forge_fleet_summary', description: 'List Forge-compatible BYOC servers managed by Pantry across AWS, GCP, and Hetzner.', inputSchema: { type: 'object', properties: {} } },
+          { name: 'finops_arbitrage_audit', description: 'Identify cross-cloud right-sizing and AWS/GCP to Hetzner ARM64 savings opportunities.', inputSchema: { type: 'object', properties: {} } },
+          { name: 'security_secret_scan', description: 'Scan a build artifact, config, or log snippet for leaked AWS, Stripe, GitHub, or PEM credentials.', inputSchema: { type: 'object', required: ['content'], properties: { content: { type: 'string' } } } },
+          { name: 'envoyer_zero_downtime_deploy', description: 'Execute an Envoyer-style 4-stage zero-downtime atomic symlink release across multiple BYOC servers with before/after hooks and 3-region health checks.', inputSchema: { type: 'object', properties: { projectId: { type: 'string' }, branch: { type: 'string' }, commitMessage: { type: 'string' } } } },
         ],
       },
     })
@@ -2062,6 +2188,81 @@ route.post('/mcp', async (request: any) => {
 
     if (toolName === 'list_marketplace_blueprints') {
       return response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ count: SELF_HOSTED_MARKETPLACE_BLUEPRINTS.length, blueprints: SELF_HOSTED_MARKETPLACE_BLUEPRINTS }, null, 2) }] } })
+    }
+
+    if (toolName === 'pantry_stack_plan') {
+      const fw = String(args.framework || 'laravel')
+      const framework = (fw === 'laravel' || fw === 'wordpress' || fw === 'rails' || fw === 'stacks') ? fw : 'laravel'
+      const domain = String(args.domain || `${framework}.infrahq.app`)
+      const profile = getPantryStackProfile(framework)
+      const plan = {
+        manager: 'pantry',
+        profile,
+        depsYaml: generatePantryDepsYaml({
+          framework,
+          domain,
+          enableOctane: Boolean(args.enableOctane),
+          enableWooCommerce: Boolean(args.enableWooCommerce),
+          enableSidekiq: Boolean(args.enableSidekiq),
+        }),
+        webConfig: generatePantrySiteWebConfig({
+          framework,
+          domain,
+          rootPath: `/srv/sites/${domain}/current`,
+          loopbackPort: profile.defaultPort,
+        }),
+        atomicDeployScript: generatePantryAtomicDeployScript({
+          framework,
+          domain,
+          rootPath: `/srv/sites/${domain}/current`,
+          commitSha: 'main',
+        }),
+      }
+      return response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(plan, null, 2) }] } })
+    }
+
+    if (toolName === 'vapor_manifest_apply') {
+      const writeGate = authorizeRequest(request, 'deployments.create')
+      if (!writeGate.ok)
+        return response.json({ jsonrpc: '2.0', id, error: { code: -32001, message: writeGate.error } }, writeGate.status)
+      const res = applyVaporManifestYaml(String(args.yaml || ''), writeGate.ctx)
+      return response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] } })
+    }
+
+    if (toolName === 'cloud_env_power') {
+      const writeGate = authorizeRequest(request, 'deployments.create')
+      if (!writeGate.ok)
+        return response.json({ jsonrpc: '2.0', id, error: { code: -32001, message: writeGate.error } }, writeGate.status)
+      const res = setCloudEnvironmentPower(String(args.environmentId || ''), args.action !== 'stop', writeGate.ctx)
+      return response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(res || { error: 'Environment not found' }, null, 2) }] } })
+    }
+
+    if (toolName === 'forge_fleet_summary') {
+      const servers = listForgeCompatServers(g.ctx.teamId)
+      return response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ count: servers.length, servers }, null, 2) }] } })
+    }
+
+    if (toolName === 'finops_arbitrage_audit') {
+      const snap = await getFleetSnapshot({ teamId: g.ctx.teamId })
+      const report = analyzeCrossCloudArbitrage(snap.resources)
+      return response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(report, null, 2) }] } })
+    }
+
+    if (toolName === 'security_secret_scan') {
+      const report = scanPayloadForSecretLeaks(String(args.content || ''))
+      return response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(report, null, 2) }] } })
+    }
+
+    if (toolName === 'envoyer_zero_downtime_deploy') {
+      const writeGate = authorizeRequest(request, 'deployments.create')
+      if (!writeGate.ok)
+        return response.json({ jsonrpc: '2.0', id, error: { code: -32001, message: writeGate.error } }, writeGate.status)
+      const projId = String(args.projectId || listEnvoyerProjects(writeGate.ctx.teamId)[0]?.id || '')
+      const res = await triggerEnvoyerZeroDowntimeDeploy(projId, {
+        branch: args.branch ? String(args.branch) : undefined,
+        commitMessage: args.commitMessage ? String(args.commitMessage) : undefined,
+      }, writeGate.ctx)
+      return response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] } })
     }
 
     const snap = await getFleetSnapshot({

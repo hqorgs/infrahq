@@ -18,4 +18,5 @@ export default {
   cloud: { path: 'cloud', prefix: 'api/cloud' },
   envoyer: { path: 'envoyer', prefix: 'api/envoyer' },
   compatShims: { path: 'vercel-netlify', prefix: 'api' },
+  round10: { path: 'round10', prefix: '' },
 } satisfies Record<string, string | RouteDefinition>

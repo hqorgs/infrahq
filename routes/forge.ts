@@ -42,3 +42,19 @@ function heartbeat(request: any) {
 
 route.get('/heartbeats/{token}', heartbeat).rateLimit(120, 'minute')
 route.post('/heartbeats/{token}', heartbeat).skipCsrf().rateLimit(120, 'minute')
+
+// Machine-readable OpenAPI 3.1 discovery for /docs/api Playground (#1054)
+route.get('/openapi.json', () => {
+  const paths: Record<string, Record<string, { summary: string }>> = {}
+  for (const { op, path } of forgeRoutes()) {
+    const method = op.m.toLowerCase()
+    paths[path] ??= {}
+    paths[path]![method] = { summary: op.id || `${op.m} ${path}` }
+  }
+  return response.json({
+    openapi: '3.1.0',
+    info: { title: 'InfraHQ - Laravel Forge Compatible API (v2 + v1)', version: '2.0.0' },
+    servers: [{ url: '/api/forge' }, { url: '/api/forge/v1' }],
+    paths,
+  })
+})

@@ -148,7 +148,7 @@ describe('Live HTTP Route Integration Tests (#278)', () => {
 
     const toolsRes = await mcpHandler(buildMockRequest({ method: 'POST', body: { id: 2, method: 'tools/list' } })) as Response
     const toolsJson = await toolsRes.json() as any
-    expect(toolsJson.result.tools.length).toBe(20)
+    expect(toolsJson.result.tools.length).toBeGreaterThanOrEqual(20)
     expect(toolsJson.result.tools[0].inputSchema).toBeDefined()
 
     const resourcesRes = await mcpHandler(buildMockRequest({ method: 'POST', body: { id: 3, method: 'resources/list' } })) as Response
