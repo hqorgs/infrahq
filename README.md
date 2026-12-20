@@ -57,7 +57,10 @@ publishes a separate static copy without the server entry.
 ## Coming from Laravel Forge
 
 InfraHQ speaks the Forge API at `/api/forge`, ships a TypeScript port of the
-Forge SDK in `@infrahq/sdk`, and has a drop-in `forge` CLI. See
-[docs/forge-compatibility.md](docs/forge-compatibility.md).
+Forge SDK in `@infrahq/sdk`, and has a drop-in `forge` CLI in
+`@infrahq/forge-cli`. Connect a machine as a `custom` server and InfraHQ
+provisions it over SSH and carries out what the API asks for on it: sites,
+deployments, background processes, scheduled jobs, PHP, databases, firewall
+rules and keys. See [docs/forge-compatibility.md](docs/forge-compatibility.md).
 
 Read more at [stacksjs.com/docs](https://stacksjs.com/docs).

@@ -7,7 +7,7 @@ can be pointed at an InfraHQ workspace and keep working. There are three parts:
 |---|---|---|
 | HTTP API | `/api/forge` | All 279 operations of the Forge API, same paths, bodies and responses |
 | SDK client | `@infrahq/sdk` (`Forge`) | The Forge SDK's 269 methods and 45 resource classes, in TypeScript |
-| CLI | `packages/forge-cli` (`forge`) | The Forge CLI's 34 commands, same names, arguments, prompts and output |
+| CLI | `@infrahq/forge-cli` (`forge`) | The Forge CLI's 34 commands, same names, arguments, prompts and output |
 
 ## The HTTP API
 
@@ -89,17 +89,88 @@ Where InfraHQ has no counterpart of its own, the API keeps the resource itself, 
   package credentials, the Laravel integrations, teams and roles, and each site's environment
   file (stored encrypted).
 
+### Servers InfraHQ works on over SSH
+
+A server created with the provider `custom`, at an address InfraHQ can reach, is a real
+machine: InfraHQ connects to it over SSH and carries out what the API is asked for. Every other
+server behaves as described above, and nothing is contacted.
+
+```bash
+curl -X POST https://your-infrahq.example/api/forge/orgs/my-workspace/servers \
+  -H "Authorization: Bearer $INFRAHQ_TOKEN" -H "Content-Type: application/json" \
+  -d '{ "name": "web-1", "provider": "custom", "type": "app", "ubuntu_version": "24.04",
+        "php_version": "php84", "database_type": "postgres17",
+        "custom": { "ip_address": "203.0.113.7", "ssh_port": 22, "ssh_user": "root" } }'
+```
+
+1. The response carries `local_public_key`. Add it to `~/.ssh/authorized_keys` of `ssh_user`
+   on the machine (`root` unless you say otherwise; any other user needs passwordless `sudo`).
+2. InfraHQ keeps trying for about eight minutes. Until it gets in, the server's
+   `connection_status` is `pending` and `is_ready` is `false`.
+3. Once in, it prepares the machine: a `forge` user with passwordless `sudo` and the same key,
+   nginx, supervisor, cron, git, and a firewall (ufw) that is turned on only after the ports
+   sshd listens on, 80 and 443 are open. Then PHP and the database, if asked for. The server
+   is `connected` and ready when that has succeeded.
+4. If it never gets in, `connection_status` is `disconnected` and the "Provisioning server"
+   event says why. Saving the server (`PUT`) tries again.
+
+From then on each of these happens on the machine, one at a time per server, in the order it
+was asked for. What the machine printed is the output of the server event:
+
+| API | On the machine |
+|---|---|
+| SSH keys | Added to and removed from the user's `authorized_keys` |
+| Firewall rules | `ufw allow` / `deny`; a rule that would deny SSH to everyone is refused |
+| Scheduled jobs | A file in `/etc/cron.d`; the job's output is what the API returns |
+| Background processes | A supervisor program; start, stop, restart, and its log |
+| Sites | `/home/<user>/<domain>`, an nginx server block (static, or PHP through FPM), reloaded |
+| Site nginx configuration | Installed only if `nginx -t` accepts it; otherwise the old one stays, and the API shows the old one |
+| Site environment | Written to the site's `.env`, mode 600 |
+| Site repository | Cloned into the site (GitHub, GitLab and Bitbucket by `owner/name`, anything else by URL) |
+| Deployments | The site's deploy script, run as the site's user in its directory. `deploying` until it exits; its output is the log, its exit code decides `finished` or `failed`, and the commit, author and message are read from the repository afterwards |
+| Site commands | Any command, run as the site's user in its directory, with output and exit code |
+| Recipes | The script, run as the user it names |
+| PHP versions | Installed with FPM (from the `ondrej/php` archive when Ubuntu does not carry the version); the FPM pool runs as `forge` |
+| Databases and users | Created and dropped in MySQL, MariaDB or Postgres, whichever the machine runs. A password is used once and not stored |
+| Services | `systemctl restart`, `stop` and `reload` for nginx, PHP-FPM, the database, Redis and supervisor |
+| Server and site logs | Read from the machine when asked for |
+| Server key (`PUT .../key`) | The new key is authorised with the old one before it replaces it |
+
+A resource reads `installing` until its script has run and `failed` if it did not succeed.
+The layout on the machine is Forge's, so the CLI's SSH commands find what they look for.
+
+Still only recorded on a linked server: certificates (the site is served over HTTP until you
+install one yourself), monitors, backups, redirect and security rules, nginx templates, PHP
+settings beyond the version, and the Laravel integrations (Horizon, Octane, the scheduler and
+the rest). A site type that is not PHP or static files gets the PHP configuration; replace it
+through the nginx endpoint. Servers at a cloud provider are not created by this API: connect a
+machine you have made as `custom`.
+
+Three settings govern this:
+
+- `INFRAHQ_FORGE_REMOTE=0` turns it off. Every server is then a record.
+- Addresses reserved for documentation (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`)
+  are never contacted.
+- Loopback and private addresses (`127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`,
+  `192.168.0.0/16`, link-local and carrier NAT ranges) are contacted only with
+  `INFRAHQ_FORGE_PRIVATE_HOSTS=1`. Leave it off on a hosted InfraHQ, where a caller must not
+  be able to make it connect into its own network. Turn it on for a self-hosted one that
+  manages machines on its own network.
+
+The first host key InfraHQ sees for a server is the one every later connection must match.
+
 ### Differences from Forge
 
 - **Teams and roles do not grant access.** They are kept and returned, but what a person may
   do is their InfraHQ workspace role.
-- **Site commands go through InfraHQ's command runner**, which accepts only its allowlist. A
-  command outside it is a 422 on `command`.
+- **Site commands on a server InfraHQ does not reach over SSH go through its command runner**,
+  which accepts only its allowlist. A command outside it is a 422 on `command`. On a server it
+  does reach, any command runs, as the site's user.
 - **Credentials are read only.** Cloud accounts are connected in InfraHQ, where they are
   verified and encrypted.
 - **Networks (VPCs) are recorded**, not created at the provider.
-- **Logs** return what has been stored for the server or site, and are empty until something
-  has been.
+- **Logs** are read from the machine on a server InfraHQ reaches over SSH. Elsewhere they
+  return what has been stored for the server or site, and are empty until something has been.
 - **A site's `deployment_status` is `null` unless a deployment is under way**, which is what
   `forge deploy` checks before it starts one.
 
@@ -124,7 +195,10 @@ await forge.createDeployment('my-workspace', 12, site.id)
 - Lists return a `CursorPaginator` (`items`, `hasMorePages()`, `nextPage()`, `lazy()`).
 - Errors are `ValidationException`, `NotFoundException`, `ForbiddenException`,
   `FailedActionException`, `RateLimitExceededException` and `TimeoutException`.
-- Without a `baseUrl` the client talks to `https://infrahq.org/api/forge/`.
+- Pass `baseUrl`, the address of your InfraHQ ending in `/api/forge`. Without one the client
+  talks to `https://infrahq.org/api/forge/`.
+- `npm install @infrahq/sdk`. It has no dependencies and runs on Node 20 or later and on Bun.
+  `@infrahq/sdk/forge` has the resource classes on their own.
 - Everything else the port exports is under `forge` (`import { forge } from '@infrahq/sdk'`).
 
 `methods.ts` and `resources.ts` are generated from the PHP source; `client.ts` is written by
@@ -133,10 +207,13 @@ hand.
 ## The CLI
 
 The CLI lives in `packages/forge-cli`. In this repository, run it with `bun run forge <command>`.
-To use it elsewhere, `bun run build` in `packages/forge-cli` writes `dist/forge.js`, one
-self-contained file that needs only Bun (`build:binary` makes an executable that needs nothing).
-Name it `forge`, or `infrahq-forge` on a machine that has Laravel's `forge` too. Neither the CLI
-nor the SDK is published to npm yet.
+Anywhere else, `npm install -g @infrahq/forge-cli` installs it as `forge`, and as
+`infrahq-forge` for a machine that has Laravel's `forge` too. It is one file with the SDK
+inside it and needs Node 20 or later.
+
+The commands that work over SSH (`ssh`, `tinker`, `site:logs`, `nginx:status`, `php:status`,
+`database:shell` and the rest) connect as `forge`, as Laravel's CLI does, so they need a server
+InfraHQ reaches over SSH. `ssh:configure` adds your key to it through the API first.
 
 ```bash
 forge login --url https://your-infrahq.example   # asks for an API token
@@ -177,13 +254,32 @@ that go through the real router:
 | `tests/forge/v1.test.ts` | Every v1 route through the real router, cross-checked against the current API |
 | `tests/forge/store.test.ts` | Paging in every scope, and that each list reads from an index |
 | `tests/forge/boot.test.ts` | The app booted from its own route registry on a real port, with authentication required, used over HTTP and by the `forge` binary |
+| `tests/forge/remote.test.ts` | Linked servers with ssh replaced by a recorder: which script each call sends, in what order, and how its result becomes a status |
+
+One run is not a unit test. `scripts/forge-real.ts` uses the API and the `forge` binary against
+a real Ubuntu machine over real SSH, and checks each result on the machine itself: nginx
+answering for the site, cron firing the job, supervisor running the process, PHP-FPM rendering
+a page, Postgres accepting the new user's login. The "Forge on a real server" workflow runs it
+on a fresh GitHub-hosted Ubuntu 24.04 machine, once connecting as `root` and once as a user
+with `sudo`, whenever this code changes. Point it at a machine of your own with
+`FORGE_REAL_HOST`; it must be one the run may change freely.
 
 ```bash
 bun test ./tests/forge
 bun scripts/forge-port.ts <forge-sdk checkout> [forge-cli checkout]   # regenerate the ports
 bun scripts/forge-bench.ts                                            # time the hot paths
 bun scripts/forge-smoke.ts                                            # boot the app and use it from outside
+FORGE_REAL_HOST=<address> bun scripts/forge-real.ts                   # against a real, disposable Ubuntu machine
+bun scripts/build-packages.ts && bun scripts/check-packages.ts        # build the npm packages, install and run them
 ```
+
+### Publishing
+
+`@infrahq/sdk` and `@infrahq/forge-cli` are published by the "Publish npm packages" workflow:
+run it by hand, or push a tag (`sdk-v1.5.0`, `forge-cli-v1.0.0`) that names the version in the
+package's `package.json`. It builds both, installs the packed result into an empty project and
+runs it under Node, and only then publishes, with provenance. It needs the `NPM_TOKEN` secret;
+without it the run stops after the check.
 
 `scripts/forge-port.ts` translates the straight-line PHP these projects are written in. What it
 cannot translate it reports and skips; it never guesses. Not translated: the SDK tests that use
