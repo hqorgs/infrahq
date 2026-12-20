@@ -513,6 +513,9 @@ export interface Deploy {
   env: Record<string, string>
 }
 
+/** The lines a deployment's output ends with when the site is a repository: what it is now on. */
+export const DEPLOYED = /^FORGE_DEPLOYED_(COMMIT|AUTHOR|MESSAGE)=(.*)$/
+
 /** Run the site's deploy script as its user, in its directory, and print the commit it ended on. */
 export function deploy(input: Deploy): string {
   const root = siteRoot(input.site)
@@ -531,7 +534,7 @@ export function deploy(input: Deploy): string {
   return `${HEAD}[ -d ${q(root)} ] || { echo "The site directory is missing."; exit 1; }
 ${asUser(input.site.user, q(root), body)}
 if [ -d ${q(`${root}/.git`)} ]; then
-  echo "FORGE_DEPLOYED_COMMIT=$(sudo -u ${input.site.user} git -C ${q(root)} rev-parse HEAD)"
+  sudo -u ${input.site.user} git -C ${q(root)} log -1 --format='FORGE_DEPLOYED_COMMIT=%H%nFORGE_DEPLOYED_AUTHOR=%an%nFORGE_DEPLOYED_MESSAGE=%s' || true
 fi
 `
 }

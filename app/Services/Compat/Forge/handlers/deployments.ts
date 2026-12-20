@@ -72,19 +72,24 @@ function deploymentsOf(call: ForgeCall, site: SiteCtx): DeploymentCtx[] {
 
 function deploymentItem(call: ForgeCall, deployment: DeploymentCtx): ForgeItem {
   const { native, row, site } = deployment
+  // A deployment run on the server knows its commit only once the script has
+  // finished, and says nothing about it until then.
+  const commit = row.data.on_server
+    ? { hash: row.data.commit_hash ?? null, author: row.data.commit_author ?? null, message: row.data.commit_message ?? null }
+    : { hash: native.commitSha || null, author: native.author || null, message: native.commitMessage || null }
   const item: ForgeItem = {
     id: deployment.id,
     attrs: {
-      commit: { hash: row.data.commit_hash ?? (native.commitSha || null), author: native.author || null, message: native.commitMessage || null, branch: native.branch || null },
+      commit: { ...commit, branch: native.branch || null },
       type: row.data.type ?? 'manual',
       status: STATUS[native.status],
       started_at: stamp(native.createdAt),
       ended_at: stamp(native.finishedAt) ?? '',
       created_at: stamp(native.createdAt),
       updated_at: stamp(native.finishedAt) ?? stamp(native.createdAt),
-      commit_hash: row.data.commit_hash ?? native.commitSha,
-      commit_message: native.commitMessage,
-      commit_author: native.author,
+      commit_hash: commit.hash,
+      commit_message: commit.message,
+      commit_author: commit.author,
     },
     self: `${sitePath(call, site.server.id, site.id)}/deployments/${deployment.id}`,
   }
@@ -170,6 +175,7 @@ function deployOnServer(call: ForgeCall, deployment: DeploymentCtx): DeploymentC
   native.status = 'building'
   native.buildLogs = [`Queued on ${site.server.native.name}.`]
   updateRecord(site.row, { data: { deployment_status: 'deploying' } })
+  updateRecord(row, { data: { on_server: true } })
   const script = deployScript(site)
   const target = remoteSite(site)
   act(call, site.server, `Deploying ${site.native.domain}.`, {
@@ -177,8 +183,14 @@ function deployOnServer(call: ForgeCall, deployment: DeploymentCtx): DeploymentC
     timeoutMs: 30 * 60_000,
     script: () => scripts.deploy({ site: target, script, branch: site.row.data.branch ?? 'main', env: { FORGE_DEPLOYMENT_ID: String(row.id) } }),
     done: (result) => {
-      const commit = /^FORGE_DEPLOYED_COMMIT=([0-9a-f]{7,40})$/m.exec(result.output)?.[1]
-      const lines = result.output.split('\n').filter(line => !line.startsWith('FORGE_DEPLOYED_COMMIT='))
+      const ended: Record<string, string> = {}
+      const lines = result.output.split('\n').filter((line) => {
+        const match = scripts.DEPLOYED.exec(line)
+        if (match)
+          ended[match[1]!] = match[2]!
+        return !match
+      })
+      const commit = /^[0-9a-f]{7,40}$/.test(ended.COMMIT ?? '') ? ended.COMMIT : undefined
       updateDeploymentStatus(native.id, {
         status: result.ok ? 'live' : 'failed',
         buildLogs: lines,
@@ -186,7 +198,7 @@ function deployOnServer(call: ForgeCall, deployment: DeploymentCtx): DeploymentC
         finishedAt: new Date().toISOString(),
       }, teamId)
       if (commit) {
-        patchRecord(row.id, { data: { commit_hash: commit } })
+        patchRecord(row.id, { data: { commit_hash: commit, commit_author: ended.AUTHOR ?? null, commit_message: ended.MESSAGE ?? null } })
         if (result.ok)
           updateSite(site.native.id, { currentReleaseSha: commit.slice(0, 12) }, teamId)
       }
