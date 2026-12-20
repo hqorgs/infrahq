@@ -80,7 +80,10 @@ export const tsCloud: TsCloudConfig = {
       start: 'bun --smol serve-public.ts',
       port: WEB_PORT,
       ...publicRuntime,
-      env: { PORT: String(WEB_PORT), API_URL: `https://${APP_DOMAIN}` },
+      // serve-public.ts boots no framework: it serves none of its routes and
+      // dispatches no jobs, so this site needs no queue worker. Saying so is
+      // what tells the deploy not to ask for one.
+      env: { PORT: String(WEB_PORT), API_URL: `https://${APP_DOMAIN}`, STACKS_DEFAULT_ROUTES: 'none' },
       memoryHigh: '64M',
       memoryMax: '128M',
     },
