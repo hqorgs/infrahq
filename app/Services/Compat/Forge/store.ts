@@ -242,6 +242,16 @@ export function updateRecord(
   return row
 }
 
+/**
+ * Change a record that may have moved on since it was read. Work that
+ * finishes after its request has answered holds an old copy of the row, and
+ * writing that copy back would undo whatever happened in between.
+ */
+export function patchRecord(id: number, patch: Parameters<typeof updateRecord>[1]): ForgeRow | null {
+  const row = getRecordById(id)
+  return row ? updateRecord(row, patch) : null
+}
+
 export function deleteRecord(row: ForgeRow): void {
   getStateDb().query('DELETE FROM forge_records WHERE id = ? AND team_id = ?').run(row.id, row.teamId)
 }

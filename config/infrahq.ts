@@ -22,6 +22,18 @@ export default {
    */
   forge: {
     rateLimitPerMinute: Number(process.env.INFRAHQ_FORGE_RATE_LIMIT ?? 600),
+    /**
+     * Carry out changes on servers InfraHQ can reach over SSH. With
+     * INFRAHQ_FORGE_REMOTE=0 every server is a record and nothing is contacted.
+     */
+    remote: process.env.INFRAHQ_FORGE_REMOTE !== '0',
+    /**
+     * Also reach servers on loopback and private addresses. Off by default:
+     * a hosted control plane must not connect into its own network because
+     * a caller named an address there. A self-hosted install turns it on
+     * with INFRAHQ_FORGE_PRIVATE_HOSTS=1.
+     */
+    remotePrivateHosts: process.env.INFRAHQ_FORGE_PRIVATE_HOSTS === '1',
   },
 
   polling: {
