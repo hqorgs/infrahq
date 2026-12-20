@@ -89,6 +89,13 @@ const siteId = site.json?.data?.id
 check('POST site', site.status === 202 && site.json?.data?.type === 'sites', site)
 const page = await call('GET', `/orgs/${org}/servers?page[size]=1`)
 check('lists page by cursor', page.status === 200 && page.json?.data?.length === 1 && typeof page.json?.meta?.next_cursor === 'string', page)
+// The API as it was before organizations, served from the same records.
+const legacy = await call('GET', '/v1/servers')
+check('v1 lists the same server, flat and keyed by name', legacy.status === 200 && legacy.type.includes('application/json') && legacy.json?.servers?.some((row: any) => row.id === Number(serverId) && row.name === 'smoke-web'), legacy)
+const legacySites = await call('GET', `/v1/servers/${serverId}/sites`)
+check('v1 lists the same site', legacySites.status === 200 && legacySites.json?.sites?.[0]?.id === Number(siteId), legacySites)
+const legacyAnonymous = await call('GET', '/v1/servers', undefined, null)
+check('v1 without a token is a 401', legacyAnonymous.status === 401, legacyAnonymous)
 const health = await fetch(`${origin}/api/health`)
 check('the rest of the app is still served', health.status === 200, health.status)
 
