@@ -124,11 +124,15 @@ was asked for. What the machine printed is the output of the server event:
 | Scheduled jobs | A file in `/etc/cron.d`; the job's output is what the API returns |
 | Background processes | A supervisor program; start, stop, restart, and its log |
 | Sites | `/home/<user>/<domain>`, an nginx server block (static, or PHP through FPM), reloaded |
+| Domains | Every name the site has, in its server block; `www.` sent to the name or the name to `www.` as each asks. Making another name primary keeps the site's directory |
+| Redirect rules | `rewrite` lines in the server block, in their order; nginx refuses a rule it cannot read, and the old configuration stays |
+| Security rules | Password protection of the whole site or a path, with htpasswd files nginx reads |
+| Certificates | An existing certificate and key, installed only if the key is the certificate's own; Let's Encrypt over HTTP-01 with certbot; a clone of another site's. The active one serves the site over HTTPS (TLS 1.2 and 1.3), and plain HTTP is sent there |
 | Site nginx configuration | Installed only if `nginx -t` accepts it; otherwise the old one stays, and the API shows the old one |
 | Site environment | Written to the site's `.env`, mode 600 |
 | Site repository | Cloned into the site (GitHub, GitLab and Bitbucket by `owner/name`, anything else by URL) |
-| Deployments | The site's deploy script, run as the site's user in its directory. `deploying` until it exits; its output is the log, its exit code decides `finished` or `failed`, and the commit, author and message are read from the repository afterwards |
-| Site commands | Any command, run as the site's user in its directory, with output and exit code |
+| Deployments | The site's deploy script, run as the site's user in its directory. `deploying` until it exits; its output is the log, shown as it is printed, its exit code decides `finished` or `failed`, and the commit, author and message are read from the repository afterwards. `DELETE .../deployments/status` cancels it: one still waiting never starts, and a running one has its whole process group ended on the machine |
+| Site commands | Any command, run as the site's user in its directory, with output and exit code, shown as it is printed |
 | Recipes | The script, run as the user it names |
 | PHP versions | Installed with FPM (from the `ondrej/php` archive when Ubuntu does not carry the version); the FPM pool runs as `forge` |
 | Databases and users | Created and dropped in MySQL, MariaDB or Postgres, whichever the machine runs. A password is used once and not stored |
@@ -139,10 +143,27 @@ was asked for. What the machine printed is the output of the server event:
 A resource reads `installing` until its script has run and `failed` if it did not succeed.
 The layout on the machine is Forge's, so the CLI's SSH commands find what they look for.
 
-Still only recorded on a linked server: certificates (the site is served over HTTP until you
-install one yourself), monitors, backups, redirect and security rules, nginx templates, PHP
-settings beyond the version, and the Laravel integrations (Horizon, Octane, the scheduler and
-the rest). A site type that is not PHP or static files gets the PHP configuration; replace it
+The site's nginx file is written from all of the above together, so changing a domain, a
+redirect, a protected path or the active certificate rewrites it whole. Once someone has put a
+configuration of their own through `PUT .../nginx`, InfraHQ stops rewriting that file: each of
+those changes is then recorded, and its event says the file was edited by hand.
+
+How the work runs:
+
+- **Bounded.** Each script has a time limit on the machine itself (`timeout`, then a kill ten
+  seconds later), and only the first 32 KB and last 224 KB of its output are kept.
+- **One connection.** Scripts to one server share an SSH connection that stays open for a minute
+  after the last one. `INFRAHQ_FORGE_SSH_REUSE=0` opens a fresh one each time.
+- **A limit on the line.** When 200 tasks are waiting for one server, a further change to it is
+  a 429 until the line shortens. Reading logs does not wait in that line.
+- **Restarts.** Work that was waiting or running when InfraHQ stopped is closed off when it
+  starts again: the event says it was interrupted, and what it was doing reads `failed` (a
+  deployment, a site command, a certificate), so it can be asked for again. Whether the script
+  got to the end on the machine is not known, so nothing is assumed.
+
+Still only recorded on a linked server: Let's Encrypt certificates verified over DNS, monitors,
+backups, nginx templates, PHP settings beyond the version, and the Laravel integrations (Horizon,
+Octane, the scheduler and the rest). A site type that is not PHP or static files gets the PHP configuration; replace it
 through the nginx endpoint. Servers at a cloud provider are not created by this API: connect a
 machine you have made as `custom`.
 
@@ -232,7 +253,20 @@ All 34 commands are there, with their aliases: `login`, `logout`, `organization:
 (`daemon:*`).
 
 - `FORGE_API_TOKEN` and `FORGE_API_BASE` are read as the Forge CLI reads them, so a CI job
-  that sets them needs no change beyond the base URL.
+  that sets them needs no change beyond the base URL. A `FORGE_API_TOKEN` is only sent once an
+  address is set for it (`FORGE_API_BASE`, or `login --url`), since it may well be a Laravel
+  Forge token. `INFRAHQ_API_TOKEN` is a token for InfraHQ alone and needs no address.
+- Symfony's global options work anywhere on the line: `-n` / `--no-interaction` answers every
+  question with its default (and stops at one that has none), `-q` prints nothing, `--no-ansi`
+  turns colour off. Control+C at a question ends the command with exit code 130.
+- `database:shell` hands the password to the server on standard input and keeps it in a file
+  only the `forge` user can read, removed before the client starts. Laravel's CLI puts it on the
+  `ssh` command line, where any user of either machine can read it from the process list.
+- `logout` forgets the token, the organization and the server, and keeps the address, so the
+  next `login` goes to the same InfraHQ.
+- `ssh` and the commands built on it trust a server's host key the first time and insist on it
+  after (`StrictHostKeyChecking=accept-new`). When a connection fails, ssh's own reason is
+  printed.
 - Settings live in `~/.infrahq-forge/config.json` (mode 0600), not `~/.laravel-forge`, so the
   two CLIs can sit side by side. `FORGE_CLI_HOME` moves it.
 - `login --url` is the one addition: it saves which InfraHQ to talk to.
@@ -249,7 +283,7 @@ that go through the real router:
 | `tests/forge/contract.test.ts` | Calls all 279 operations and checks every response against the contract |
 | `tests/forge/sdk-port.generated.test.ts` | 405 of the Forge SDK's tests, translated |
 | `tests/forge/sdk-client.test.ts` | The client against the real API, and the SDK's retry tests by hand |
-| `tests/forge/cli-port.generated.test.ts` | 106 of the Forge CLI's tests, translated |
+| `tests/forge/cli-port.generated.test.ts` | 102 of the Forge CLI's tests, translated |
 | `tests/forge/cli.test.ts` | The CLI end to end against the real API |
 | `tests/forge/v1.test.ts` | Every v1 route through the real router, cross-checked against the current API |
 | `tests/forge/store.test.ts` | Paging in every scope, and that each list reads from an index |
@@ -259,7 +293,10 @@ that go through the real router:
 One run is not a unit test. `scripts/forge-real.ts` uses the API and the `forge` binary against
 a real Ubuntu machine over real SSH, and checks each result on the machine itself: nginx
 answering for the site, cron firing the job, supervisor running the process, PHP-FPM rendering
-a page, Postgres accepting the new user's login. The "Forge on a real server" workflow runs it
+a page, Postgres accepting the new user's login, nginx answering under every name, redirecting,
+asking for a password and serving HTTPS with the certificate given, and a cancelled deployment's
+script no longer running. The `forge` binary is the one npm would install, run by Node, and
+`forge ssh` is used from a real terminal. The "Forge on a real server" workflow runs it
 on a fresh GitHub-hosted Ubuntu 24.04 machine, once connecting as `root` and once as a user
 with `sudo`, whenever this code changes. Point it at a machine of your own with
 `FORGE_REAL_HOST`; it must be one the run may change freely.
@@ -284,6 +321,8 @@ without it the run stops after the check.
 `scripts/forge-port.ts` translates the straight-line PHP these projects are written in. What it
 cannot translate it reports and skips; it never guesses. Not translated: the SDK tests that use
 PHP reflection or array access on a paginator, the CLI's check for a newer version of itself,
-and a few CLI tests that reach into Laravel's container.
+a few CLI tests that reach into Laravel's container, and four `database:shell` tests that expect
+the password on the command line (see above).
 
-The Forge SDK and CLI are MIT licensed, copyright Taylor Otwell and Mohamed Said.
+The Forge SDK and CLI are MIT licensed, copyright Taylor Otwell and Mohamed Said. Each package's
+`LICENSE` carries their notice beside InfraHQ's.

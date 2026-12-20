@@ -29,7 +29,12 @@ await forge.createDeployment('my-workspace', 12, site.id)
 
 - Lists return a `CursorPaginator`: `items()`, `hasMorePages()`, `nextPage()`, `lazy()`.
 - Errors are `ValidationException`, `NotFoundException`, `ForbiddenException`,
-  `FailedActionException`, `RateLimitExceededException` and `TimeoutException`.
+  `FailedActionException`, `RateLimitExceededException` and `TimeoutException`. Each error
+  from a response also carries its `status` and `body`.
+- A redirect is reported, not followed: following it would send the request on without its
+  token, or as a GET.
+- The token is kept in a private field, so a resource or client passed to `JSON.stringify` or
+  `console.log` does not carry it.
 - Pass `baseUrl`: the address of your own InfraHQ, ending in `/api/forge`.
 - The resource classes are also at `@infrahq/sdk/forge`.
 
@@ -50,4 +55,5 @@ InfraHQ.
 The full description of the Forge compatibility, including where it differs from Forge, is in
 [docs/forge-compatibility.md](https://github.com/hqorgs/infrahq/blob/main/docs/forge-compatibility.md).
 
-MIT licensed.
+MIT licensed. `LICENSE` also carries the notice of `laravel/forge-sdk`, which the Forge client
+is a port of.

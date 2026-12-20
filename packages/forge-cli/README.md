@@ -30,7 +30,13 @@ and `background-process:list|logs|restart|status` (`daemon:*`).
 ## Where it differs from Laravel's CLI
 
 - `login --url` saves which InfraHQ to talk to. `FORGE_API_BASE` does the same for one run.
-- `FORGE_API_TOKEN` is read as the Forge CLI reads it.
+- `FORGE_API_TOKEN` is read as the Forge CLI reads it, and only sent once an address is set for
+  it, since it may be a Laravel Forge token. `INFRAHQ_API_TOKEN` needs no address.
+- `-n`, `-q` and `--no-ansi` work anywhere on the line. Under `-n` every question takes its
+  default.
+- `database:shell` never puts the password on a command line: it goes to the server on
+  standard input.
+- `logout` keeps the address, so the next `login` goes to the same InfraHQ.
 - Settings live in `~/.infrahq-forge/config.json` (mode 0600), not `~/.laravel-forge`, so the
   two can sit side by side. `FORGE_CLI_HOME` moves it.
 - `open` opens the site in the InfraHQ dashboard.
@@ -43,4 +49,7 @@ The commands that work over SSH (`ssh`, `tinker`, `site:logs`, `php:status`, `ng
 More in
 [docs/forge-compatibility.md](https://github.com/hqorgs/infrahq/blob/main/docs/forge-compatibility.md).
 
-MIT licensed.
+Windows: the SSH commands need OpenSSH's `ssh` on the `PATH`, and the shared connection they
+use elsewhere is turned off, since Windows' ssh has none.
+
+MIT licensed. `LICENSE` also carries the notice of Laravel's CLI, which this is a port of.
