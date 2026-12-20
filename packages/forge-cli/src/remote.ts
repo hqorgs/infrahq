@@ -148,7 +148,8 @@ export class RemoteRepository {
       // A server seen before has to present the key it presented then.
       StrictHostKeyChecking: 'accept-new',
     }
-    if (this.shared && this.socketsPath.length <= SOCKET_ROOM) {
+    // Windows' OpenSSH has no connection sharing, and refuses the options for it.
+    if (this.shared && process.platform !== 'win32' && this.socketsPath.length <= SOCKET_ROOM) {
       mkdirSync(this.socketsPath, { recursive: true, mode: 0o700 })
       Object.assign(options, { ControlMaster: 'auto', ControlPersist: 100, ControlPath: `${this.socketsPath}/%C` })
     }
