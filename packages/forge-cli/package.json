@@ -1,17 +1,35 @@
 {
   "name": "@infrahq/forge-cli",
   "version": "1.0.0",
-  "description": "Drop-in replacement for the Laravel Forge CLI that talks to InfraHQ",
+  "description": "The Laravel Forge CLI's commands, talking to InfraHQ: forge deploy, forge ssh, forge site:logs and the rest.",
   "type": "module",
-  "main": "./src/index.ts",
-  "types": "./src/index.ts",
+  "license": "MIT",
+  "homepage": "https://infrahq.org",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hqorgs/infrahq.git",
+    "directory": "packages/forge-cli"
+  },
+  "keywords": [
+    "infrahq",
+    "forge",
+    "laravel-forge",
+    "cli",
+    "deploy",
+    "ssh"
+  ],
   "bin": {
-    "forge": "./src/cli.ts",
-    "infrahq-forge": "./src/cli.ts"
+    "forge": "./dist/forge.js",
+    "infrahq-forge": "./dist/forge.js"
   },
-  "scripts": {
-    "build": "bun build ./src/cli.ts --target=bun --outfile=dist/forge.js",
-    "build:binary": "bun build ./src/cli.ts --compile --outfile=dist/forge"
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
   },
-  "license": "MIT"
+  "publishConfig": {
+    "access": "public"
+  }
 }
