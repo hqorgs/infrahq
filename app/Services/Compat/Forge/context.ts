@@ -245,6 +245,8 @@ const APP_TYPES: Record<string, string> = {
   'custom': 'Custom',
 }
 
+const IN_FLIGHT = new Set(['pending', 'queued', 'deploying'])
+
 export function siteAttrs(site: SiteCtx): Record<string, unknown> {
   const { native, row } = site
   const data = row.data
@@ -261,7 +263,8 @@ export function siteAttrs(site: SiteCtx): Record<string, unknown> {
     root_directory: root,
     aliases: data.aliases ?? [],
     php_version: data.php_version ?? site.server.row.data.php_version ?? null,
-    deployment_status: data.deployment_status ?? 'never-deployed',
+    // Only a deployment in flight shows here; an idle site reads null, which is what `forge deploy` looks for.
+    deployment_status: IN_FLIGHT.has(data.deployment_status) ? data.deployment_status : null,
     quick_deploy: data.quick_deploy ?? false,
     isolated: data.isolated ?? false,
     shared_paths: data.shared_paths ?? {},

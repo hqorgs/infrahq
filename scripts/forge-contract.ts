@@ -149,6 +149,8 @@ const RETYPED: Record<string, Record<string, ContractField>> = {
   ReverbIntegrationResource: { enabled: { t: 'b' } },
   InertiaIntegrationResource: { enabled: { t: 'b' } },
   PulseIntegrationResource: { enabled: { t: 'b' } },
+  // Null while no deployment is under way: the Forge CLI refuses to deploy a site whose status is anything else.
+  SiteResource: { deployment_status: { t: 's', z: 1 } },
 }
 
 const resources: Record<string, Json> = {}
