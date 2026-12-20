@@ -1,0 +1,85 @@
+name: Publish npm packages
+
+# Publishes @infrahq/sdk and @infrahq/forge-cli. Run it by hand, or push a
+# tag: sdk-v1.5.0 publishes the SDK, forge-cli-v1.0.0 the CLI. A tag has to
+# name the version in that package's package.json.
+#
+# Needs one secret, NPM_TOKEN: an npm token that may publish to the @infrahq
+# scope. Without it the run builds and checks the packages and stops there.
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Which package to publish
+        type: choice
+        options: [both, sdk, forge-cli]
+        default: both
+      dry_run:
+        description: Go through the motions without publishing
+        type: boolean
+        default: false
+  push:
+    tags: ['sdk-v*', 'forge-cli-v*']
+
+permissions:
+  contents: read
+  # For npm provenance: the package page shows which commit and run built it.
+  id-token: write
+
+concurrency:
+  group: publish-packages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Build both packages
+        run: bun scripts/build-packages.ts
+      - name: Install the packed packages somewhere empty and run them
+        run: bun scripts/check-packages.ts
+      - name: Publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          CHOSEN: ${{ inputs.package }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/sdk-v*) packages="sdk"; tagged="${GITHUB_REF#refs/tags/sdk-v}" ;;
+            refs/tags/forge-cli-v*) packages="forge-cli"; tagged="${GITHUB_REF#refs/tags/forge-cli-v}" ;;
+            *) tagged=""; if [ "${CHOSEN:-both}" = both ]; then packages="sdk forge-cli"; else packages="$CHOSEN"; fi ;;
+          esac
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::notice title=Nothing published::The NPM_TOKEN secret is not set. The packages built and passed their check."
+            exit 0
+          fi
+          for package in $packages; do
+            cd "$GITHUB_WORKSPACE/packages/$package"
+            name=$(node -p "require('./package.json').name")
+            version=$(node -p "require('./package.json').version")
+            if [ -n "$tagged" ] && [ "$tagged" != "$version" ]; then
+              echo "::error::The tag names $tagged but $name is at $version."
+              exit 1
+            fi
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "::notice title=$name::$version is already on npm."
+              continue
+            fi
+            if [ "$DRY_RUN" = true ]; then
+              npm publish --provenance --access public --dry-run
+            else
+              npm publish --provenance --access public
+              echo "::notice title=$name::Published $version."
+            fi
+          done
