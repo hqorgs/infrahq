@@ -1,6 +1,7 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync, watch } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { publishRealtimeEvent } from '../Support/realtime-bus'
 
 export interface DiscoveredCloudProfile {
   provider: 'aws' | 'gcp' | 'hetzner' | 'cloudflare'
@@ -185,5 +186,100 @@ export function detectLocalCapabilities(): LocalDesktopCapabilities {
     terminals,
     editors,
     stacksRegistryExists: existsSync(registryPath),
+  }
+}
+
+/**
+ * Inspects local AWS SSO, gcloud ADC, and Hetzner CLI credentials for staleness/expiry
+ * and returns exact 1-click terminal re-authentication commands (#1021).
+ */
+export function inspectLocalCredentialHealth(homeDir = homedir()): Array<{
+  provider: 'aws' | 'gcp' | 'hetzner'
+  status: 'healthy' | 'stale' | 'missing'
+  detail: string
+  reauthCommand: string
+}> {
+  const results: Array<{ provider: 'aws' | 'gcp' | 'hetzner', status: 'healthy' | 'stale' | 'missing', detail: string, reauthCommand: string }> = []
+  const now = Date.now()
+
+  const awsCreds = join(homeDir, '.aws', 'credentials')
+  const awsSsoDir = join(homeDir, '.aws', 'sso', 'cache')
+  if (existsSync(awsCreds)) {
+    const ageDays = Math.floor((now - statSync(awsCreds).mtimeMs) / 86_400_000)
+    results.push({
+      provider: 'aws',
+      status: ageDays > 90 ? 'stale' : 'healthy',
+      detail: ageDays > 90 ? `~/.aws/credentials last updated ${ageDays}d ago` : 'AWS credentials file detected',
+      reauthCommand: existsSync(awsSsoDir) ? 'aws sso login' : 'aws configure',
+    })
+  }
+  else {
+    results.push({ provider: 'aws', status: 'missing', detail: 'No ~/.aws/credentials found', reauthCommand: 'aws sso login' })
+  }
+
+  const gcpAdc = join(homeDir, '.config', 'gcloud', 'application_default_credentials.json')
+  if (existsSync(gcpAdc)) {
+    const ageDays = Math.floor((now - statSync(gcpAdc).mtimeMs) / 86_400_000)
+    results.push({
+      provider: 'gcp',
+      status: ageDays > 30 ? 'stale' : 'healthy',
+      detail: ageDays > 30 ? `gcloud ADC last refreshed ${ageDays}d ago` : 'gcloud ADC credentials active',
+      reauthCommand: 'gcloud auth login && gcloud auth application-default login',
+    })
+  }
+  else {
+    results.push({ provider: 'gcp', status: 'missing', detail: 'No gcloud ADC found', reauthCommand: 'gcloud auth application-default login' })
+  }
+
+  const hcloudCfg = join(homeDir, '.config', 'hcloud', 'cli.toml')
+  if (existsSync(hcloudCfg)) {
+    results.push({ provider: 'hetzner', status: 'healthy', detail: 'Hetzner hcloud CLI config detected', reauthCommand: 'hcloud context use default' })
+  }
+  else {
+    results.push({ provider: 'hetzner', status: 'missing', detail: 'No ~/.config/hcloud/cli.toml found', reauthCommand: 'hcloud context create infrahq' })
+  }
+
+  return results
+}
+
+/**
+ * Debounced (500ms) local cloud profile watcher publishing `fleet.updated` over SSE (#1030).
+ */
+export function watchLocalCloudProfiles(teamId = 'team-default', homeDir = homedir()): () => void {
+  const dirs = [join(homeDir, '.aws'), join(homeDir, '.config', 'gcloud'), join(homeDir, '.config', 'hcloud')]
+  const watchers: Array<{ close: () => void }> = []
+  let debounceTimer: ReturnType<typeof setTimeout> | undefined
+
+  const trigger = (source: string) => {
+    if (debounceTimer)
+      clearTimeout(debounceTimer)
+    debounceTimer = setTimeout(() => {
+      publishRealtimeEvent(`private-team.${teamId}.fleet`, 'fleet.updated', {
+        reason: 'local-profile-changed',
+        source,
+        ts: new Date().toISOString(),
+      })
+    }, 500)
+  }
+
+  for (const dir of dirs) {
+    if (!existsSync(dir))
+      continue
+    try {
+      const w = watch(dir, { persistent: false }, () => trigger(dir))
+      watchers.push(w)
+    }
+    catch {}
+  }
+
+  return () => {
+    if (debounceTimer)
+      clearTimeout(debounceTimer)
+    for (const w of watchers) {
+      try {
+        w.close()
+      }
+      catch {}
+    }
   }
 }

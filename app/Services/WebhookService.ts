@@ -21,6 +21,38 @@ import { signStandardWebhookV2 } from './EnterpriseAndEcosystemService'
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>
 
+/**
+ * Exponential backoff delay for failed webhook deliveries (capped at 1 hour, #1003).
+ */
+export function computeWebhookBackoffMs(attempt: number): number {
+  const safeAttempt = Math.max(1, Math.min(10, Math.floor(attempt)))
+  return Math.min(3_600_000, 2000 * (2 ** (safeAttempt - 1)))
+}
+
+/**
+ * Circuit-breaker check: pauses a webhook channel after 10 consecutive failures (#1003).
+ */
+export function evaluateWebhookCircuitBreaker(deliveries: Array<{ ok: boolean }>): {
+  open: boolean
+  consecutiveFailures: number
+  recommendation: string
+} {
+  let consecutiveFailures = 0
+  for (const d of deliveries) {
+    if (d.ok)
+      break
+    consecutiveFailures++
+  }
+  const open = consecutiveFailures >= 10
+  return {
+    open,
+    consecutiveFailures,
+    recommendation: open
+      ? `Circuit open after ${consecutiveFailures} consecutive delivery failures; inspect endpoint and click Replay.`
+      : `Circuit closed (${consecutiveFailures} recent consecutive failures).`,
+  }
+}
+
 export function createEncryptedWebhookChannel(
   input: {
     channel: WebhookChannelRecord['channel']

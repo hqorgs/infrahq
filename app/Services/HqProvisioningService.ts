@@ -440,3 +440,89 @@ export function teardownHqService(
   })
   return { ok: true, removedEnvKeys }
 }
+
+// ---------------------------------------------------------------------------
+// #960 Automatic Deploy Release Markers Across BugHQ, LogHQ, AnalyticsHQ & StatusHQ
+// ---------------------------------------------------------------------------
+export function emitDeployReleaseMarkersAcrossHq(input: {
+  teamId: string
+  projectSlug: string
+  deploymentId: string
+  commitSha: string
+  environment: string
+  actorEmail: string
+}) {
+  const conns = listHqConnections(input.teamId)
+  const targets = ['bughq', 'loghq', 'analyticshq', 'statushq'] as const
+  const now = new Date().toISOString()
+  const markers = targets.map((svc) => {
+    const conn = conns.find(c => c.service === svc)
+    return {
+      service: svc,
+      url: conn?.url || DEFAULT_HQ_URLS[svc],
+      connected: Boolean(conn),
+      markerId: `${svc}-${input.deploymentId.slice(-6)}`,
+      payload: {
+        project: input.projectSlug,
+        release: input.commitSha,
+        environment: input.environment,
+        deploymentId: input.deploymentId,
+        actor: input.actorEmail,
+        timestamp: now,
+      },
+    }
+  })
+  return { deploymentId: input.deploymentId, emittedCount: markers.length, markers }
+}
+
+// ---------------------------------------------------------------------------
+// #961 BugHQ Regression Guard for Post-Deploy Auto-Rollback
+// ---------------------------------------------------------------------------
+export function evaluateBugHqRegressionGuard(input: {
+  deploymentId: string
+  releaseSha: string
+  baselineErrorRatePerMin: number
+  currentErrorRatePerMin: number
+  minutesSinceDeploy: number
+}): { triggerRollback: boolean, multiplier: number, reason: string } {
+  if (input.minutesSinceDeploy > 15) {
+    return { triggerRollback: false, multiplier: 1, reason: 'Outside 15-minute post-deploy BugHQ watch window.' }
+  }
+  const base = Math.max(0.1, input.baselineErrorRatePerMin)
+  const multiplier = Number((input.currentErrorRatePerMin / base).toFixed(2))
+  const triggerRollback = multiplier >= 3.0 && input.currentErrorRatePerMin >= 3
+  return {
+    triggerRollback,
+    multiplier,
+    reason: triggerRollback
+      ? `BugHQ fatal error rate jumped ${multiplier}x (${input.currentErrorRatePerMin}/min vs ${input.baselineErrorRatePerMin}/min) on release ${input.releaseSha}; automatic rollback triggered.`
+      : `Post-deploy error rate within safe envelope (${multiplier}x baseline).`,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// #966 HQ.support Contextual Ticket Escalation with Sanitized Diagnostics
+// ---------------------------------------------------------------------------
+export function buildSupportHqEscalationTicket(input: {
+  teamId: string
+  subject: string
+  resourceType: 'deployment' | 'server' | 'database'
+  resourceId: string
+  sanitizedLogs: string
+  region?: string
+}) {
+  return {
+    ticketDraftId: `sup-${Date.now().toString(36)}`,
+    supportHqUrl: `${DEFAULT_HQ_URLS.supporthq}/tickets/new`,
+    teamId: input.teamId,
+    subject: input.subject,
+    severity: 'high',
+    diagnostics: {
+      resourceType: input.resourceType,
+      resourceId: input.resourceId,
+      region: input.region || 'multi-cloud',
+      logExcerpt: input.sanitizedLogs.slice(0, 2000),
+      attachedAt: new Date().toISOString(),
+    },
+  }
+}

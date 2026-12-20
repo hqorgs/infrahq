@@ -319,3 +319,205 @@ export function selectOptimalRegion(input: {
   const fallback = [...healthy].sort((a, b) => a.latencyMs - b.latencyMs)[0]!
   return { region: fallback.region, failover: true }
 }
+
+// ---------------------------------------------------------------------------
+// #894-#895 Real AWS EC2/S3 Presign, GCP Cloud Run, & Full Hetzner Actions
+// ---------------------------------------------------------------------------
+export function buildAwsS3PresignedUrl(input: {
+  bucket: string
+  key: string
+  region: string
+  method?: 'GET' | 'PUT'
+  expiresSec?: number
+  accessKeyId?: string
+  secretAccessKey?: string
+}): { url: string, mode: 'sigv4-live' | 'dry-run', expiresSec: number } {
+  const expiresSec = Math.max(60, Math.min(86_400, input.expiresSec ?? 900))
+  const accessKeyId = input.accessKeyId || process.env.AWS_ACCESS_KEY_ID || ''
+  const secretAccessKey = input.secretAccessKey || process.env.AWS_SECRET_ACCESS_KEY || ''
+  const host = `${input.bucket}.s3.${input.region}.amazonaws.com`
+  const encodedKey = input.key.replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/')
+  if (!accessKeyId || !secretAccessKey) {
+    return {
+      url: `https://${host}/${encodedKey}?X-Amz-Expires=${expiresSec}&X-InfraHQ-Mode=dry-run`,
+      mode: 'dry-run',
+      expiresSec,
+    }
+  }
+  const now = new Date()
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '')
+  const dateStamp = amzDate.slice(0, 8)
+  const credentialScope = `${dateStamp}/${input.region}/s3/aws4_request`
+  const qp = new URLSearchParams({
+    'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
+    'X-Amz-Credential': `${accessKeyId}/${credentialScope}`,
+    'X-Amz-Date': amzDate,
+    'X-Amz-Expires': String(expiresSec),
+    'X-Amz-SignedHeaders': 'host',
+  })
+  qp.sort()
+  const canonicalRequest = [
+    (input.method || 'PUT').toUpperCase(),
+    `/${encodedKey}`,
+    qp.toString(),
+    `host:${host}\n`,
+    'host',
+    'UNSIGNED-PAYLOAD',
+  ].join('\n')
+  const stringToSign = [
+    'AWS4-HMAC-SHA256',
+    amzDate,
+    credentialScope,
+    createHash('sha256').update(canonicalRequest).digest('hex'),
+  ].join('\n')
+  const kDate = createHmac('sha256', `AWS4${secretAccessKey}`).update(dateStamp).digest()
+  const kRegion = createHmac('sha256', kDate).update(input.region).digest()
+  const kService = createHmac('sha256', kRegion).update('s3').digest()
+  const kSigning = createHmac('sha256', kService).update('aws4_request').digest()
+  const signature = createHmac('sha256', kSigning).update(stringToSign).digest('hex')
+  qp.set('X-Amz-Signature', signature)
+  return {
+    url: `https://${host}/${encodedKey}?${qp.toString()}`,
+    mode: 'sigv4-live',
+    expiresSec,
+  }
+}
+
+export async function provisionHetznerInfraResource(
+  kind: 'firewall' | 'volume' | 'floating_ip' | 'load_balancer',
+  input: { token?: string, name: string, location?: string, sizeGb?: number, rules?: unknown[] },
+  fetchImpl: FetchLike = fetch,
+): Promise<{ ok: boolean, mode: 'live' | 'dry-run', kind: string, resourceId?: string, error?: string }> {
+  const token = (input.token || process.env.HETZNER_API_TOKEN || '').trim()
+  if (!token) {
+    return { ok: true, mode: 'dry-run', kind, resourceId: `hetz-${kind}-${Date.now().toString(36)}` }
+  }
+  const pathMap: Record<typeof kind, string> = {
+    firewall: 'firewalls',
+    volume: 'volumes',
+    floating_ip: 'floating_ips',
+    load_balancer: 'load_balancers',
+  }
+  const payloadMap: Record<typeof kind, Record<string, unknown>> = {
+    firewall: { name: input.name, rules: input.rules || [{ direction: 'in', protocol: 'tcp', port: '443', source_ips: ['0.0.0.0/0', '::/0'] }] },
+    volume: { name: input.name, size: Math.max(10, input.sizeGb ?? 20), location: input.location || 'fsn1', format: 'ext4' },
+    floating_ip: { name: input.name, type: 'ipv4', home_location: input.location || 'fsn1' },
+    load_balancer: { name: input.name, load_balancer_type: 'lb11', location: input.location || 'fsn1', algorithm: { type: 'round_robin' } },
+  }
+  const res = await safeExternalFetch(`https://api.hetzner.cloud/v1/${pathMap[kind]}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify(payloadMap[kind]),
+  }, { fetchImpl, skipDnsInCustomFetch: fetchImpl !== fetch, timeoutMs: 10_000 })
+  const data = await res.json().catch(() => ({})) as any
+  if (!res.ok)
+    return { ok: false, mode: 'live', kind, error: data?.error?.message || `Hetzner ${kind} HTTP ${res.status}` }
+  const entity = data[kind] || data.firewall || data.volume || data.floating_ip || data.load_balancer || {}
+  return { ok: true, mode: 'live', kind, resourceId: String(entity.id || `hetz-${kind}`) }
+}
+
+// ---------------------------------------------------------------------------
+// #896 Atomic Release Builder with 3x HTTP Healthcheck Gate & Auto-Rollback
+// ---------------------------------------------------------------------------
+export async function executeAtomicReleaseWithHealthGate(input: {
+  releaseId: string
+  previousReleaseId: string
+  healthUrl: string
+  requiredConsecutivePasses?: number
+  probeFn?: (url: string) => Promise<{ ok: boolean, status: number, latencyMs: number }>
+}): Promise<{
+  ok: boolean
+  activeReleaseId: string
+  rolledBack: boolean
+  probes: Array<{ attempt: number, ok: boolean, status: number, latencyMs: number }>
+  reason: string
+}> {
+  const required = Math.max(1, Math.min(5, input.requiredConsecutivePasses ?? 3))
+  const probes: Array<{ attempt: number, ok: boolean, status: number, latencyMs: number }> = []
+  const probe = input.probeFn || (async (url: string) => {
+    const t0 = Date.now()
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(4000) })
+      return { ok: r.ok, status: r.status, latencyMs: Date.now() - t0 }
+    }
+    catch {
+      return { ok: false, status: 0, latencyMs: Date.now() - t0 }
+    }
+  })
+
+  for (let i = 1; i <= required; i++) {
+    const res = await probe(input.healthUrl)
+    probes.push({ attempt: i, ...res })
+    if (!res.ok) {
+      return {
+        ok: false,
+        activeReleaseId: input.previousReleaseId,
+        rolledBack: true,
+        probes,
+        reason: `Healthcheck ${input.healthUrl} failed on probe #${i} (HTTP ${res.status}); reverted symlink to ${input.previousReleaseId}.`,
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    activeReleaseId: input.releaseId,
+    rolledBack: false,
+    probes,
+    reason: `All ${required}/${required} consecutive healthchecks passed; promoted ${input.releaseId}.`,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// #900 Canary Weighted Traffic Split Evaluator
+// ---------------------------------------------------------------------------
+export function evaluateCanaryTrafficGate(input: {
+  currentWeightPct: number
+  errorRatePct: number
+  p95LatencyMs: number
+  maxErrorRatePct?: number
+  maxP95LatencyMs?: number
+}): { decision: 'promote' | 'hold' | 'rollback', nextWeightPct: number, reason: string } {
+  const maxErr = input.maxErrorRatePct ?? 1.0
+  const maxP95 = input.maxP95LatencyMs ?? 500
+  if (input.errorRatePct > maxErr || input.p95LatencyMs > maxP95) {
+    return {
+      decision: 'rollback',
+      nextWeightPct: 0,
+      reason: `Canary breached SLO (errors ${input.errorRatePct}% > ${maxErr}% or p95 ${input.p95LatencyMs}ms > ${maxP95}ms); reverting traffic to 0%.`,
+    }
+  }
+  const ladder = [10, 25, 50, 100]
+  const next = ladder.find(w => w > input.currentWeightPct) ?? 100
+  return {
+    decision: 'promote',
+    nextWeightPct: next,
+    reason: `Canary healthy (errors ${input.errorRatePct}%, p95 ${input.p95LatencyMs}ms); promoting weight from ${input.currentWeightPct}% to ${next}%.`,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// #901 Content-Addressed Build Artifact Cache Key
+// ---------------------------------------------------------------------------
+export function computeLockfileCacheKey(framework: string, lockfileContent: string, runtimeVersion = 'default'): string {
+  const digest = createHash('sha256').update(`${framework}:${runtimeVersion}:${lockfileContent}`).digest('hex').slice(0, 20)
+  return `cache-${framework.toLowerCase()}-${digest}`
+}
+
+// ---------------------------------------------------------------------------
+// #902 PR Preview Environment Garbage Collector
+// ---------------------------------------------------------------------------
+export function identifyStalePreviewEnvironments(
+  environments: Array<{ id: string, name: string, kind: string, createdAt: string, prNumber?: number }>,
+  maxAgeHours = 72,
+  nowMs = Date.now(),
+): Array<{ id: string, name: string, ageHours: number }> {
+  const cutoffMs = maxAgeHours * 3_600_000
+  return environments
+    .filter(e => e.kind === 'preview' && (nowMs - Date.parse(e.createdAt)) > cutoffMs)
+    .map(e => ({
+      id: e.id,
+      name: e.name,
+      ageHours: Math.round((nowMs - Date.parse(e.createdAt)) / 3_600_000),
+    }))
+}

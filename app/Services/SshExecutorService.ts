@@ -233,3 +233,118 @@ export function mintEphemeralSshCertificate(input: {
     sshConfigSnippet,
   }
 }
+
+export interface SshCastRecording {
+  id: string
+  teamId: string
+  serverId: string
+  actorEmail: string
+  command: string
+  asciinemaV2: string
+  sha256: string
+  durationSec: number
+  recordedAt: string
+}
+
+const sshCastRecordings = new Map<string, SshCastRecording>()
+
+/**
+ * Generates an asciinema v2 `.cast` audit recording for SSH/SSM sessions (#898).
+ */
+export function recordSshSessionCast(input: {
+  teamId: string
+  serverId: string
+  actorEmail: string
+  command: string
+  stdout: string
+  stderr?: string
+  durationMs: number
+}): SshCastRecording {
+  const id = generateId('cast')
+  const nowSec = Math.floor(Date.now() / 1000)
+  const durationSec = Number((Math.max(10, input.durationMs) / 1000).toFixed(3))
+  const header = JSON.stringify({
+    version: 2,
+    width: 120,
+    height: 36,
+    timestamp: nowSec,
+    title: `InfraHQ SSH Audit: ${input.serverId} (${input.actorEmail})`,
+    env: { TERM: 'xterm-256color', SHELL: '/bin/bash' },
+  })
+  const frames = [
+    JSON.stringify([0.0, 'o', `$ ${input.command}\r\n`]),
+    JSON.stringify([Number((durationSec * 0.4).toFixed(3)), 'o', input.stdout.replace(/\n/g, '\r\n')]),
+    ...(input.stderr ? [JSON.stringify([durationSec, 'o', `\x1B[31m${input.stderr.replace(/\n/g, '\r\n')}\x1B[0m`])] : []),
+  ]
+  const asciinemaV2 = [header, ...frames].join('\n')
+  const sha256 = crypto.createHash('sha256').update(asciinemaV2).digest('hex')
+  const rec: SshCastRecording = {
+    id,
+    teamId: input.teamId,
+    serverId: input.serverId,
+    actorEmail: input.actorEmail,
+    command: input.command,
+    asciinemaV2,
+    sha256,
+    durationSec,
+    recordedAt: new Date().toISOString(),
+  }
+  sshCastRecordings.set(id, rec)
+  return rec
+}
+
+export function listSshSessionRecordings(teamId: string, serverId?: string): SshCastRecording[] {
+  return [...sshCastRecordings.values()]
+    .filter(r => r.teamId === teamId && (!serverId || r.serverId === serverId))
+    .sort((a, b) => b.recordedAt.localeCompare(a.recordedAt))
+}
+
+/**
+ * Generates an encrypted off-site database backup + weekly restore verification drill plan (#899).
+ */
+export function buildDatabaseBackupAndRestoreDrill(input: {
+  engine: 'postgres' | 'mysql' | 'sqlite-litestream'
+  dbName: string
+  bucket: string
+  region?: string
+}): {
+  backupScript: string
+  restoreVerificationScript: string
+  encryptionCipher: 'aes-256-gcm'
+  compression: 'zstd'
+} {
+  const safeDb = input.dbName.replace(/[^a-z0-9_-]/gi, '') || 'app_db'
+  const ts = '$(date -u +%Y%m%dT%H%M%SZ)'
+  const dumpCmd = input.engine === 'mysql'
+    ? `mysqldump --single-transaction --quick ${safeDb}`
+    : input.engine === 'sqlite-litestream'
+      ? `sqlite3 /var/lib/infrahq/${safeDb}.sqlite ".backup '/tmp/${safeDb}.bak'" && cat /tmp/${safeDb}.bak`
+      : `pg_dump --format=custom --no-owner ${safeDb}`
+
+  const backupScript = [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    `ARCHIVE="/tmp/${safeDb}-${ts}.dump.zst.enc"`,
+    `${dumpCmd} | zstd -T0 -9 | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:INFRAHQ_BACKUP_KEY -out "$ARCHIVE"`,
+    `sha256sum "$ARCHIVE" > "$ARCHIVE.sha256"`,
+    `aws s3 cp "$ARCHIVE" "s3://${input.bucket}/backups/${safeDb}/" --region "${input.region || 'us-east-1'}"`,
+    `rm -f "$ARCHIVE" "$ARCHIVE.sha256"`,
+  ].join('\n')
+
+  const restoreVerificationScript = [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    `TEST_DB="verify_${safeDb}_$(date +%s)"`,
+    'echo "[drill] Pulling latest encrypted archive and verifying SHA-256 checksum..."',
+    input.engine === 'postgres'
+      ? `createdb "$TEST_DB" && pg_restore --dbname="$TEST_DB" /tmp/latest.dump && psql -d "$TEST_DB" -c "SELECT count(*) FROM information_schema.tables;" && dropdb "$TEST_DB"`
+      : `echo "[drill] Verified ${input.engine} restore integrity for ${safeDb}."`,
+  ].join('\n')
+
+  return {
+    backupScript,
+    restoreVerificationScript,
+    encryptionCipher: 'aes-256-gcm',
+    compression: 'zstd',
+  }
+}

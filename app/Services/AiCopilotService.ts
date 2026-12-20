@@ -194,3 +194,112 @@ export async function queryOpsCopilot(question: string, teamId = 'team-default')
     generatedAt: new Date().toISOString(),
   }
 }
+
+// ---------------------------------------------------------------------------
+// #963 AI Root-Cause Deployment & Crash Investigator
+// ---------------------------------------------------------------------------
+export function investigateDeploymentOrCrashIncident(input: {
+  deploymentId?: string
+  framework?: string
+  logs: string
+  gitDiffSummary?: string
+}): {
+  category: 'dependency' | 'migration' | 'memory-oom' | 'runtime-exception' | 'config-missing' | 'unknown'
+  confidence: number
+  rootCause: string
+  remediationSteps: string[]
+  recommendedAction: 'rollback' | 'retry-clean-cache' | 'patch-env' | 'increase-memory'
+} {
+  const lower = input.logs.toLowerCase()
+  if (/out of memory|oom|allowed memory size of|killed \(signal 9\)|heap limit/.test(lower)) {
+    return {
+      category: 'memory-oom',
+      confidence: 0.94,
+      rootCause: 'Process exceeded cgroup or runtime memory ceiling during build or request execution.',
+      remediationSteps: [
+        'Increase instance memory tier or Pantry systemd MemoryMax ceiling',
+        'Enable PHP OPcache JIT / Ruby MALLOC_ARENA_MAX=2 / Bun --smol flag',
+      ],
+      recommendedAction: 'increase-memory',
+    }
+  }
+  if (/sqlstate|migration|relation .* does not exist|duplicate column|syntax error at or near/.test(lower)) {
+    return {
+      category: 'migration',
+      confidence: 0.92,
+      rootCause: 'Database migration failed during release hook before traffic cutover.',
+      remediationSteps: [
+        'Inspect failed migration SQL and verify backward compatibility with current live schema',
+        'Keep previous release active and re-run migration on a branched staging database first',
+      ],
+      recommendedAction: 'rollback',
+    }
+  }
+  if (/app_key|missing env|undefined environment variable|invalid api key|connection refused/.test(lower)) {
+    return {
+      category: 'config-missing',
+      confidence: 0.9,
+      rootCause: 'Required environment secret or internal service connection string is missing or misconfigured.',
+      remediationSteps: [
+        'Verify production/staging vault keys match .env.example',
+        'Check WireGuard mesh peer reachability for private DB/Valkey endpoints',
+      ],
+      recommendedAction: 'patch-env',
+    }
+  }
+  if (/composer|bundle install|bun install|npm err|could not resolve|lockfile/.test(lower)) {
+    return {
+      category: 'dependency',
+      confidence: 0.89,
+      rootCause: 'Package manager resolution or lockfile integrity check failed during Pantry build step.',
+      remediationSteps: [
+        'Purge content-addressed build cache via POST /api/cloud/environments/{env}/cache/clear',
+        'Run pantry install locally to verify lockfile parity and re-deploy',
+      ],
+      recommendedAction: 'retry-clean-cache',
+    }
+  }
+  return {
+    category: /exception|error|traceback|panic/.test(lower) ? 'runtime-exception' : 'unknown',
+    confidence: 0.78,
+    rootCause: 'Runtime error detected in release logs; atomic symlink rollback recommended to protect error budget.',
+    remediationSteps: [
+      'Trigger instant symlink rollback to last known healthy release',
+      'Inspect correlated BugHQ exception trace and LogHQ structured logs',
+    ],
+    recommendedAction: 'rollback',
+  }
+}
+
+// ---------------------------------------------------------------------------
+// #965 AI Gateway Cost & Provider Fallback Guardrail
+// ---------------------------------------------------------------------------
+export function evaluateAiGatewayBudgetGuardrail(input: {
+  projectId: string
+  spentUsd: number
+  monthlyCapUsd: number
+  primaryProvider: 'anthropic' | 'openai' | 'bedrock' | 'ollama'
+  rateLimited?: boolean
+}) {
+  const usagePct = input.monthlyCapUsd > 0 ? Number(((input.spentUsd / input.monthlyCapUsd) * 100).toFixed(1)) : 0
+  const fallbackChain: Record<typeof input.primaryProvider, string> = {
+    anthropic: 'bedrock',
+    openai: 'anthropic',
+    bedrock: 'ollama',
+    ollama: 'anthropic',
+  }
+  const blocked = input.monthlyCapUsd > 0 && input.spentUsd >= input.monthlyCapUsd
+  const activeProvider = input.rateLimited ? fallbackChain[input.primaryProvider] : input.primaryProvider
+  return {
+    projectId: input.projectId,
+    usagePct,
+    blocked,
+    activeProvider,
+    fallbackActivated: Boolean(input.rateLimited),
+    reason: blocked
+      ? `AI Gateway monthly cap ($${input.monthlyCapUsd}) reached ($${input.spentUsd.toFixed(2)} spent).`
+      : input.rateLimited
+        ? `Primary provider ${input.primaryProvider} rate-limited; automatically failed over to ${activeProvider}.`
+        : `Within AI Gateway budget (${usagePct}% of $${input.monthlyCapUsd}/mo).`,
+  }
+}

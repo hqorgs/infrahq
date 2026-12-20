@@ -7,9 +7,10 @@
  */
 import * as tls from 'node:tls'
 import type { FetchLike } from '../Support/crypto'
+import { signAwsSigV4Request } from './CloudRuntimeEngineService'
 
 export interface DnsRecordUpsertInput {
-  provider: 'cloudflare' | 'hetzner' | 'route53'
+  provider: 'cloudflare' | 'hetzner' | 'route53' | 'gcp-dns'
   zoneId: string
   type: 'A' | 'AAAA' | 'CNAME' | 'TXT' | 'MX'
   name: string
@@ -17,12 +18,68 @@ export interface DnsRecordUpsertInput {
   ttl?: number
   proxied?: boolean
   apiToken?: string
+  awsAccessKeyId?: string
+  awsSecretAccessKey?: string
+  gcpProjectId?: string
 }
 
 export async function upsertDnsRecord(
   input: DnsRecordUpsertInput,
   fetchImpl: FetchLike = fetch,
 ): Promise<{ ok: boolean, mode: 'live' | 'dry-run', recordId?: string, error?: string }> {
+  if (input.provider === 'route53') {
+    const accessKeyId = input.awsAccessKeyId || process.env.AWS_ACCESS_KEY_ID || ''
+    const secretAccessKey = input.awsSecretAccessKey || process.env.AWS_SECRET_ACCESS_KEY || ''
+    if (!accessKeyId || !secretAccessKey) {
+      return { ok: true, mode: 'dry-run', recordId: `route53-changeset-${Date.now().toString(36)}` }
+    }
+    const cleanZone = input.zoneId.replace(/^\/hostedzone\//, '')
+    const url = `https://route53.amazonaws.com/2013-04-01/hostedzone/${encodeURIComponent(cleanZone)}/rrset/`
+    const fqdn = input.name.endsWith('.') ? input.name : `${input.name}.`
+    const val = input.type === 'TXT' && !input.content.startsWith('"') ? `"${input.content}"` : input.content
+    const xmlBody = `<?xml version="1.0" encoding="UTF-8"?><ChangeResourceRecordSetsRequest xmlns="https://route53.amazonaws.com/doc/2013-04-01/"><ChangeBatch><Changes><Change><Action>UPSERT</Action><ResourceRecordSet><Name>${fqdn}</Name><Type>${input.type}</Type><TTL>${input.ttl ?? 300}</TTL><ResourceRecords><ResourceRecord><Value>${val}</Value></ResourceRecord></ResourceRecords></ResourceRecordSet></Change></Changes></ChangeBatch></ChangeResourceRecordSetsRequest>`
+    const sigHeaders = signAwsSigV4Request({
+      method: 'POST',
+      url,
+      region: 'us-east-1',
+      service: 'route53',
+      accessKeyId,
+      secretAccessKey,
+      body: xmlBody,
+    })
+    const res = await fetchImpl(url, {
+      method: 'POST',
+      headers: { ...sigHeaders, 'content-type': 'application/xml' },
+      body: xmlBody,
+    })
+    const text = await res.text()
+    if (!res.ok)
+      return { ok: false, mode: 'live', error: `Route53 HTTP ${res.status}: ${text.slice(0, 160)}` }
+    const changeId = text.match(/<Id>([^<]+)<\/Id>/)?.[1] || `route53-${Date.now().toString(36)}`
+    return { ok: true, mode: 'live', recordId: changeId }
+  }
+
+  if (input.provider === 'gcp-dns') {
+    const gcpToken = input.apiToken || process.env.GCP_ACCESS_TOKEN || ''
+    const project = input.gcpProjectId || process.env.GCP_PROJECT || ''
+    if (!gcpToken || !project) {
+      return { ok: true, mode: 'dry-run', recordId: `gcp-dns-${Date.now().toString(36)}` }
+    }
+    const fqdn = input.name.endsWith('.') ? input.name : `${input.name}.`
+    const url = `https://dns.googleapis.com/dns/v1/projects/${encodeURIComponent(project)}/managedZones/${encodeURIComponent(input.zoneId)}/changes`
+    const res = await fetchImpl(url, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${gcpToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        additions: [{ name: fqdn, type: input.type, ttl: input.ttl ?? 300, rrdatas: [input.content] }],
+      }),
+    })
+    const json = await res.json().catch(() => ({})) as any
+    if (!res.ok)
+      return { ok: false, mode: 'live', error: json?.error?.message || `Google Cloud DNS HTTP ${res.status}` }
+    return { ok: true, mode: 'live', recordId: String(json.id || `gcp-dns-${Date.now().toString(36)}`) }
+  }
+
   const token = input.apiToken
     || (input.provider === 'cloudflare' ? process.env.CLOUDFLARE_API_TOKEN : process.env.HETZNER_DNS_TOKEN)
     || ''
@@ -173,4 +230,29 @@ export async function probeTlsCertificateExpiry(domain: string, port = 443, time
       })
     })
   })
+}
+
+/**
+ * Batch ACME TLS certificate expiry monitor across domains (#903).
+ */
+export async function auditDomainCertificatesExpiry(
+  domains: string[],
+  probeFn: (domain: string) => Promise<TlsProbeResult> = probeTlsCertificateExpiry,
+): Promise<{
+  checked: number
+  healthy: number
+  expiringSoon: TlsProbeResult[]
+  results: TlsProbeResult[]
+}> {
+  const results: TlsProbeResult[] = []
+  for (const domain of domains) {
+    results.push(await probeFn(domain))
+  }
+  const expiringSoon = results.filter(r => r.expiringSoon || !r.ok)
+  return {
+    checked: results.length,
+    healthy: results.filter(r => r.ok && !r.expiringSoon).length,
+    expiringSoon,
+    results,
+  }
 }

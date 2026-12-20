@@ -277,3 +277,102 @@ export async function getDesktopUpdateStatus(): Promise<DesktopUpdateStatus> {
     reason: 'Updates are delivered via Pantry, TestFlight, or GitHub Releases.',
   }
 }
+
+/**
+ * 1-Click Native Terminal Launcher for Rex, Ghostty, iTerm2, Warp & Terminal.app (#929).
+ */
+export function buildNativeTerminalLaunchCommand(
+  sshCommand: string,
+  terminal: 'terminal' | 'iterm' | 'ghostty' | 'warp' | 'rex' = getPreferredTerminal(),
+): string {
+  const clean = sshCommand.replace(/["`$]/g, '').trim()
+  if (terminal === 'rex')
+    return `rex tab new --cmd "${clean}"`
+  if (terminal === 'ghostty')
+    return `open -na Ghostty --args -e ${clean}`
+  if (terminal === 'iterm')
+    return `osascript -e 'tell application "iTerm" to create window with default profile command "${clean}"'`
+  if (terminal === 'warp')
+    return `open "warp://action/new_tab?cmd=${encodeURIComponent(clean)}"`
+  return `osascript -e 'tell application "Terminal" to do script "${clean}"'`
+}
+
+/**
+ * Cross-HQ `infrahq://` deep-link router (#933).
+ */
+export function parseInfraHqDeepLink(rawUrl: string): { route: string, entityId?: string, tab?: string } {
+  const clean = rawUrl.trim()
+  try {
+    const parsed = new URL(clean)
+    if (parsed.protocol !== 'infrahq:')
+      return { route: '/dashboard' }
+    const host = parsed.hostname.toLowerCase()
+    const seg = parsed.pathname.replace(/^\/+|\/+$/g, '')
+    if (host === 'server' && seg)
+      return { route: `/dashboard?inspect=${encodeURIComponent(seg)}`, entityId: seg, tab: 'fleet' }
+    if (host === 'deploy' && seg)
+      return { route: `/dashboard/deployments?id=${encodeURIComponent(seg)}`, entityId: seg, tab: 'deployments' }
+    if (host === 'spend')
+      return { route: '/dashboard/spend', tab: 'spend' }
+    if (host === 'compat')
+      return { route: '/docs/api', tab: seg || 'cloud' }
+    if (host === 'settings')
+      return { route: '/dashboard/settings', tab: 'settings' }
+  }
+  catch {}
+  return { route: '/dashboard' }
+}
+
+const memoryKeychainFallback = new Map<string, string>()
+
+/**
+ * Native macOS Keychain secret wrapper via Craft bridge with safe fallback (#934).
+ */
+export async function writeKeychainSecret(account: string, secret: string): Promise<boolean> {
+  try {
+    const kc = craftHandle()?.keychain
+    if (typeof kc?.setPassword === 'function') {
+      await kc.setPassword('org.infrahq.desktop', account, secret)
+      return true
+    }
+  }
+  catch {}
+  memoryKeychainFallback.set(account, secret)
+  writeCraftStorage(`ihq.kc.${account}`, secret)
+  return true
+}
+
+export async function readKeychainSecret(account: string): Promise<string | null> {
+  try {
+    const kc = craftHandle()?.keychain
+    if (typeof kc?.getPassword === 'function') {
+      const val = await kc.getPassword('org.infrahq.desktop', account)
+      if (typeof val === 'string')
+        return val
+    }
+  }
+  catch {}
+  return readCraftStorage(`ihq.kc.${account}`) ?? memoryKeychainFallback.get(account) ?? null
+}
+
+/**
+ * Compact iOS/macOS WidgetKit JSON timeline payload (#937).
+ */
+export function buildNativeWidgetTimeline(input: {
+  runningCount: number
+  totalCount: number
+  projectedSpendCents: number
+  postureScore: number
+  activeDeployStatus?: string
+}) {
+  const payload = {
+    schemaVersion: 1,
+    updatedAt: new Date().toISOString(),
+    fleetLabel: `${input.runningCount}/${input.totalCount} Running`,
+    projectedMonthlyUsd: Number((input.projectedSpendCents / 100).toFixed(2)),
+    postureScore: input.postureScore,
+    activeDeployStatus: input.activeDeployStatus || 'idle',
+  }
+  writeCraftStorage('ihq.widget.timeline.v1', JSON.stringify(payload))
+  return payload
+}

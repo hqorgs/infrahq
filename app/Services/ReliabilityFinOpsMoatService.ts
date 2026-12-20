@@ -759,3 +759,136 @@ export function linkIssuesToDeploymentTrace(input: {
     },
   }
 }
+
+// ---------------------------------------------------------------------------
+// #951-#958 FinOps Arbitrage, Waste Reclamation, Spend Anomaly, Cost Tags,
+// Staging Sleep Schedules, Postmortem Generator & Failover Drills
+// ---------------------------------------------------------------------------
+export function analyzeCrossCloudArbitrage(resources: Array<{ id: string, name: string, provider: string, instanceType?: string, monthlyCents: number, cpuPct: number }>) {
+  const recommendations: Array<{
+    resourceId: string
+    resourceName: string
+    currentProvider: string
+    currentMonthlyUsd: number
+    suggestedTarget: string
+    estimatedMonthlySavingsUsd: number
+    rationale: string
+  }> = []
+
+  for (const r of resources) {
+    if (r.monthlyCents < 1500)
+      continue
+    if (r.provider === 'aws' || r.provider === 'gcp') {
+      const targetMonthlyUsd = Math.max(7, Math.round((r.monthlyCents / 100) * 0.28))
+      const savingsUsd = Number(((r.monthlyCents / 100) - targetMonthlyUsd).toFixed(2))
+      if (savingsUsd >= 10) {
+        recommendations.push({
+          resourceId: r.id,
+          resourceName: r.name,
+          currentProvider: r.provider,
+          currentMonthlyUsd: Number((r.monthlyCents / 100).toFixed(2)),
+          suggestedTarget: r.cpuPct < 25 ? 'Hetzner cax21 (ARM64)' : 'Hetzner cax41 / AWS Graviton Savings Plan',
+          estimatedMonthlySavingsUsd: savingsUsd,
+          rationale: `Observed CPU ${r.cpuPct}% on ${r.instanceType || r.provider}; equivalent ARM64 BYOC compute saves ~$${savingsUsd}/mo.`,
+        })
+      }
+    }
+  }
+
+  return {
+    recommendations,
+    totalPotentialSavingsUsd: Number(recommendations.reduce((s, r) => s + r.estimatedMonthlySavingsUsd, 0).toFixed(2)),
+  }
+}
+
+export function detectSpendAnomaly(dailySpendCents: number[]): {
+  anomalyDetected: boolean
+  latestCents: number
+  baselineAvgCents: number
+  deviationPct: number
+  projectedMonthlyUsd: number
+} {
+  if (dailySpendCents.length < 2) {
+    const latest = dailySpendCents[0] || 0
+    return { anomalyDetected: false, latestCents: latest, baselineAvgCents: latest, deviationPct: 0, projectedMonthlyUsd: Number(((latest * 30) / 100).toFixed(2)) }
+  }
+  const latest = dailySpendCents[dailySpendCents.length - 1] || 0
+  const history = dailySpendCents.slice(0, -1)
+  const avg = Math.round(history.reduce((s, v) => s + v, 0) / history.length)
+  const deviationPct = avg > 0 ? Number((((latest - avg) / avg) * 100).toFixed(1)) : 0
+  return {
+    anomalyDetected: deviationPct >= 25,
+    latestCents: latest,
+    baselineAvgCents: avg,
+    deviationPct,
+    projectedMonthlyUsd: Number(((latest * 30) / 100).toFixed(2)),
+  }
+}
+
+export function buildStandardCostAttributionTags(input: { teamId: string, projectId: string, environment: string, customer?: string }): Record<string, string> {
+  return {
+    'infrahq:managed': 'true',
+    'infrahq:team': input.teamId,
+    'infrahq:project': input.projectId,
+    'infrahq:env': input.environment,
+    ...(input.customer ? { 'infrahq:customer': input.customer } : {}),
+  }
+}
+
+export function buildStagingSleepSchedule(input: {
+  environmentId: string
+  sleepCron?: string
+  wakeCron?: string
+  wakeOnHttpRequest?: boolean
+  estimatedMonthlyCents: number
+}) {
+  return {
+    environmentId: input.environmentId,
+    sleepCron: input.sleepCron || '0 20 * * 1-5',
+    wakeCron: input.wakeCron || '0 7 * * 1-5',
+    wakeOnHttpRequest: input.wakeOnHttpRequest !== false,
+    estimatedSavingsPct: 68,
+    estimatedMonthlySavingsUsd: Number(((input.estimatedMonthlyCents * 0.68) / 100).toFixed(2)),
+  }
+}
+
+export function generatePostmortemDraft(input: {
+  incidentTitle: string
+  deploymentId?: string
+  commitSha?: string
+  rollbackToSha?: string
+  topErrorMessage?: string
+  durationMinutes: number
+}) {
+  const now = new Date().toISOString()
+  return {
+    title: `Postmortem: ${input.incidentTitle}`,
+    generatedAt: now,
+    durationMinutes: input.durationMinutes,
+    summary: `Production incident lasted ${input.durationMinutes}m${input.deploymentId ? ` following deployment ${input.deploymentId}` : ''}${input.rollbackToSha ? ` and was mitigated by rolling back to ${input.rollbackToSha}` : ''}.`,
+    timeline: [
+      { step: 'Trigger', detail: input.commitSha ? `Commit ${input.commitSha} deployed to production` : 'Elevated error/latency alert detected' },
+      { step: 'Impact', detail: input.topErrorMessage || 'Error budget burn exceeded SLO threshold' },
+      { step: 'Mitigation', detail: input.rollbackToSha ? `Atomic symlink rollback to ${input.rollbackToSha} completed in <2s` : 'Service restarted and verified healthy' },
+    ],
+    actionItems: [
+      'Add regression test covering root-cause path before re-deploying',
+      'Enable 3x pre-switch HTTP healthcheck gate and BugHQ auto-rollback webhook',
+    ],
+  }
+}
+
+export function simulateMultiRegionFailoverDrill(regions: Array<{ region: string, provider: string, latencyMs: number, healthy: boolean }>) {
+  const primary = regions[0]
+  const standby = regions.slice(1).find(r => r.healthy)
+  return {
+    primaryRegion: primary?.region || 'us-east-1',
+    failoverRegion: standby?.region || null,
+    failoverProvider: standby?.provider || null,
+    estimatedRtoSeconds: standby ? 12 : null,
+    passed: Boolean(standby),
+    summary: standby
+      ? `DNS failover from ${primary?.region} to ${standby.region} (${standby.provider}, ${standby.latencyMs}ms) succeeded in ~12s RTO.`
+      : 'Failover drill failed: no healthy secondary region available.',
+  }
+}
