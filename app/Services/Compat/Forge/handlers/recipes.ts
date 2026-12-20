@@ -9,8 +9,10 @@ import { recordEvent, serverById } from '../context'
 import { idParam, mustExist, rowList } from '../engine'
 import { invalidField, notFound } from '../http'
 import { on } from '../registry'
+import { act, isLinked } from '../remote'
+import * as scripts from '../remote-scripts'
 import { resource } from '../resource'
-import { findRecord, insertRecord, listRecords, timestamp } from '../store'
+import { findRecord, insertRecord, listRecords, patchRecord, timestamp } from '../store'
 
 export const recipeApi = resource({
   kind: 'recipe',
@@ -57,6 +59,24 @@ function run(call: ForgeCall, recipe: { id: number, name: string, script: string
   })
   const now = timestamp()
   for (const server of servers) {
+    if (isLinked(server)) {
+      // The script really runs, as the user it names, and the run is
+      // `running` until it has.
+      const row = insertRecord({
+        teamId: call.org.teamId,
+        kind,
+        serverId: server.id,
+        parentId: recipe.id,
+        status: 'running',
+        data: { output: '', finished_at: null, script: recipe.script, user: recipe.user },
+      })
+      act(call, server, `Running recipe ${recipe.name}.`, {
+        timeoutMs: 30 * 60_000,
+        script: () => scripts.recipe(recipe.user, recipe.script),
+        done: result => void patchRecord(row.id, { status: result.ok ? 'finished' : 'failed', data: { output: result.output, finished_at: timestamp() } }),
+      })
+      continue
+    }
     const output = `Running recipe "${recipe.name}" as ${recipe.user} on ${server.native.name}.\n${recipe.script.split('\n').length} line script accepted.`
     insertRecord({
       teamId: call.org.teamId,

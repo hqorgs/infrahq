@@ -15,10 +15,12 @@ import {
 } from '../../../../Support/state-store'
 import { bulkImportDotEnvSecrets, createProject, exportProjectDotEnv } from '../../../DeploymentEngineService'
 import { attachSiteToServer, generateRpxSiteConfig } from '../../../ForgeServerService'
-import { allSites, contextList, recordEvent, serverOf, siteItem, siteOf, slugify, tagIds } from '../context'
+import { allSites, contextList, recordEvent, remoteSite, serverOf, siteItem, siteOf, slugify, tagIds } from '../context'
 import { invalid, invalidField } from '../http'
 import { on } from '../registry'
-import { deleteRecord, deleteScope, findRecord, insertRecord, listRecords, seal, unseal, updateRecord } from '../store'
+import { act, isLinked, readRemote } from '../remote'
+import * as scripts from '../remote-scripts'
+import { deleteRecord, deleteScope, findRecord, insertRecord, listRecords, patchRecord, seal, unseal, updateRecord } from '../store'
 
 const DOMAIN = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i
 
@@ -63,8 +65,17 @@ function createSite(call: ForgeCall, server: ServerCtx, domain: string, data: Re
     status: 'enabled',
     data: { type: 'primary', www_redirect_type: 'none', allow_wildcard_subdomains: false, ...domainOptions },
   })
-  recordEvent(call, server.id, `Creating site ${name}.`, '', row.id)
-  return { id: row.id, row, native, server }
+  const site: SiteCtx = { id: row.id, row, native, server }
+  if (isLinked(server)) {
+    // The configuration nginx is given is the one this API then shows.
+    const config = scripts.nginxConfig(remoteSite(site))
+    updateRecord(row, { data: { nginx_config: config } })
+    act(call, server, `Creating site ${name}.`, { siteId: row.id, script: () => scripts.addSite(remoteSite(site), config) })
+  }
+  else {
+    recordEvent(call, server.id, `Creating site ${name}.`, '', row.id)
+  }
+  return site
 }
 
 on('POST @$/sites', (call) => {
@@ -146,25 +157,39 @@ on('PUT @$%', (call) => {
   if (body.deployment_retention !== undefined)
     data.deployment_retention = Number(body.deployment_retention)
   updateRecord(site.row, { data })
-  recordEvent(call, site.server.id, `Updating site ${site.native.domain}.`, '', site.id)
+  // A site still on the configuration it was created with follows its PHP
+  // version and web directory; one whose configuration was edited is left alone.
+  const follows = isLinked(site.server) && !site.row.data.nginx_edited && (body.directory !== undefined || body.php_version !== undefined || body.type !== undefined)
+  if (follows) {
+    const config = scripts.nginxConfig(remoteSite(site))
+    updateRecord(site.row, { data: { nginx_config: config } })
+    act(call, site.server, `Updating site ${site.native.domain}.`, { siteId: site.id, script: () => scripts.addSite(remoteSite(site), config) })
+  }
+  else {
+    recordEvent(call, site.server.id, `Updating site ${site.native.domain}.`, '', site.id)
+  }
 })
 
 on('DELETE @$%', (call) => {
   const site = siteOf(call)
   const teamId = call.org.teamId
+  const target = remoteSite(site)
+  const cleanup: string[] = []
   // Daemons and cron jobs made for this site go with it.
   for (const row of listRecords(teamId, 'background-process', { serverId: site.server.id, siteId: site.id })) {
     if (row.nativeId)
       deleteDaemon(row.nativeId, teamId)
+    cleanup.push(scripts.removeDaemon(row.id))
   }
   for (const row of listRecords(teamId, 'scheduled-job', { serverId: site.server.id, siteId: site.id })) {
     if (row.nativeId)
       deleteCronJob(row.nativeId, teamId)
+    cleanup.push(scripts.removeJob(row.id))
   }
   deleteSite(site.native.id, teamId)
   deleteScope(teamId, { siteId: site.id })
   deleteRecord(site.row)
-  recordEvent(call, site.server.id, `Removing site ${site.native.domain}.`)
+  act(call, site.server, `Removing site ${site.native.domain}.`, { script: () => [...cleanup, scripts.removeSite(target)].join('\n') })
 })
 
 // ---------------------------------------------------------------------------
@@ -226,7 +251,11 @@ on('PUT @$%/git', (call) => {
       defaultBranch: body.branch,
     }, call.org.teamId)
   }
-  recordEvent(call, site.server.id, `Installing repository ${body.repository} on ${site.native.domain}.`, '', site.id)
+  act(call, site.server, `Installing repository ${body.repository} on ${site.native.domain}.`, {
+    siteId: site.id,
+    timeoutMs: 10 * 60_000,
+    script: () => scripts.installRepository(remoteSite(site), scripts.repositoryUrl(body.source_control_provider, body.repository), body.branch),
+  })
   return siteItem(call, site)
 })
 
@@ -259,7 +288,7 @@ on('PUT @$%/environment', (call) => {
   updateRecord(site.row, { data: { environment_sealed: seal(call.body.environment) } })
   if (site.native.projectId && getProject(site.native.projectId, call.org.teamId))
     bulkImportDotEnvSecrets(site.native.projectId, 'production', call.body.environment, call.ctx)
-  recordEvent(call, site.server.id, `Updating environment of ${site.native.domain}.`, '', site.id)
+  act(call, site.server, `Updating environment of ${site.native.domain}.`, { siteId: site.id, script: () => scripts.writeEnvironment(remoteSite(site), call.body.environment) })
 })
 
 // ---------------------------------------------------------------------------
@@ -300,8 +329,17 @@ on('GET @$%/nginx', (call) => {
 
 on('PUT @$%/nginx', (call) => {
   const site = siteOf(call)
-  updateRecord(site.row, { data: { nginx_config: call.body.config } })
-  recordEvent(call, site.server.id, `Updating nginx configuration of ${site.native.domain}.`, '', site.id)
+  const previous = site.row.data.nginx_config ?? null
+  updateRecord(site.row, { data: { nginx_config: call.body.config, nginx_edited: true } })
+  act(call, site.server, `Updating nginx configuration of ${site.native.domain}.`, {
+    siteId: site.id,
+    script: () => scripts.updateNginx(site.native.domain, call.body.config),
+    // nginx refused it and kept the old one, so this goes back to showing the old one.
+    done: (result) => {
+      if (!result.ok && result.exitCode !== 255)
+        patchRecord(site.row.id, { data: { nginx_config: previous } })
+    },
+  })
 })
 
 on('GET @$%/healthcheck', (call) => {
@@ -323,15 +361,29 @@ for (const [segment, key, file] of [
   ['nginx-error', 'log_nginx_error', 'nginx error log'],
   ['application', 'log_application', 'application log'],
 ] as const) {
-  on(`GET @$%/logs/${segment}`, (call) => {
+  /** Where this log is on the server: one file, or the newest of several. */
+  const read = (site: SiteCtx): string => {
+    const target = remoteSite(site)
+    if (segment === 'application') {
+      const root = scripts.siteRoot(target)
+      return scripts.tailNewest([`${root}/storage/logs/*.log`, `${root}/shared/storage/logs/*.log`])
+    }
+    return scripts.tail(`/var/log/nginx/${target.domain}-${segment === 'nginx-access' ? 'access' : 'error'}.log`)
+  }
+  on(`GET @$%/logs/${segment}`, async (call) => {
     const site = siteOf(call)
-    return { id: site.id, attrs: { content: site.row.data[key] ?? '' }, self: `${sitePathOf(call, site)}/logs/${segment}` }
+    const live = isLinked(site.server) ? await readRemote(site.server, read(site)) : null
+    return { id: site.id, attrs: { content: live ?? site.row.data[key] ?? '' }, self: `${sitePathOf(call, site)}/logs/${segment}` }
   })
   on(`DELETE @$%/logs/${segment}`, (call) => {
     const site = siteOf(call)
     if (site.row.data[key])
       updateRecord(site.row, { data: { [key]: '' } })
-    recordEvent(call, site.server.id, `Clearing the ${file} of ${site.native.domain}.`, '', site.id)
+    // An application's log is the application's to rotate; nginx's are this server's.
+    if (segment === 'application')
+      recordEvent(call, site.server.id, `Clearing the ${file} of ${site.native.domain}.`, '', site.id)
+    else
+      act(call, site.server, `Clearing the ${file} of ${site.native.domain}.`, { siteId: site.id, script: () => scripts.truncate(`/var/log/nginx/${remoteSite(site).domain}-${segment === 'nginx-access' ? 'access' : 'error'}.log`) })
   })
 }
 

@@ -9,12 +9,14 @@ import type { ForgeRow } from '../store'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { updateSite } from '../../../../Support/state-store'
 import { runSafeRemoteCommand } from '../../../ForgeServerService'
-import { recordEvent, siteOf, sitePath } from '../context'
+import { recordEvent, remoteSite, siteOf, sitePath } from '../context'
 import { idParam, rowList } from '../engine'
 import { conflict, invalid, invalidField, notFound } from '../http'
 import { on } from '../registry'
+import { act, isLinked } from '../remote'
+import * as scripts from '../remote-scripts'
 import { resource } from '../resource'
-import { deleteRecord, findRecord, getRecordById, insertRecord, listRecords, seal, timestamp, unseal, updateRecord } from '../store'
+import { deleteRecord, findRecord, getRecordById, insertRecord, listRecords, patchRecord, seal, timestamp, unseal, updateRecord } from '../store'
 import { createIntegrationProcess, createSchedulerJob, removeJob, removeProcess } from './processes'
 import { isCron } from './schedule'
 import { isDomain, nginxConfig } from './sites'
@@ -302,13 +304,39 @@ const commands = resource({
 })
 
 /**
- * Commands run through InfraHQ's remote command runner, which only accepts
- * its allowlist. Anything else is refused before it is recorded, as a
- * validation error on `command`, rather than accepted and silently dropped.
+ * On a linked server a command runs in the site's directory as the site's
+ * user, and is `running` until it exits.
+ *
+ * Anywhere else commands run through InfraHQ's remote command runner, which
+ * only accepts its allowlist. Anything else is refused before it is recorded,
+ * as a validation error on `command`, rather than accepted and silently dropped.
  */
 on('POST @$%/commands', (call) => {
   const site = siteOf(call)
   const started = Date.now()
+  if (isLinked(site.server)) {
+    const line = String(call.body.command)
+    const row = insertRecord({
+      teamId: call.org.teamId,
+      kind: 'command',
+      serverId: site.server.id,
+      siteId: site.id,
+      name: line,
+      status: 'running',
+      data: { exit_code: null, output: '', duration: '0s', ran_by: call.ctx.actorEmail },
+    })
+    const target = remoteSite(site)
+    act(call, site.server, `Running command on ${site.native.domain}.`, {
+      siteId: site.id,
+      timeoutMs: 10 * 60_000,
+      script: () => scripts.command(target, line),
+      done: result => void patchRecord(row.id, {
+        status: result.ok ? 'finished' : 'failed',
+        data: { exit_code: result.exitCode, output: result.output, duration: `${Math.max(1, Math.round((Date.now() - started) / 1000))}s` },
+      }),
+    })
+    return commands.item(call, row, commands.scoped(call))
+  }
   const result = runSafeRemoteCommand(site.native.id, call.body.command, call.ctx)
   if (!result.ok)
     throw invalidField('command', result.error)
