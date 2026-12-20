@@ -3,7 +3,8 @@ name: Forge on a real server
 # Uses the Forge API and the forge binary against a real Ubuntu machine over
 # real SSH: the runner itself, which is thrown away afterwards. Everything is
 # checked on the machine (nginx answering, cron firing, supervisor running,
-# Postgres accepting the login), not in InfraHQ's own records.
+# Postgres accepting the login, HTTPS answering with the certificate given),
+# not in InfraHQ's own records.
 #
 # To run it for work that is not on main yet, push a branch named
 # forge-real/<anything>.
@@ -49,6 +50,8 @@ jobs:
           echo 'PermitRootLogin prohibit-password' | sudo tee /etc/ssh/sshd_config.d/00-forge-real.conf >/dev/null
           sudo systemctl restart ssh
           sudo systemctl is-active ssh
+      - name: Build the npm packages, so the CLI runs as npm installs it
+        run: bun scripts/build-packages.ts
       - name: Run the Forge API and CLI against it
         env:
           FORGE_REAL_HOST: 127.0.0.1

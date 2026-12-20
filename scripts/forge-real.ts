@@ -16,11 +16,14 @@
  *                       to authorise InfraHQ's key and to check its work:
  *                       `sudo` when the machine is this one (the default), or
  *                       an ssh command such as `ssh -p 22 root@203.0.113.7`
- *   FORGE_REAL_SKIP     comma-separated parts to leave out: php, database
+ *   FORGE_REAL_SKIP     comma-separated parts to leave out: php, database, tls
+ *
+ * The forge binary is run as npm would install it, `node dist/forge.js`, once
+ * `bun scripts/build-packages.ts` has built it; otherwise from its source.
  *
  * `.github/workflows/forge-real.yml` runs this against the runner it is on.
  */
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -267,8 +270,6 @@ try {
   const failed = await until(() => api('GET', `${sitePath}/deployments/${failing.json?.data?.id}`), answer => ['finished', 'failed'].includes(answer.json?.data?.attributes?.status), 120)
   const failedLog = (await api('GET', `${sitePath}/deployments/${failing.json?.data?.id}/log`)).json?.data?.attributes?.output ?? ''
   check('a deploy script that exits non-zero is a failed deployment, with its output', failed.json?.data?.attributes?.status === 'failed' && failedLog.includes('about to fail') && !failedLog.includes('never'), { status: failed.json?.data?.attributes?.status, failedLog })
-  await api('PUT', `${sitePath}/deployments/script`, { content: 'cd $FORGE_SITE_PATH\ngit pull origin $FORGE_SITE_BRANCH\necho "redeployed by the cli" > deployed.txt' })
-
   const ran = await api('POST', `${sitePath}/commands`, { command: 'pwd && whoami && ls' })
   check('POST command', ran.status === 202, ran)
   await remoteSettled()
@@ -283,6 +284,82 @@ try {
   await onBox('curl -s -H "Host: static.real.test" http://127.0.0.1/real-marker-request >/dev/null')
   const access = (await api('GET', `${sitePath}/logs/nginx-access`)).json?.data?.attributes?.content ?? ''
   check('the site access log is read live through the API', access.includes('/real-marker-request'), access.slice(-300))
+
+  // -------------------------------------------------------------------------
+  section('A site\'s names, redirects, password protection and certificates')
+  // A site of its own: static.real.test's nginx file was edited by hand
+  // above, and a file edited by hand is never rewritten.
+  const named = await api('POST', `${base}/sites`, { type: 'static-html', name: 'names.real.test' })
+  const namedPath = `${base}/sites/${named.json?.data?.id}`
+  await remoteSettled()
+  const curl = (args: string): Promise<{ code: number, out: string }> => onBox(`curl -s -o /dev/null -w '%{http_code} %{redirect_url}' ${args}`)
+
+  const alias = await api('POST', `${namedPath}/domains`, { name: 'alias.real.test', www_redirect_type: 'from-www', allow_wildcard_subdomains: false })
+  check('POST domain', alias.status === 202, alias)
+  await remoteSettled()
+  check('on the machine: the site answers to its new name', (await curl('-H "Host: alias.real.test" http://127.0.0.1/')).out.startsWith('200'), { curl: await curl('-H "Host: alias.real.test" http://127.0.0.1/'), event: await eventOutput(base, 'Adding domain') })
+  check('on the machine: www. of that name is sent to it', (await curl('-H "Host: www.alias.real.test" http://127.0.0.1/x')).out === '301 http://alias.real.test/x', await curl('-H "Host: www.alias.real.test" http://127.0.0.1/x'))
+
+  await api('POST', `${namedPath}/redirect-rules`, { from: '/old', to: '/new', type: 'permanent' })
+  await remoteSettled()
+  check('on the machine: a redirect rule redirects', (await curl('-H "Host: names.real.test" http://127.0.0.1/old')).out === '301 http://names.real.test/new', await curl('-H "Host: names.real.test" http://127.0.0.1/old'))
+
+  await api('POST', `${namedPath}/security-rules`, { name: 'Staff', path: '/admin', credentials: [{ username: 'ada', password: 'correct horse $1' }] })
+  await remoteSettled()
+  const guarded = [
+    await curl('-H "Host: names.real.test" http://127.0.0.1/admin/'),
+    await curl('-H "Host: names.real.test" -u \'ada:wrong\' http://127.0.0.1/admin/'),
+    await curl('-H "Host: names.real.test" -u \'ada:correct horse $1\' http://127.0.0.1/admin/'),
+    await curl('-H "Host: names.real.test" http://127.0.0.1/'),
+  ].map(result => result.out.slice(0, 3))
+  // 404 with the password: past the check, and there is no /admin to serve.
+  check('on the machine: /admin asks for the password, takes the right one, and the rest of the site does not ask', JSON.stringify(guarded) === '["401","401","404","200"]', { guarded, event: await eventOutput(base, 'Adding security rule') })
+
+  if (!SKIP.has('tls')) {
+    const domains = (await api('GET', `${namedPath}/domains`)).json?.data ?? []
+    const primary = domains.find((entry: any) => entry.attributes.name === 'names.real.test')
+    const certificates = `${namedPath}/domains/${primary?.id}/certificates`
+    const certDir = join(tmp, 'tls')
+    await Bun.spawn(['bash', '-c', `mkdir -p ${certDir} && cd ${certDir} && openssl req -x509 -newkey rsa:2048 -nodes -keyout site.key -out site.crt -days 30 -subj /CN=names.real.test -addext subjectAltName=DNS:names.real.test 2>/dev/null && openssl genrsa -out other.key 2048 2>/dev/null`]).exited
+    const pem = readFileSync(join(certDir, 'site.crt'), 'utf8')
+
+    const wrong = await api('POST', certificates, { type: 'existing', existing: { certificate: pem, key: readFileSync(join(certDir, 'other.key'), 'utf8') }, enable: true })
+    await remoteSettled()
+    const wrongState = (await api('GET', `${certificates}/${wrong.json?.data?.id}`)).json?.data?.attributes
+    check('a certificate with someone else\'s key reads failed, and nginx is left valid without it', wrongState?.status === 'failed' && (await onBox('nginx -t 2>&1 | tail -n1')).out.includes('successful') && !(await onBox('cat /etc/nginx/sites-available/names.real.test')).out.includes('listen 443'), { wrongState, event: await eventOutput(base, 'Installing certificate') })
+
+    const good = await api('POST', certificates, { type: 'existing', existing: { certificate: pem, key: readFileSync(join(certDir, 'site.key'), 'utf8') }, enable: true })
+    await remoteSettled()
+    const goodState = (await api('GET', `${certificates}/${good.json?.data?.id}`)).json?.data?.attributes
+    check('an existing certificate reads installed and active, with its real expiry', goodState?.status === 'installed' && goodState?.active === true && /^\d{4}-/.test(String(goodState?.expires_at ?? '')), { goodState, event: await eventOutput(base, 'Installing certificate') })
+    const https = await onBox(`curl -s --cacert /dev/stdin --resolve names.real.test:443:127.0.0.1 https://names.real.test/ <<'PEM'\n${pem}PEM`)
+    check('on the machine: the site is served over HTTPS with that certificate, and verifies', https.out.includes('This site is ready for its first deployment.'), https)
+    check('on the machine: plain HTTP is sent to HTTPS', (await curl('-H "Host: names.real.test" http://127.0.0.1/old')).out === '301 https://names.real.test/old', await curl('-H "Host: names.real.test" http://127.0.0.1/old'))
+    check('on the machine: the redirect rule and the password still apply over HTTPS', (await curl('-k --resolve names.real.test:443:127.0.0.1 https://names.real.test/old')).out === '301 https://names.real.test/new' && (await curl('-k --resolve names.real.test:443:127.0.0.1 https://names.real.test/admin/')).out.startsWith('401'), [await curl('-k --resolve names.real.test:443:127.0.0.1 https://names.real.test/old'), await curl('-k --resolve names.real.test:443:127.0.0.1 https://names.real.test/admin/')])
+
+    await api('POST', `${certificates}/${good.json?.data?.id}/actions`, { action: 'disable' })
+    await remoteSettled()
+    check('on the machine: a disabled certificate takes the site back to plain HTTP', (await curl('-H "Host: names.real.test" http://127.0.0.1/')).out.startsWith('200'), await curl('-H "Host: names.real.test" http://127.0.0.1/'))
+    await api('DELETE', `${certificates}/${good.json?.data?.id}`)
+    await remoteSettled()
+    check('on the machine: a removed certificate\'s files are gone', (await onBox(`ls /etc/nginx/ssl/names.real.test/${good.json?.data?.id} 2>&1`)).out.includes('No such file'), await onBox('ls -R /etc/nginx/ssl'))
+  }
+
+  await api('DELETE', `${namedPath}/domains/${alias.json?.data?.id}`)
+  await remoteSettled()
+  check('on the machine: a removed name is no longer served by the site', !(await onBox('cat /etc/nginx/sites-available/names.real.test')).out.includes('alias.real.test'), await onBox('cat /etc/nginx/sites-available/names.real.test'))
+
+  // -------------------------------------------------------------------------
+  section('Cancelling a deployment')
+  await api('PUT', `${sitePath}/deployments/script`, { content: 'echo long-deploy-started\nsleep 300\necho never-reached' })
+  const long = await api('POST', `${sitePath}/deployments`)
+  const started = await until(() => api('GET', `${sitePath}/deployments/${long.json?.data?.id}/log`), answer => String(answer.json?.data?.attributes?.output ?? '').includes('long-deploy-started'), 60)
+  check('a running deployment\'s output is shown while it runs', String(started.json?.data?.attributes?.output ?? '').includes('long-deploy-started'), started.json)
+  const cancel = await api('DELETE', `${sitePath}/deployments/status`)
+  const cancelled = await until(() => api('GET', `${sitePath}/deployments/${long.json?.data?.id}`), answer => answer.json?.data?.attributes?.status !== 'deploying', 60)
+  check('DELETE deployments/status cancels it', cancel.status < 300 && cancelled.json?.data?.attributes?.status === 'cancelled', { cancel, state: cancelled.json?.data?.attributes })
+  check('on the machine: its script was stopped, sleep and all', (await onBox('pgrep -f "slee[p] 300" || echo none')).out === 'none', await onBox('ps -ef | grep "sleep 300" | grep -v grep'))
+  await api('PUT', `${sitePath}/deployments/script`, { content: 'cd $FORGE_SITE_PATH\ngit pull origin $FORGE_SITE_BRANCH\necho "redeployed by the cli" > deployed.txt' })
 
   // -------------------------------------------------------------------------
   section('Recipes and services')
@@ -346,8 +423,12 @@ try {
   const cliKey = join(tmp, '.ssh', 'cli_real')
   const realSsh = (await new Response(Bun.spawn(['which', 'ssh'], { stdout: 'pipe' }).stdout).text()).trim()
   await Bun.spawn(['bash', '-c', `mkdir -p ${tmp}/.ssh ${tmp}/bin && ssh-keygen -q -t ed25519 -N '' -C cli@real -f ${cliKey} && printf '#!/bin/sh\nexec ${realSsh} -i ${cliKey} -o IdentitiesOnly=yes -o UserKnownHostsFile=/dev/null "$@"\n' > ${tmp}/bin/ssh && chmod 755 ${tmp}/bin/ssh`]).exited
+  // As npm installs it, when it has been built: Node running the bundle.
+  const built = join(ROOT, 'packages/forge-cli/dist/forge.js')
+  const binary = existsSync(built) ? ['node', built] : [process.execPath, join(ROOT, 'packages/forge-cli/src/cli.ts')]
+  console.log(`    | forge is ${binary.join(' ').replace(ROOT, '.')}`)
   const forge = async (...args: string[]): Promise<{ code: number, out: string }> => {
-    const child = Bun.spawn([process.execPath, join(ROOT, 'packages/forge-cli/src/cli.ts'), ...args], {
+    const child = Bun.spawn([...binary, ...args], {
       env: { PATH: `${tmp}/bin:${process.env.PATH ?? ''}`, HOME: tmp, FORGE_CLI_HOME: cliHome, NO_COLOR: '1' },
       cwd: tmp,
       stdin: 'ignore',
@@ -381,6 +462,23 @@ try {
   await expectForge(['command', 'static.real.test', '--command', 'cat README'], 'Hello World')
   await expectForge(['deploy', 'static.real.test', '--interval', '2'], 'Site deployed successfully')
   check('on the machine: the deployment the CLI started ran', (await onBox('cat /home/forge/static.real.test/deployed.txt')).out === 'redeployed by the cli', await onBox('cat /home/forge/static.real.test/deployed.txt'))
+  if (!SKIP.has('database'))
+    await expectForge(['database:status'], 'The database is up and running')
+  // Symfony's global options, anywhere on the line.
+  await expectForge(['site:list', '--no-ansi', '-n'], 'static.real.test')
+  // An interactive session, as a person at a terminal has one.
+  // script(1) gives it a terminal; what is typed is fed in on standard input.
+  const terminal = Bun.spawn(['script', '-qec', `${binary.join(' ')} ssh`, '/dev/null'], {
+    env: { PATH: `${tmp}/bin:${process.env.PATH ?? ''}`, HOME: tmp, FORGE_CLI_HOME: cliHome, NO_COLOR: '1', TERM: 'dumb' },
+    cwd: tmp,
+    stdin: new Blob(['echo in-session-$(whoami)\nexit\n']),
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
+  const timer = setTimeout(() => terminal.kill(), 60_000)
+  const session = (await new Response(terminal.stdout).text()) + (await new Response(terminal.stderr).text())
+  clearTimeout(timer)
+  check('forge ssh opens a shell on the server as forge, in a terminal', /in-session-forge/.test(session) && await terminal.exited === 0, session)
   await expectForge(['env:pull', 'static.real.test', join(tmp, 'pulled.env')])
   check('forge env:pull wrote the environment the machine has', readFileSync(join(tmp, 'pulled.env'), 'utf8').includes('SECRET="it\'s $HOME"'), readFileSync(join(tmp, 'pulled.env'), 'utf8'))
 
