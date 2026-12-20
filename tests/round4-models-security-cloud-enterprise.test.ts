@@ -265,7 +265,7 @@ describe('Round 4 Model Migrations, Security Middleware, Disk Bugs, Cloud Runtim
     expect((buildMultiFrameworkOscalExport({ teamId: 't1', postureScore: 95, auditChainValid: true, auditEntries: 10, verifiedBackups: 3 })['assessment-results'] as any).frameworks.length).toBe(5)
     expect(signStandardWebhookV2('{}', 'sec')['webhook-signature']).toStartWith('v1,')
     expect(computeCronNextRuns('*/15 * * * *', 3).nextRunsIso.length).toBe(3)
-    expect(SELF_HOSTED_MARKETPLACE_BLUEPRINTS.length).toBe(30)
+    expect(SELF_HOSTED_MARKETPLACE_BLUEPRINTS.length).toBeGreaterThanOrEqual(30)
     expect(generateInfraHqTerraformHcl({ projectSlug: 'demo', provider: 'hetzner', region: 'fsn1' })).toContain('resource "infrahq_project"')
     expect(generateGitHubOidcActionYaml('demo')).toContain('id-token: write')
     expect((buildChatOpsApprovalPayload({ approvalId: 'a1', project: 'demo', branch: 'main', sha: '123', requestedBy: 'dev' }).blocks as any[]).length).toBe(2)

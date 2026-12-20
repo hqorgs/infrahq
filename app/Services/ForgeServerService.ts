@@ -41,6 +41,14 @@ import {
   upsertDaemon,
 } from '../Support/state-store'
 import { compareMultiCloudCost } from './InfraInventoryService'
+import type { OptimizedFramework } from './PantryStackOptimizerService'
+import {
+  generatePantryAtomicDeployScript,
+  generatePantryDepsYaml,
+  generatePantrySiteWebConfig,
+  getPantryStackProfile,
+  PANTRY_BOOTSTRAP_SCRIPT,
+} from './PantryStackOptimizerService'
 
 export interface ProvisionServerInput {
   name: string
@@ -72,13 +80,14 @@ const DB_SENSITIVE_PORTS = new Set([5432, 3306, 6379, 27017, 9200, 11211])
 export const BUILTIN_SERVER_RECIPES: ServerRecipe[] = [
   {
     id: 'recipe-wireguard-mesh',
-    name: 'Multi-Cloud WireGuard Private Mesh',
+    name: 'Multi-Cloud WireGuard Private Mesh (Pantry)',
     category: 'networking',
-    description: 'Configures an encrypted WireGuard mesh interface (10.88.0.0/16) linking AWS, GCP, and Hetzner servers with zero public DB exposure.',
+    description: 'Installs wireguard-tools via Pantry and configures an encrypted WireGuard mesh interface (10.88.0.0/16) linking AWS, GCP, and Hetzner servers with zero public DB exposure.',
     script: [
       '#!/usr/bin/env bash',
       'set -euo pipefail',
-      'apt-get update -qq && apt-get install -y -qq wireguard-tools',
+      PANTRY_BOOTSTRAP_SCRIPT,
+      'pantry install wireguard-tools --system',
       'umask 077 && wg genkey | tee /etc/wireguard/private.key | wg pubkey > /etc/wireguard/public.key',
       'ufw allow 51820/udp comment "InfraHQ WireGuard Mesh"',
       'systemctl enable wg-quick@wg0',
@@ -86,15 +95,64 @@ export const BUILTIN_SERVER_RECIPES: ServerRecipe[] = [
   },
   {
     id: 'recipe-bun-stacks-upgrade',
-    name: 'Upgrade Bun & Zero-Downtime Reload',
+    name: 'Upgrade Bun via Pantry & Zero-Downtime Reload',
     category: 'runtime',
-    description: 'Upgrades Bun runtime cleanly and triggers graceful systemd reloads for all active sites and queue workers.',
+    description: 'Upgrades Bun via Pantry cleanly and triggers graceful reloads for all active sites and queue workers.',
     script: [
       '#!/usr/bin/env bash',
       'set -euo pipefail',
-      'curl -fsSL https://bun.sh/install | bash',
+      PANTRY_BOOTSTRAP_SCRIPT,
+      'pantry install bun@latest --system',
       'systemctl daemon-reload',
       'systemctl reload-or-restart "infrahq-*.service"',
+    ].join('\n'),
+  },
+  {
+    id: 'recipe-pantry-laravel-octane',
+    name: 'Laravel Production Stack (Pantry PHP 8.4 + Composer + OPcache JIT + Horizon)',
+    category: 'runtime',
+    description: 'Installs PHP 8.4, Composer, Bun, PostgreSQL, Redis, and Nginx via Pantry, tunes OPcache JIT, and starts php-fpm + Horizon.',
+    script: [
+      '#!/usr/bin/env bash',
+      'set -euo pipefail',
+      PANTRY_BOOTSTRAP_SCRIPT,
+      'pantry install php@8.4 composer@2.8 bun@1.3 postgresql@17 redis@8 nginx --system',
+      'pantry enable php-fpm postgres redis nginx',
+      'pantry start php-fpm postgres redis nginx',
+      'echo "opcache.enable=1\nopcache.jit=tracing\nopcache.jit_buffer_size=128M\nopcache.validate_timestamps=0" > ~/.local/share/pantry/services/config/opcache-prod.ini',
+      'pantry restart php-fpm',
+    ].join('\n'),
+  },
+  {
+    id: 'recipe-pantry-wordpress-turbo',
+    name: 'WordPress Turbo Stack (Pantry PHP 8.3 + MySQL + Redis Object Cache + WP-CLI)',
+    category: 'runtime',
+    description: 'Installs PHP 8.3, MySQL 8.4, Redis, Nginx, and ImageMagick via Pantry, installs WP-CLI, disables pseudo wp-cron, and enables Redis Object Cache.',
+    script: [
+      '#!/usr/bin/env bash',
+      'set -euo pipefail',
+      PANTRY_BOOTSTRAP_SCRIPT,
+      'pantry install php@8.3 composer@2.8 mysql@8.4 redis@8 nginx imagemagick --system',
+      'pantry enable php-fpm mysql redis nginx',
+      'pantry start php-fpm mysql redis nginx',
+      'curl -fsSL https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar -o /usr/local/bin/wp && chmod +x /usr/local/bin/wp',
+      'wp --info',
+    ].join('\n'),
+  },
+  {
+    id: 'recipe-pantry-rails-yjit',
+    name: 'Ruby on Rails 8 Stack (Pantry Ruby 3.4 + YJIT + Postgres + Puma + Solid Queue)',
+    category: 'runtime',
+    description: 'Installs Ruby 3.4, RubyGems, PostgreSQL 17, Redis, Bun, Nginx, and ImageMagick via Pantry with RUBY_YJIT_ENABLE=1 and Bootsnap warmup.',
+    script: [
+      '#!/usr/bin/env bash',
+      'set -euo pipefail',
+      PANTRY_BOOTSTRAP_SCRIPT,
+      'pantry install ruby-lang@3.4 rubygems postgresql@17 redis@8 bun@1.3 nginx imagemagick --system',
+      'pantry enable postgres redis nginx',
+      'pantry start postgres redis nginx',
+      'gem install bundler --no-document',
+      'RUBY_YJIT_ENABLE=1 ruby -v',
     ].join('\n'),
   },
   {
@@ -141,14 +199,97 @@ function estimateServerMonthlyCents(provider: ProviderType, vcpus: number, memor
   return 0
 }
 
+function mapRuntimeStackToPantryPackages(runtimeStack: string[], proxyEngine: string): { packages: string[], services: string[] } {
+  const packages = new Set<string>()
+  const services = new Set<string>()
+  for (const raw of runtimeStack) {
+    const item = raw.toLowerCase()
+    if (item.startsWith('php')) {
+      packages.add(item.includes('@') ? item : item.replace('php-', 'php@'))
+      packages.add('composer@2.8')
+      services.add('php-fpm')
+    }
+    else if (item.startsWith('ruby') || item.includes('rails')) {
+      packages.add(item.includes('ruby-lang') ? item : 'ruby-lang@3.4')
+      packages.add('rubygems')
+      packages.add('imagemagick')
+    }
+    else if (item.startsWith('bun')) {
+      packages.add(item.includes('@') ? item : 'bun@1.3')
+    }
+    else if (item.startsWith('node')) {
+      packages.add(item.includes('@') ? item : 'node@22')
+    }
+    else if (item.includes('postgres')) {
+      packages.add('postgresql@17')
+      services.add('postgres')
+    }
+    else if (item.includes('mysql')) {
+      packages.add('mysql@8.4')
+      services.add('mysql')
+    }
+    else if (item.includes('mariadb')) {
+      packages.add('MariaDB@11.4')
+      services.add('mariadb')
+    }
+    else if (item.includes('redis')) {
+      packages.add('redis@8')
+      services.add('redis')
+    }
+    else if (item.includes('valkey')) {
+      packages.add('valkey@8')
+      services.add('valkey')
+    }
+    else if (item.includes('sqlite')) {
+      packages.add('sqlite3')
+    }
+    else if (item.includes('wordpress')) {
+      packages.add('php@8.3')
+      packages.add('composer@2.8')
+      packages.add('mysql@8.4')
+      packages.add('redis@8')
+      packages.add('imagemagick')
+      services.add('php-fpm')
+      services.add('mysql')
+      services.add('redis')
+    }
+    else if (item.includes('laravel')) {
+      packages.add('php@8.4')
+      packages.add('composer@2.8')
+      packages.add('bun@1.3')
+      packages.add('postgresql@17')
+      packages.add('redis@8')
+      services.add('php-fpm')
+      services.add('postgres')
+      services.add('redis')
+    }
+  }
+  if (packages.size === 0)
+    packages.add('bun@1.3')
+  if (proxyEngine === 'nginx') {
+    packages.add('nginx')
+    services.add('nginx')
+  }
+  else if (proxyEngine === 'caddy') {
+    packages.add('caddy')
+    services.add('caddy')
+  }
+  return { packages: [...packages], services: [...services] }
+}
+
 export function generateHardeningScript(server: Pick<ServerRecord, 'name' | 'sshUser' | 'proxyEngine' | 'runtimeStack' | 'firewallPorts'>): string {
   const ports = server.firewallPorts.map(p => `ufw allow ${p}/tcp`).join('\n')
-  const runtimeLines = server.runtimeStack.includes('docker')
-    ? 'curl -fsSL https://get.docker.com | sh'
-    : 'curl -fsSL https://bun.sh/install | bash'
+  const { packages, services } = mapRuntimeStackToPantryPackages(server.runtimeStack, server.proxyEngine)
+  const needsWpCli = server.runtimeStack.some(r => r.toLowerCase().includes('wordpress') || r.toLowerCase().includes('wp-cli'))
+  const serviceLines = services.length > 0
+    ? [
+        `pantry enable ${services.join(' ')}`,
+        `pantry start ${services.join(' ')}`,
+      ]
+    : []
   return [
     `#!/usr/bin/env bash`,
-    `# InfraHQ Automated Server Provisioning & Hardening (${server.name})`,
+    `# InfraHQ + Pantry Automated Server Provisioning & Hardening (${server.name})`,
     `set -euo pipefail`,
     `useradd -m -s /bin/bash ${server.sshUser} || true`,
     `usermod -aG sudo ${server.sshUser}`,
@@ -157,9 +298,12 @@ export function generateHardeningScript(server: Pick<ServerRecord, 'name' | 'ssh
     `ufw default deny incoming && ufw default allow outgoing`,
     ports,
     `ufw --force enable`,
-    runtimeLines,
+    PANTRY_BOOTSTRAP_SCRIPT,
+    `pantry install ${packages.join(' ')} --system`,
+    ...serviceLines,
+    ...(needsWpCli ? ['curl -fsSL https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar -o /usr/local/bin/wp && chmod +x /usr/local/bin/wp'] : []),
     `mkdir -p /srv/sites /var/log/infrahq`,
-    `echo "Provisioned ${server.name} with ${server.proxyEngine} proxy and ${server.runtimeStack.join(', ')}"`,
+    `echo "Provisioned ${server.name} via Pantry (${packages.join(', ')}) with ${server.proxyEngine} proxy"`,
   ].join('\n')
 }
 
@@ -179,23 +323,19 @@ export function generateRpxSiteConfig(site: Pick<SiteRecord, 'domain' | 'loopbac
   ].join('\n')
 }
 
-export function generateAtomicDeployScript(site: Pick<SiteRecord, 'domain' | 'rootPath'>, commitSha: string, buildCmd = 'bun run build'): string {
-  const baseDir = site.rootPath.replace(/\/current$/, '')
-  const releaseDir = `${baseDir}/releases/${commitSha}`
-  return [
-    `#!/usr/bin/env bash`,
-    `set -euo pipefail`,
-    `mkdir -p "${baseDir}/releases" "${baseDir}/shared/storage"`,
-    `git clone --depth 1 "$REPO_URL" "${releaseDir}"`,
-    `cd "${releaseDir}" && git checkout "${commitSha}"`,
-    `ln -sfn "${baseDir}/shared/.env" "${releaseDir}/.env"`,
-    `ln -sfn "${baseDir}/shared/storage" "${releaseDir}/storage"`,
-    `bun install --frozen-lockfile`,
+export function generateAtomicDeployScript(
+  site: Pick<SiteRecord, 'domain' | 'rootPath'>,
+  commitSha: string,
+  buildCmd = 'bun run build',
+  framework: OptimizedFramework = 'stacks',
+): string {
+  return generatePantryAtomicDeployScript({
+    framework,
+    domain: site.domain,
+    rootPath: site.rootPath,
+    commitSha,
     buildCmd,
-    `ln -sfn "${releaseDir}" "${baseDir}/current"`,
-    `systemctl reload-or-restart "infrahq-${site.domain.replace(/[^a-z0-9]+/gi, '-')}.service"`,
-    `ls -1dt "${baseDir}"/releases/* | tail -n +6 | xargs -r rm -rf`,
-  ].join('\n')
+  })
 }
 
 export function generateSystemdUnit(daemon: Pick<DaemonRecord, 'name' | 'command' | 'user' | 'memoryHighMb' | 'memoryMaxMb'>): string {
@@ -514,7 +654,12 @@ export function configureServerFirewall(
 
 const ALLOWED_REMOTE_COMMANDS = [
   /^buddy (?:migrate|migrate --diff|doctor|about|list|queue:status|compliance:check|security:scan|infrahq:sync)$/,
-  /^php artisan (?:migrate --force|cache:clear|config:cache|queue:restart|about)$/,
+  /^pantry (?:list|ls|services|services:ports|outdated|audit|upgrade|bootstrap --skip-shell-integration)$/,
+  /^pantry (?:start|stop|restart|status|enable|logs) [a-z0-9._-]+(?: [a-z0-9._-]+)*$/,
+  /^pantry install [a-z0-9@._/:^-]+(?: [a-z0-9@._/:^-]+)*(?: --system)?$/,
+  /^php artisan (?:migrate --force|optimize|optimize:clear|cache:clear|config:cache|route:cache|view:cache|event:cache|queue:restart|horizon:terminate|horizon:status|reverb:restart|pulse:restart|schedule:list|about|down|up)$/,
+  /^wp (?:core version|core verify-checksums|core update-db|cache flush|redis status|redis enable|cron event run --due-now|plugin list|theme list|rewrite flush --hard|db optimize|action-scheduler run)$/,
+  /^(?:RAILS_ENV=production )?bin\/rails (?:about|db:migrate:status|db:prepare|cache:clear|assets:precompile|solid_queue:status)$/,
   /^bun (?:--version|run build|run test)$/,
   /^systemctl (?:status|reload|restart) [a-z0-9._-]+$/,
   /^(?:uptime|df -h|free -m|uname -a)$/,
@@ -529,7 +674,7 @@ export function runSafeRemoteCommand(
   if (!ALLOWED_REMOTE_COMMANDS.some(rx => rx.test(clean))) {
     return {
       ok: false,
-      error: 'Command rejected by InfraHQ remote command allowlist. Allowed: buddy/artisan maintenance commands, systemctl status/reload/restart, and read-only host diagnostics.',
+      error: 'Command rejected by InfraHQ remote command allowlist. Allowed: pantry service/package commands, buddy/artisan/wp/rails maintenance commands, systemctl status/reload/restart, and read-only host diagnostics.',
     }
   }
 
@@ -552,6 +697,103 @@ export function runSafeRemoteCommand(
     metadata: { command: clean, exitCode: 0, receiptId: receipt.id },
   })
   return { ok: true, receipt }
+}
+
+export function provisionPantryFrameworkStack(
+  input: {
+    framework: OptimizedFramework
+    name: string
+    domain: string
+    provider?: ProviderType
+    region?: string
+    vcpus?: number
+    memoryGb?: number
+    enableOctane?: boolean
+    enableReverb?: boolean
+    enableWooCommerce?: boolean
+    enableSidekiq?: boolean
+  },
+  ctx: AuthContext,
+) {
+  const profile = getPantryStackProfile(input.framework)
+  const provider = input.provider || 'hetzner'
+  const region = input.region?.trim() || (provider === 'aws' ? 'us-east-1' : provider === 'gcp' ? 'us-central1' : 'fsn1')
+
+  const { server, hardeningScript, providerComparison } = provisionServer({
+    name: input.name.trim() || `${input.framework}-prod`,
+    provider,
+    region,
+    vcpus: input.vcpus ?? 4,
+    memoryGb: input.memoryGb ?? 8,
+    proxyEngine: profile.proxyEngine,
+    runtimeStack: [input.framework, ...profile.pantryPackages],
+  }, ctx)
+
+  const cleanDomain = input.domain.trim() || `${server.name}.infrahq.app`
+  const siteRes = attachSiteToServer(server.id, {
+    domain: cleanDomain,
+    proxyEngine: profile.proxyEngine,
+  }, ctx)
+
+  const dbEngine: ManagedDatabaseRecord['engine'] = profile.recommendedDb === 'sqlite' ? 'postgres' : profile.recommendedDb
+  const database = provisionManagedDatabase({
+    name: `${server.name.replace(/[^a-z0-9]+/gi, '_')}_db`,
+    engine: dbEngine,
+    provider,
+    region,
+  }, ctx)
+
+  const daemons = profile.daemons.map(d => createOrUpdateDaemon(server.id, {
+    name: d.name,
+    command: d.command,
+    memoryHighMb: d.memoryHighMb,
+    memoryMaxMb: d.memoryMaxMb,
+  }, ctx))
+
+  const crons = profile.crons.map(c => createCronJobWithHeartbeat({
+    serverId: server.id,
+    name: c.name,
+    schedule: c.schedule,
+    command: `cd /srv/sites/${cleanDomain}/current && ${c.command}`,
+  }, ctx))
+
+  const depsYaml = generatePantryDepsYaml({
+    framework: input.framework,
+    domain: cleanDomain,
+    enableOctane: input.enableOctane,
+    enableReverb: input.enableReverb,
+    enableWooCommerce: input.enableWooCommerce,
+    enableSidekiq: input.enableSidekiq,
+  })
+
+  const webConfig = generatePantrySiteWebConfig({
+    framework: input.framework,
+    domain: cleanDomain,
+    rootPath: `/srv/sites/${cleanDomain}/current`,
+    loopbackPort: profile.defaultPort,
+  })
+
+  const atomicDeployScript = generatePantryAtomicDeployScript({
+    framework: input.framework,
+    domain: cleanDomain,
+    rootPath: `/srv/sites/${cleanDomain}/current`,
+    commitSha: 'main',
+    buildCmd: profile.buildCommand,
+  })
+
+  return {
+    profile,
+    server,
+    site: siteRes.site,
+    database,
+    daemons,
+    crons,
+    depsYaml,
+    hardeningScript,
+    webConfig,
+    atomicDeployScript,
+    providerComparison,
+  }
 }
 
 export function getForgeInventory(teamId = 'team-default') {

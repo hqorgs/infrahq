@@ -61,7 +61,7 @@ export interface ProjectRecord {
   repoUrl: string
   gitProvider: 'github' | 'gitlab' | 'bitbucket' | 'cli'
   defaultBranch: string
-  framework: 'stacks' | 'laravel' | 'nextjs' | 'nuxt' | 'astro' | 'bun' | 'docker' | 'static'
+  framework: 'stacks' | 'laravel' | 'wordpress' | 'rails' | 'nextjs' | 'nuxt' | 'astro' | 'bun' | 'docker' | 'static'
   rootDir: string
   installCommand: string
   buildCommand: string

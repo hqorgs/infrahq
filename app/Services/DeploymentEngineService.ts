@@ -75,14 +75,16 @@ export interface CreateProjectInput {
 
 export function detectFrameworkDefaults(framework: ProjectRecord['framework']) {
   const presets: Record<ProjectRecord['framework'], { install: string, build: string, output: string }> = {
-    stacks: { install: 'bun install --frozen-lockfile', build: 'bun run build', output: 'dist' },
-    laravel: { install: 'composer install --no-dev --optimize-autoloader && bun install', build: 'bun run build', output: 'public/build' },
-    nextjs: { install: 'bun install --frozen-lockfile', build: 'bun run build', output: '.next' },
-    nuxt: { install: 'bun install --frozen-lockfile', build: 'bun run build', output: '.output' },
-    astro: { install: 'bun install --frozen-lockfile', build: 'bun run build', output: 'dist' },
-    bun: { install: 'bun install --frozen-lockfile', build: 'bun build ./src/index.ts --outdir ./dist --target bun', output: 'dist' },
+    stacks: { install: 'pantry install && bun install --frozen-lockfile', build: 'bun run build', output: 'dist' },
+    laravel: { install: 'pantry install && composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction && bun install --frozen-lockfile', build: 'bun run build && php artisan optimize', output: 'public/build' },
+    wordpress: { install: 'pantry install && (test -f composer.json && composer install --no-dev --optimize-autoloader --no-interaction || true)', build: 'wp core verify-checksums || true', output: 'web' },
+    rails: { install: 'pantry install && bundle config set --local deployment true && bundle install --jobs 4 --retry 3', build: 'RUBY_YJIT_ENABLE=1 RAILS_ENV=production SECRET_KEY_BASE_DUMMY=1 bundle exec bootsnap precompile --gemfile app/ lib/ && RAILS_ENV=production SECRET_KEY_BASE_DUMMY=1 bin/rails assets:precompile', output: 'public/assets' },
+    nextjs: { install: 'pantry install && bun install --frozen-lockfile', build: 'bun run build', output: '.next' },
+    nuxt: { install: 'pantry install && bun install --frozen-lockfile', build: 'bun run build', output: '.output' },
+    astro: { install: 'pantry install && bun install --frozen-lockfile', build: 'bun run build', output: 'dist' },
+    bun: { install: 'pantry install && bun install --frozen-lockfile', build: 'bun build ./src/index.ts --outdir ./dist --target bun', output: 'dist' },
     docker: { install: 'docker build .', build: 'docker build -t app:latest .', output: '.' },
-    static: { install: 'bun install', build: 'bun run build', output: 'dist' },
+    static: { install: 'pantry install && bun install', build: 'bun run build', output: 'dist' },
   }
   return presets[framework] || presets.stacks
 }
@@ -212,11 +214,20 @@ export function triggerDeployment(
   const previewUrl = environment.customDomain ? `https://${environment.customDomain}` : environment.vanityUrl
   const now = new Date().toISOString()
 
+  const frameworkStep = project.framework === 'laravel'
+    ? '[00:13.4] Laravel cutover: php artisan migrate --force && php artisan optimize && pantry restart php-fpm && php artisan horizon:terminate'
+    : project.framework === 'wordpress'
+      ? '[00:13.4] WordPress cutover: wp core update-db && wp redis enable && wp cache flush && pantry restart php-fpm'
+      : project.framework === 'rails'
+        ? '[00:13.4] Rails 8 cutover: RUBY_YJIT_ENABLE=1 bin/rails db:prepare && phased Puma restart && pantry restart rails-solid-queue'
+        : `[00:13.4] Pantry runtime verified (${project.framework})`
+
   const buildLogs = [
     `[00:00.1] Queued ${project.slug} (${environment.name}) on ${project.provider.toUpperCase()} ${project.region} [${project.deployTarget}]`,
     `[00:01.8] Cloned ${project.repoUrl} @ ${branch} (${commitSha})`,
-    `[00:05.4] Installed dependencies via "${project.installCommand}" (cache hit 96%)`,
+    `[00:05.4] Installed dependencies via "${project.installCommand}" (Pantry CDN cache hit 96%)`,
     `[00:12.2] Built ${project.framework} artifact via "${project.buildCommand}"`,
+    frameworkStep,
     `[00:14.0] Security posture & malware gate: 0 critical findings, 0 quarantined files`,
     `[00:17.5] Healthcheck passed on ${immutableUrl}/api/health (200 OK · 16ms)`,
     canaryPct < 100
