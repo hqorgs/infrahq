@@ -7,7 +7,7 @@ can be pointed at an InfraHQ workspace and keep working. There are three parts:
 |---|---|---|
 | HTTP API | `/api/forge` | All 279 operations of the Forge API, same paths, bodies and responses |
 | SDK client | `@infrahq/sdk` (`Forge`) | The Forge SDK's 269 methods and 45 resource classes, in TypeScript |
-| CLI | `@infrahq/forge-cli` (`forge`) | The Forge CLI's 34 commands, same names, arguments, prompts and output |
+| CLI | `packages/forge-cli` (`forge`) | The Forge CLI's 34 commands, same names, arguments, prompts and output |
 
 ## The HTTP API
 
@@ -23,7 +23,9 @@ curl https://your-infrahq.example/api/forge/orgs \
   -H "Accept: application/json"
 ```
 
-- **Authentication** is an InfraHQ API token sent as a Bearer token. What a token may do is
+- **Authentication** is an InfraHQ API token sent as a Bearer token. Outside local development
+  a request without one is a 401; in local development InfraHQ signs such a request in as the
+  default workspace owner, as it does for the rest of its API. What a token may do is
   decided by its InfraHQ role; each operation is mapped to an InfraHQ permission by what it
   touches.
 - **An organization is an InfraHQ workspace.** Its slug is the workspace slug. A token only
@@ -107,8 +109,11 @@ hand.
 
 ## The CLI
 
-`@infrahq/forge-cli` installs a `forge` binary (also available as `infrahq-forge`, for a
-machine that has Laravel's `forge` too). In this repository, `bun run forge <command>`.
+The CLI lives in `packages/forge-cli`. In this repository, run it with `bun run forge <command>`.
+To use it elsewhere, `bun run build` in `packages/forge-cli` writes `dist/forge.js`, one
+self-contained file that needs only Bun (`build:binary` makes an executable that needs nothing).
+Name it `forge`, or `infrahq-forge` on a machine that has Laravel's `forge` too. Neither the CLI
+nor the SDK is published to npm yet.
 
 ```bash
 forge login --url https://your-infrahq.example   # asks for an API token
@@ -147,11 +152,13 @@ that go through the real router:
 | `tests/forge/cli-port.generated.test.ts` | 106 of the Forge CLI's tests, translated |
 | `tests/forge/cli.test.ts` | The CLI end to end against the real API |
 | `tests/forge/store.test.ts` | Paging in every scope, and that each list reads from an index |
+| `tests/forge/boot.test.ts` | The app booted from its own route registry on a real port, with authentication required, used over HTTP and by the `forge` binary |
 
 ```bash
 bun test ./tests/forge
 bun scripts/forge-port.ts <forge-sdk checkout> [forge-cli checkout]   # regenerate the ports
 bun scripts/forge-bench.ts                                            # time the hot paths
+bun scripts/forge-smoke.ts                                            # boot the app and use it from outside
 ```
 
 `scripts/forge-port.ts` translates the straight-line PHP these projects are written in. What it
