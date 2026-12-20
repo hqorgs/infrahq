@@ -256,7 +256,7 @@ onMount(() => {
     <div class="flex flex-col gap-4 lg:col-span-7 p-5 bg-panel border border-line rounded-panel">
       <h2 class="font-semibold text-fg-strong text-sm">Managed Fleet Servers</h2>
       <div class="flex flex-col gap-2.5">
-        <template :for="srv in servers()">
+        <template :for="srv in servers()" :key="srv.id">
           <div @click="targetServerId.set(srv.id)" class="flex flex-wrap gap-3 items-center justify-between p-3.5 bg-surface/70 border rounded-control cursor-pointer" :class="targetServerId() === srv.id ? 'border-accent' : 'border-line'">
             <div>
               <div class="flex gap-2 items-center">
@@ -286,7 +286,7 @@ onMount(() => {
         <button type="button" @click="handleAttachSite()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Add Site</button>
       </div>
       <div class="flex flex-col gap-2">
-        <template :for="st in sites()">
+        <template :for="st in sites()" :key="st.id">
           <div class="p-3 bg-surface/70 border border-line rounded-control">
             <p class="font-mono font-semibold text-fg-strong text-xs" :text="st.domain"></p>
             <p class="mt-0.5 font-mono text-[11px] text-fg-muted" :text="`127.0.0.1:${st.loopbackPort} · ${st.proxyEngine} · ${st.sslMode}`"></p>
@@ -302,13 +302,13 @@ onMount(() => {
         <button type="button" @click="handleCreateDaemon()" class="px-3 py-1.5 font-semibold text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Add Worker Daemon</button>
       </div>
       <div class="flex flex-col gap-2">
-        <template :for="d in daemons()">
+        <template :for="d in daemons()" :key="d.id">
           <div class="p-3 bg-surface/70 border border-line rounded-control">
             <p class="font-semibold text-fg-strong text-xs" :text="`${d.name} (${d.replicas}x · ${d.memoryMaxMb}M cap)`"></p>
             <p class="mt-0.5 font-mono text-[11px] text-fg-muted truncate" :text="d.command"></p>
           </div>
         </template>
-        <template :for="c in cronJobs()">
+        <template :for="c in cronJobs()" :key="c.id">
           <div class="p-3 bg-surface/70 border border-line rounded-control">
             <p class="font-semibold text-fg-strong text-xs" :text="`Cron: ${c.name} (${c.schedule})`"></p>
             <p class="mt-0.5 font-mono text-[10px] text-success truncate" :text="c.statushqPingUrl || c.command"></p>
@@ -330,7 +330,7 @@ onMount(() => {
         <button type="button" @click="handleCreateDb()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Add</button>
       </div>
       <div class="flex flex-col gap-2">
-        <template :for="db in databases()">
+        <template :for="db in databases()" :key="db.id || db.name">
           <div class="flex items-center justify-between p-3 bg-surface/70 border border-line rounded-control">
             <div>
               <p class="font-semibold text-fg-strong text-xs" :text="`${db.name} (${db.engine} ${db.version})`"></p>
@@ -339,7 +339,7 @@ onMount(() => {
             <button type="button" @click="handleTriggerBackup(db)" class="px-2 py-1 font-medium text-xs bg-panel border border-line rounded">Backup</button>
           </div>
         </template>
-        <template :for="bk in backups()">
+        <template :for="bk in backups()" :key="bk.id">
           <p class="px-2.5 py-1.5 font-mono text-[11px] text-success bg-success/10 rounded" :text="`Verified ${bk.destination.toUpperCase()} snapshot ${bk.id} (${bk.sizeMb} MB)`"></p>
         </template>
       </div>
@@ -360,7 +360,7 @@ onMount(() => {
       </div>
     </div>
     <div :show="meshPeers().length > 0" class="flex flex-wrap gap-2">
-      <template :for="peer in meshPeers()">
+      <template :for="peer in meshPeers()" :key="peer.id">
         <span class="px-2.5 py-1 font-mono text-[11px] bg-surface border border-line rounded-control" :text="`${peer.serverName} · ${peer.meshIp} (${peer.endpoint})`"></span>
       </template>
     </div>
@@ -369,7 +369,7 @@ onMount(() => {
   <div class="p-5 bg-panel border border-line rounded-panel">
     <h2 class="mb-3 font-semibold text-fg-strong text-sm">Reusable Team Provisioning Recipes</h2>
     <div class="grid gap-3 grid-cols-1 md:grid-cols-2">
-      <template :for="rec in recipes()">
+      <template :for="rec in recipes()" :key="rec.name">
         <div class="flex flex-col gap-2 justify-between p-4 bg-surface/70 border border-line rounded-control">
           <div>
             <span class="px-2 py-0.5 font-mono text-[10px] uppercase bg-panel border border-line rounded-pill" :text="rec.category"></span>

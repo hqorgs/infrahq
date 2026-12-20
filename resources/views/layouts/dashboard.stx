@@ -684,7 +684,7 @@ useEventListener('keydown', (e: KeyboardEvent) => {
             <button type="button" @click="paletteOpen.set(false)" class="px-1.5 py-0.5 font-mono text-[10px] text-fg-muted bg-surface border border-line rounded">ESC</button>
           </div>
           <div class="flex overflow-y-auto flex-col p-1.5 max-h-80">
-            <template :for="(item, idx) in filteredPalette()">
+            <template :for="(item, idx) in filteredPalette()" :key="item.id || item.href">
               <button
                 type="button"
                 @click="runPaletteItem(item)"
@@ -726,7 +726,7 @@ useEventListener('keydown', (e: KeyboardEvent) => {
 
       <!-- Global Toast Stack -->
       <div class="flex bottom-16 fixed right-4 z-50 lg:bottom-4 flex-col gap-2 pointer-events-none">
-        <template :for="t in toasts()">
+        <template :for="t in toasts()" :key="t.id">
           <div class="px-3.5 py-2 font-mono text-fg-strong text-xs bg-panel border border-line rounded-control shadow-lg" :text="t.text"></div>
         </template>
       </div>

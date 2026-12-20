@@ -51,7 +51,7 @@ onMount(() => {
 
   <div class="grid gap-6 grid-cols-1 lg:grid-cols-12">
     <div class="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:col-span-8">
-      <template :for="node in filteredNodes()">
+      <template :for="node in filteredNodes()" :key="node.id">
         <button
           type="button"
           @click="selectedNode.set(node)"
@@ -72,7 +72,7 @@ onMount(() => {
       <h2 class="font-semibold text-base text-fg-strong">Active Connections</h2>
       <p class="text-fg-muted text-xs" :text="`${nodes().length} nodes · ${edges().length} directed links`"></p>
       <div class="flex flex-col gap-2">
-        <template :for="edge in edges()">
+        <template :for="edge in edges()" :key="`${edge.from}>${edge.to}`">
           <div class="p-2.5 font-mono text-[11px] bg-surface border border-line rounded-control">
             <span class="text-fg-strong" :text="edge.from"></span>
             <span class="mx-1.5 text-accent" :text="`--${edge.label}-->`"></span>

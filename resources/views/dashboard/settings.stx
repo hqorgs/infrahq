@@ -92,7 +92,7 @@ onMount(() => {
       </div>
       <div :show="loading()" class="h-16 bg-surface rounded animate-pulse"></div>
       <div :show="!loading()" class="space-y-2">
-        <template :for="prof in (localStatus()?.awsProfiles || [])">
+        <template :for="prof in (localStatus()?.awsProfiles || [])" :key="prof.name">
           <label class="flex gap-2.5 items-center justify-between p-2.5 bg-surface/60 border border-line rounded-control cursor-pointer">
             <div class="flex gap-2 items-center min-w-0">
               <input type="checkbox" :checked="selectedAwsProfiles().includes(prof.name)" @change="toggleAwsProfile(prof.name)" />
@@ -115,7 +115,7 @@ onMount(() => {
       </div>
       <div :show="loading()" class="h-16 bg-surface rounded animate-pulse"></div>
       <div :show="!loading()" class="overflow-y-auto space-y-1.5 max-h-72">
-        <template :for="proj in (localStatus()?.gcpProjects || [])">
+        <template :for="proj in (localStatus()?.gcpProjects || [])" :key="proj.projectId">
           <label class="flex gap-2.5 items-center justify-between p-2 bg-surface/60 border border-line rounded-control cursor-pointer">
             <div class="flex gap-2 items-center min-w-0">
               <input type="checkbox" :checked="selectedGcpProjects().includes(proj.projectId)" @change="toggleGcpProject(proj.projectId)" />

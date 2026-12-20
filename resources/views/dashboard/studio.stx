@@ -99,15 +99,15 @@ onMount(() => {
       <table class="w-full font-mono text-left text-xs">
         <thead class="text-fg-muted bg-surface border-b border-line">
           <tr>
-            <template :for="col in columns()">
+            <template :for="col in columns()" :key="col">
               <th class="px-3 py-2" :text="col"></th>
             </template>
           </tr>
         </thead>
         <tbody class="divide-line divide-y">
-          <template :for="row in rows()">
+          <template :for="(row, idx) in rows()" :key="idx">
             <tr>
-              <template :for="col in columns()">
+              <template :for="col in columns()" :key="col">
                 <td class="px-3 py-2 text-fg" :text="String(row[col] ?? '')"></td>
               </template>
             </tr>

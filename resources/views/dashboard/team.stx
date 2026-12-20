@@ -151,7 +151,7 @@ onMount(() => {
           <button type="button" @click="createTeam()" class="px-3 py-1.5 font-semibold text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Create</button>
         </div>
         <div class="flex flex-wrap gap-1.5 mt-3">
-          <template :for="t in teams()">
+          <template :for="t in teams()" :key="t.slug">
             <span class="px-2 py-0.5 font-mono text-[11px] bg-surface border border-line rounded-pill" :text="`${t.name} (${t.slug})`"></span>
           </template>
         </div>
@@ -161,7 +161,7 @@ onMount(() => {
     <div class="flex flex-col gap-4 lg:col-span-7 p-6 bg-panel border border-line rounded-panel">
       <h2 class="font-semibold text-base text-fg-strong">Workspace Members</h2>
       <div class="flex flex-col gap-2">
-        <template :for="m in members()">
+        <template :for="m in members()" :key="m.id">
           <div class="flex flex-wrap gap-3 items-center justify-between p-3 bg-surface/70 border border-line rounded-control">
             <div>
               <p class="font-semibold text-fg-strong text-sm" :text="m.email"></p>
@@ -183,7 +183,7 @@ onMount(() => {
       <div :show="invites().length > 0" class="mt-4 pt-4 border-line border-t">
         <h3 class="mb-2 font-semibold text-fg-strong text-sm">Pending Invitations</h3>
         <div class="flex flex-col gap-2">
-          <template :for="inv in invites()">
+          <template :for="inv in invites()" :key="inv.id">
             <div class="flex flex-wrap gap-3 items-center justify-between p-3 bg-surface/60 border border-line rounded-control">
               <div>
                 <span class="font-semibold text-fg-strong text-xs" :text="inv.email"></span>

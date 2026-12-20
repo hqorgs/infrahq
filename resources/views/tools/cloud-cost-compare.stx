@@ -145,7 +145,7 @@ async function copyProvisionCli(cmd: string, label: string) {
 
     <div class="flex flex-col gap-4 lg:col-span-7">
       <div :show="copiedCli() !== ''" class="px-3.5 py-2 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="copiedCli()"></div>
-      <template :for="item in estimates()">
+      <template :for="item in estimates()" :key="item.name">
         <div class="flex flex-col gap-3 p-5 bg-panel border border-line rounded-panel">
           <div class="flex gap-4 items-center justify-between">
             <div>

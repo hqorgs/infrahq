@@ -83,7 +83,7 @@ onMount(() => {
         <h2 class="font-semibold text-fg-strong text-sm">Generated config/cloud.ts</h2>
         <span class="font-mono text-[11px] text-success" :text="metaSummary()"></span>
       </div>
-      <template :for="w in warnings()">
+      <template :for="(w, idx) in warnings()" :key="idx">
         <p class="px-3 py-2 text-warning text-xs bg-warning-soft/50 border border-warning/30 rounded" :text="w"></p>
       </template>
       <pre class="overflow-x-auto flex-1 p-3.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" :text="outputCode()"></pre>

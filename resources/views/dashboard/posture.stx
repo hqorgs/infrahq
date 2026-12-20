@@ -148,7 +148,7 @@ async function copyCli(cmd: string) {
   <div :show="scanSummary() !== ''" class="px-4 py-2 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" :text="scanSummary()"></div>
 
   <div class="flex flex-col gap-3">
-    <template :for="f in findings()">
+    <template :for="f in findings()" :key="f.id">
       <article
         :show="(severityFilter() === 'all' || severityFilter() === f.severity) && (providerFilter() === 'all' || providerFilter() === f.provider)"
         class="flex flex-col gap-3 p-5 bg-panel border border-line rounded-panel"

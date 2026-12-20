@@ -49,7 +49,7 @@ async function deployBlueprint(bp: any) {
 <div class="flex flex-col gap-4">
   <div class="flex flex-wrap gap-2 items-center justify-between">
     <div class="flex flex-wrap gap-1.5">
-      <template :for="cat in ['All', 'Analytics', 'CMS', 'Automation', 'Database', 'DevTools', 'Storage', 'Collaboration', 'Security']">
+      <template :for="cat in ['All', 'Analytics', 'CMS', 'Automation', 'Database', 'DevTools', 'Storage', 'Collaboration', 'Security']" :key="cat">
         <button type="button" @click="category.set(cat)" class="px-2.5 py-1 font-medium text-xs rounded-control" :class="category() === cat ? 'bg-accent-soft text-accent-soft-ink' : 'bg-panel text-fg-muted border border-line'" :text="cat === 'All' ? `All (${blueprints().length})` : `${cat} (${blueprints().filter(b => b.category === cat).length})`"></button>
       </template>
     </div>
@@ -59,7 +59,7 @@ async function deployBlueprint(bp: any) {
   <div :show="notice() !== ''" class="px-4 py-2.5 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
 
   <div class="grid gap-4 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
-    <template :for="bp in filtered()">
+    <template :for="bp in filtered()" :key="bp.name">
       <article class="flex flex-col gap-3 justify-between p-5 bg-panel border border-line rounded-panel">
         <div>
           <div class="flex items-center justify-between">
@@ -69,7 +69,7 @@ async function deployBlueprint(bp: any) {
           <p class="mt-1 text-fg-muted text-xs" :text="`Replaces ${bp.replacesSaas} · ${bp.category}`"></p>
           <p class="mt-2 font-mono text-[11px] text-fg-subtle truncate" :text="bp.image"></p>
           <div class="flex flex-wrap gap-1 mt-3">
-            <template :for="inc in bp.autoIncludes">
+            <template :for="inc in bp.autoIncludes" :key="inc">
               <span class="px-2 py-0.5 font-mono text-[10px] text-fg-muted bg-surface border border-line rounded" :text="inc"></span>
             </template>
           </div>

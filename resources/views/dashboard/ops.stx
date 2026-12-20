@@ -150,7 +150,7 @@ onMount(() => {
       <textarea rows="3" :value="sqlInput()" @input="sqlInput.set($event.target.value)" class="p-3 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control"></textarea>
       <div :show="sqlResult() !== null" class="flex flex-col gap-2">
         <p class="font-mono text-xs" :class="sqlResult()?.safe ? 'text-success' : 'text-danger'" :text="sqlResult()?.safe ? 'SAFE: Zero table locks detected' : `BLOCKED: ${(sqlResult()?.issues || []).length} lock-unsafe DDL issue(s) found`"></p>
-        <template :for="iss in (sqlResult()?.issues || [])">
+        <template :for="(iss, idx) in (sqlResult()?.issues || [])" :key="idx">
           <div class="p-2.5 text-xs bg-surface border border-line rounded-control">
             <p class="font-mono font-semibold text-danger" :text="`${iss.severity.toUpperCase()} · ${iss.rule}`"></p>
             <p class="mt-0.5 text-fg-strong" :text="iss.message"></p>
@@ -166,7 +166,7 @@ onMount(() => {
         <button type="button" @click="addGpuWorker()" class="px-3 py-1 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Provision vLLM Node</button>
       </div>
       <div class="flex flex-col gap-2">
-        <template :for="g in gpuFleet()">
+        <template :for="g in gpuFleet()" :key="g.id">
           <div class="flex flex-wrap gap-2 items-center justify-between p-3 bg-surface border border-line rounded-control">
             <div>
               <p class="font-semibold text-fg-strong text-xs" :text="`${g.name} · ${g.gpuModel} (${g.vramGb} GB VRAM)`"></p>
@@ -182,7 +182,7 @@ onMount(() => {
           <button type="button" @click="createTunnel()" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Open Tunnel :3000</button>
         </div>
         <div class="flex flex-col gap-1.5">
-          <template :for="t in tunnels()">
+          <template :for="t in tunnels()" :key="t.publicUrl">
             <div class="p-2.5 font-mono text-[11px] bg-surface border border-line rounded-control" :text="`${t.publicUrl} -> localhost:${t.localPort} (${t.requireSso ? 'Team SSO' : 'Public'})`"></div>
           </template>
         </div>
@@ -193,7 +193,7 @@ onMount(() => {
   <div :show="failoverPlan() !== null" class="p-5 bg-panel border border-danger/40 rounded-panel">
     <h2 class="font-semibold text-base text-fg-strong" :text="`Multi-Cloud Failover Plan (Est. RTO: ${failoverPlan()?.estimatedRtoSeconds}s)`"></h2>
     <div class="flex flex-col gap-1.5 mt-3 font-mono text-fg text-xs">
-      <template :for="step in (failoverPlan()?.steps || [])">
+      <template :for="(step, idx) in (failoverPlan()?.steps || [])" :key="idx">
         <div class="p-2 bg-surface border border-line rounded-control" :text="step"></div>
       </template>
     </div>
@@ -203,7 +203,7 @@ onMount(() => {
     <h2 class="font-semibold text-base text-fg-strong">Unit Economics &amp; ARM64 / Spot Savings Advisor</h2>
     <p class="mt-1 font-mono text-fg-muted text-xs" :text="`Cost / 1M req: $${unitEcon()?.unitEconomics?.costPerMillionRequestsUsd ?? 0} · ARM64/Spot Savings Available: $${((unitEcon()?.arm64Advisor?.totalMonthlySavingsCents ?? 0) / 100).toFixed(0)}/mo`"></p>
     <div class="grid gap-2 grid-cols-1 md:grid-cols-2 mt-3">
-      <template :for="rec in (unitEcon()?.arm64Advisor?.recommendations || [])">
+      <template :for="(rec, idx) in (unitEcon()?.arm64Advisor?.recommendations || [])" :key="idx">
         <div class="p-3 bg-surface border border-line rounded-control">
           <p class="font-semibold text-fg-strong text-xs" :text="`${rec.resourceName}: ${rec.currentTier} -> ${rec.recommendedTier}`"></p>
           <p class="mt-1 font-mono text-success text-xs" :text="`Save $${(rec.monthlySavingsCents / 100).toFixed(0)}/mo (${rec.strategy})`"></p>

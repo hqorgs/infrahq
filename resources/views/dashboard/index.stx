@@ -557,7 +557,7 @@ function compareHrefFor(node: any): string {
         <span class="px-2 py-0.5 font-mono tabular-nums text-[11px] text-fg-muted bg-surface rounded-pill" :text="`${openAlertsCount()} open`">{{ snap.totals.openAlerts }} open</span>
       </div>
       <div class="flex flex-col gap-1.5">
-        <template :for="a in alerts()">
+        <template :for="a in alerts()" :key="a.id">
           <div class="flex gap-3 items-start justify-between p-2.5 bg-surface/60 rounded-control">
             <div class="min-w-0">
               <div class="flex gap-1.5 items-center">
@@ -623,7 +623,7 @@ function compareHrefFor(node: any): string {
         <!-- Related Open Security Findings -->
         <div :show="inspectedFindings().length > 0" class="space-y-1.5">
           <p class="font-mono text-[10px] text-fg-muted tracking-[0.06em] uppercase">Related Findings</p>
-          <template :for="f in inspectedFindings()">
+          <template :for="f in inspectedFindings()" :key="f.id">
             <div class="p-2.5 bg-danger/8 border border-danger/20 rounded-control">
               <p class="font-medium text-fg-strong text-xs" :text="f.title"></p>
               <button

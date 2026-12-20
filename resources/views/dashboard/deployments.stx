@@ -376,7 +376,7 @@ onMount(() => {
         <h2 class="font-semibold text-fg-strong text-sm">Immutable Deployments &amp; Instant Rollback</h2>
         <div class="flex flex-wrap gap-2 items-center">
           <select :value="deployProjectId()" @change="deployProjectId.set($event.target.value); loadSecrets($event.target.value)" class="px-2.5 py-1 text-fg-strong text-xs bg-surface border border-line rounded-control">
-            <template :for="p in projects()">
+            <template :for="p in projects()" :key="p.id">
               <option :value="p.id" :text="p.name"></option>
             </template>
           </select>
@@ -386,7 +386,7 @@ onMount(() => {
       </div>
 
       <div class="flex flex-col gap-2.5">
-        <template :for="d in deployments()">
+        <template :for="d in deployments()" :key="d.id">
           <div @click="selectedDeploy.set(d); diagnosis.set(null)" class="flex flex-wrap gap-3 items-center justify-between p-3.5 bg-surface/70 hover:bg-surface border border-line rounded-control transition-colors cursor-pointer">
             <div class="min-w-0">
               <div class="flex flex-wrap gap-2 items-center">
@@ -413,7 +413,7 @@ onMount(() => {
       <div :show="selectedDeploy() !== null" class="flex flex-col gap-3">
         <template :if="selectedDeploy()">
           <div class="flex flex-wrap gap-1.5">
-            <template :for="ph in selectedDeploy().phases">
+            <template :for="ph in selectedDeploy().phases" :key="ph.name">
               <span class="px-2 py-0.5 font-mono text-[10px] bg-surface border border-line rounded-pill" :text="`${ph.name} (${(ph.durationMs / 1000).toFixed(1)}s)`"></span>
             </template>
           </div>
@@ -443,7 +443,7 @@ onMount(() => {
     <div class="lg:col-span-6 p-5 bg-panel border border-line rounded-panel">
       <h2 class="mb-3 font-semibold text-fg-strong text-sm">Environments (Auto-Scale, Idle Hibernation &amp; Maintenance)</h2>
       <div class="flex flex-col gap-2.5">
-        <template :for="env in environments()">
+        <template :for="env in environments()" :key="env.name">
           <div class="flex flex-wrap gap-3 items-center justify-between p-3.5 bg-surface/70 border border-line rounded-control">
             <div>
               <div class="flex gap-2 items-center">
@@ -501,7 +501,7 @@ onMount(() => {
         </div>
         <template :if="planDiff()">
           <div class="flex flex-col gap-1.5 mb-2">
-            <template :for="c in planDiff().changes">
+            <template :for="(c, idx) in planDiff().changes" :key="idx">
               <div class="flex items-center justify-between px-3 py-2 font-mono text-[11px] bg-surface border border-line rounded">
                 <span class="truncate"><strong class="text-success">+</strong> <span :text="`${c.resourceType} (${c.region})`"></span></span>
                 <span class="shrink-0 text-fg-strong" :text="`+$${(c.monthlyDeltaCents / 100).toFixed(0)}/mo`"></span>
@@ -509,7 +509,7 @@ onMount(() => {
             </template>
           </div>
           <p class="font-mono text-fg-strong text-xs" :text="`Estimated monthly delta: +$${(planDiff().totalMonthlyDeltaCents / 100).toFixed(0)}/mo`"></p>
-          <template :for="w in planDiff().costWarnings">
+          <template :for="(w, idx) in planDiff().costWarnings" :key="idx">
             <p class="mt-2 px-3 py-2 text-warning text-xs bg-warning-soft/50 border border-warning/30 rounded" :text="w"></p>
           </template>
         </template>
@@ -529,7 +529,7 @@ onMount(() => {
           <button type="button" @click="handleSaveSecret()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded">Encrypt Secret</button>
         </div>
         <div class="flex flex-wrap gap-1.5 mb-3">
-          <template :for="s in secrets()">
+          <template :for="s in secrets()" :key="`${s.scope}:${s.key}`">
             <span class="px-2 py-0.5 font-mono text-[11px] bg-surface border border-line rounded" :text="`${s.scope}:${s.key}=${s.maskedValue}`"></span>
           </template>
         </div>
@@ -538,7 +538,7 @@ onMount(() => {
           <button type="button" @click="handleCreateFreeze()" class="px-3 py-1.5 font-semibold text-danger text-xs bg-danger/10 border border-danger/30 rounded">Freeze Prod (24h)</button>
         </div>
         <div class="flex flex-col gap-1.5 mt-2">
-          <template :for="f in freezes()">
+          <template :for="f in freezes()" :key="f.id">
             <div :show="f.active" class="flex items-center justify-between px-3 py-2 text-xs bg-danger/10 border border-danger/30 rounded">
               <span class="font-medium text-danger" :text="`FROZEN: ${f.reason}`"></span>
               <button type="button" @click="handleEndFreeze(f.id)" class="px-2 py-0.5 font-mono text-[11px] text-fg-strong bg-panel border border-line rounded">Lift Freeze</button>
@@ -556,7 +556,7 @@ onMount(() => {
             <button type="button" @click="handleBulkImportEnv()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded">Bulk Import</button>
           </div>
           <div :show="sseLines().length > 0" class="overflow-y-auto mt-2 p-2.5 max-h-32 font-mono text-[11px] text-success bg-surface border border-line rounded">
-            <template :for="ln in sseLines()">
+            <template :for="(ln, idx) in sseLines()" :key="idx">
               <p :text="ln"></p>
             </template>
           </div>
@@ -572,7 +572,7 @@ onMount(() => {
           </div>
           <p :show="edgeTestOut() !== ''" class="mb-2 font-mono text-accent text-xs" :text="edgeTestOut()"></p>
           <div :show="approvals().length > 0" class="flex flex-col gap-1.5">
-            <template :for="apr in approvals()">
+            <template :for="apr in approvals()" :key="apr.id">
               <div :show="apr.status === 'pending'" class="flex items-center justify-between p-2 text-xs bg-surface border border-line rounded">
                 <span class="font-mono text-fg-strong" :text="`Approval: ${apr.branch}@${apr.commitSha} (${apr.requestedBy})`"></span>
                 <div class="flex gap-1.5">

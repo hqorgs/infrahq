@@ -174,7 +174,7 @@ onMount(() => {
       <span class="px-2.5 py-1 font-mono text-xs bg-surface border border-line rounded-pill" :text="`${selfMatrix().configuredCount}/${selfMatrix().totalCoreServices} Active`"></span>
     </div>
     <div class="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4">
-      <template :for="row in selfMatrix().rows">
+      <template :for="row in selfMatrix().rows" :key="row.name">
         <div class="p-3 bg-surface border border-line rounded-control">
           <div class="flex items-center justify-between">
             <span class="font-semibold text-fg-strong text-xs" :text="row.name"></span>
@@ -207,7 +207,7 @@ onMount(() => {
   </div>
 
   <div class="grid gap-4 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
-    <template :for="svc in catalog()">
+    <template :for="svc in catalog()" :key="svc.name">
       <article class="flex flex-col gap-4 justify-between p-5 bg-panel border border-line rounded-panel">
         <div>
           <div class="flex items-center justify-between">
@@ -216,7 +216,7 @@ onMount(() => {
           </div>
           <p class="mt-1.5 leading-relaxed text-fg-muted text-xs" :text="svc.role"></p>
           <ul class="mt-3 space-y-1 text-fg text-xs">
-            <template :for="cap in svc.autoCapabilities">
+            <template :for="cap in svc.autoCapabilities" :key="cap">
               <li class="flex gap-1.5 items-center"><i class="h-3.5 w-3.5 text-success i-hugeicons-checkmark-circle-02"></i><span :text="cap"></span></li>
             </template>
           </ul>
@@ -241,7 +241,7 @@ onMount(() => {
       </div>
     </div>
     <div class="flex flex-col gap-2">
-      <template :for="rec in dnsRecords()">
+      <template :for="rec in dnsRecords()" :key="`${rec.type} ${rec.name} ${rec.value}`">
         <div class="flex flex-wrap gap-3 items-center justify-between p-3 font-mono text-xs bg-surface border border-line rounded-control">
           <span class="px-2 py-0.5 text-[10px] bg-panel border border-line rounded" :text="rec.type"></span>
           <span class="font-semibold text-fg-strong" :text="rec.name"></span>

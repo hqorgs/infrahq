@@ -43,7 +43,7 @@ onMount(async () => {
   <input type="search" placeholder="Filter endpoints (e.g. deploy, server, mcp, billing, audit)..." :value="filter()" @input="filter.set($event.target.value)" class="px-3.5 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
 
   <div class="flex flex-col gap-2">
-    <template :for="ep in endpoints()">
+    <template :for="ep in endpoints()" :key="`${ep.method} ${ep.path}`">
       <div class="flex flex-wrap gap-3 items-center justify-between p-3.5 bg-panel border border-line rounded-control">
         <div class="flex gap-3 items-center">
           <span class="px-2 py-0.5 w-16 font-mono font-semibold text-[11px] text-accent-soft-ink text-center bg-accent-soft rounded" :text="ep.method"></span>

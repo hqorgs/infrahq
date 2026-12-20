@@ -70,7 +70,7 @@ onMount(() => {
     </div>
     <code class="block p-3 font-mono text-accent text-xs bg-surface border border-line rounded-control" :text="`buddy infra:migrate --from=${source()}`"></code>
     <ul class="space-y-1.5 text-fg text-xs">
-      <template :for="step in (plan()?.importSteps || [])">
+      <template :for="(step, idx) in (plan()?.importSteps || [])" :key="idx">
         <li :text="`• ${step}`"></li>
       </template>
     </ul>

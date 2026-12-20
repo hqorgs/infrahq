@@ -116,7 +116,7 @@ onMount(() => {
     <textarea rows="3" :value="logInput()" @input="logInput.set($event.target.value)" class="mt-3 p-3 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control"></textarea>
     <button type="button" @click="runLogClustering()" class="mt-3 px-4 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Cluster Log Patterns</button>
     <div class="flex flex-col gap-2 mt-4">
-      <template :for="c in clusters()">
+      <template :for="c in clusters()" :key="c.template">
         <div class="flex flex-wrap gap-2 items-center justify-between p-3 bg-surface border border-line rounded-control">
           <code class="font-mono text-fg-strong text-xs" :text="c.template"></code>
           <span class="px-2 py-0.5 font-mono text-[10px] rounded-pill" :class="c.isError ? 'bg-danger/15 text-danger' : 'bg-success/15 text-success'" :text="`${c.count}x`"></span>

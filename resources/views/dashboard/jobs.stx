@@ -75,7 +75,7 @@ onMount(() => {
   </div>
 
   <div class="flex flex-col gap-2">
-    <template :for="job in filteredJobs()">
+    <template :for="job in filteredJobs()" :key="job.id">
       <div class="flex flex-wrap gap-3 items-center justify-between p-4 bg-panel border border-line rounded-panel">
         <div>
           <div class="flex gap-2 items-center">
