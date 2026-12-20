@@ -39,7 +39,10 @@ export class RemoteRepository {
       return
     abortIf(!this.serverResolver, 1, 'Current server unresolvable.')
     this.server ??= await this.serverResolver!()
-    const probe = spawnSync('ssh', this.arguments('forge', '-t exit 0'), { encoding: 'utf8' })
+    // Forge runs `ssh ... -t exit 0`. The second -t has to be an argument of
+    // its own: ssh reads "-t exit 0" in one piece as a row of option letters
+    // and stops with a usage error before it ever connects.
+    const probe = spawnSync('ssh', this.arguments('forge', 'exit 0', ['-t']), { encoding: 'utf8' })
     abortIf(probe.status !== 0, 1, 'Unable to connect to remote server. Maybe run [ssh:configure] to configure an SSH Key?')
     this.noise = (probe.stdout ?? '').trim().split('\n').pop() ?? ''
     this.configured = true
@@ -86,7 +89,7 @@ export class RemoteRepository {
     return this.noise ? lines.filter(line => !line.startsWith(this.noise)) : lines
   }
 
-  private arguments(user: string, command: string | null): string[] {
+  private arguments(user: string, command: string | null, extra: string[] = []): string[] {
     const options: Record<string, string | number> = {
       ConnectTimeout: 5,
       ControlMaster: 'auto',
@@ -98,7 +101,7 @@ export class RemoteRepository {
     const args = Object.entries(options).flatMap(([name, value]) => ['-o', `${name}=${value}`])
     if (this.privateKey)
       args.push('-o', 'IdentitiesOnly=yes', '-i', this.privateKey())
-    args.push('-p', String(this.server?.sshPort ?? 22), '-t', `${user}@${this.server?.ipAddress}`)
+    args.push('-p', String(this.server?.sshPort ?? 22), '-t', `${user}@${this.server?.ipAddress}`, ...extra)
     if (command)
       args.push(command)
     return args

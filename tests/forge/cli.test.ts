@@ -4,10 +4,10 @@
  * the ported Forge CLI tests do not reach.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { application, authenticatedClient, commands, ConfigRepository, localFiles, parseArguments, parseSignature, PhpVersion, systemClock } from '../../packages/forge-cli/src/index'
+import { application, authenticatedClient, commands, ConfigRepository, localFiles, parseArguments, parseSignature, PhpVersion, RemoteRepository, systemClock } from '../../packages/forge-cli/src/index'
 import { Forge } from '../../packages/sdk/src/forge'
 import { CliTestCase } from './cli-port.harness'
 import { BASE, bootForgeApi, forge as send, ORG, shutdownForgeApi, TOKEN } from './harness'
@@ -281,5 +281,38 @@ describe('forge CLI against the InfraHQ API', () => {
 
   it('declares all 34 commands', () => {
     expect(commands).toHaveLength(34)
+  })
+})
+
+describe('the ssh command line', () => {
+  it('gives ssh arguments ssh accepts', async () => {
+    // A stand-in named ssh writes down what it was given and succeeds.
+    const dir = mkdtempSync(join(tmpdir(), 'forge-ssh-'))
+    const seen = join(dir, 'argv')
+    writeFileSync(join(dir, 'ssh'), `#!/bin/sh\nfor argument in "$@"; do printf '%s\\n' "$argument" >> ${seen}; done\nprintf -- '---\\n' >> ${seen}\n`)
+    chmodSync(join(dir, 'ssh'), 0o755)
+    const path = process.env.PATH
+    process.env.PATH = `${dir}:${path}`
+    try {
+      const remote = new RemoteRepository(join(dir, 'sockets'))
+      remote.resolveServerUsing(async () => ({ ipAddress: '198.51.100.7', sshPort: 2222 }))
+      remote.resolvePrivateKeyUsing(() => '/keys/id')
+      expect((await remote.exec('systemctl is-active --quiet nginx'))[0]).toBe(0)
+    }
+    finally {
+      process.env.PATH = path
+    }
+    const [probe, command] = readFileSync(seen, 'utf8').split('---\n').map(call => call.split('\n').filter(Boolean))
+    rmSync(dir, { recursive: true, force: true })
+
+    // The connection test is Forge's `ssh ... -t forge@host -t exit 0`.
+    expect(probe!.slice(-5)).toEqual(['2222', '-t', 'forge@198.51.100.7', '-t', 'exit 0'])
+    expect(command!.slice(-3)).toEqual(['-t', 'forge@198.51.100.7', 'systemctl is-active --quiet nginx'])
+    expect(probe).toContain('IdentitiesOnly=yes')
+    expect(probe![probe!.indexOf('-i') + 1]).toBe('/keys/id')
+    // ssh reads an argument that starts with a dash as a row of option
+    // letters: "-t exit 0" in one piece is a usage error, not a connection.
+    for (const argument of [...probe!, ...command!])
+      expect(argument.startsWith('-') && argument.includes(' ')).toBe(false)
   })
 })
