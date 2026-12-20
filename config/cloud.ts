@@ -99,12 +99,17 @@ export const tsCloud: TsCloudConfig = {
       start: 'bun --smol node_modules/@stacksjs/buddy/dist/serve-entry.js',
       port: WEB_PORT,
       scheduler: true,
+      // In production the framework queues what it dispatches (password reset
+      // and other auth mail included) to the `jobs` table. This worker runs it.
+      queues: [{ connection: 'database', queue: 'emails,default' }],
       memoryHigh: '256M',
       memoryMax: '512M',
       preStart: [
         'bun install --frozen-lockfile',
         `mkdir -p ${DATA_DIR}/db-snapshot`,
         'bun node_modules/@stacksjs/buddy/dist/cli.js migrate',
+        // Creates the framework's queue tables if they are missing. Idempotent.
+        'bun node_modules/@stacksjs/buddy/dist/cli.js queue:table',
       ],
       env: {
         HOST: '127.0.0.1',

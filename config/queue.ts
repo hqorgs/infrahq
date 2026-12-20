@@ -10,7 +10,10 @@ export default {
     },
     database: {
       driver: 'database',
-      table: 'background_jobs',
+      // The framework's queue reads and writes `jobs` (created by
+      // `buddy queue:table`). InfraHQ's own background_jobs table is separate:
+      // app/Jobs/JobDispatcher.ts runs those in process.
+      table: 'jobs',
       queue: 'default',
       retryAfter: 90,
     },
