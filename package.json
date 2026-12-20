@@ -23,6 +23,7 @@
   "scripts": {
     "build:reset": "rm -rf node_modules && pantry install && ./buddy generate:types && ./buddy lint:fix",
     "buddy": "./buddy",
+    "forge": "bun packages/forge-cli/src/cli.ts",
     "stacks": "./buddy",
     "setup": "./bootstrap",
     "fresh": "./buddy fresh",
