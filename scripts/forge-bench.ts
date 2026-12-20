@@ -3,12 +3,18 @@
  * real router, so a change to the engine can be measured before and after.
  *
  *   bun scripts/forge-bench.ts [requests per case, default 2000]
+ *
+ * The rate limiter is off unless BENCH_RATE_LIMIT gives a per-minute limit,
+ * which shows what the limiter itself costs on each request.
  */
+import infrahqConfig from '../config/infrahq'
 import { bootForgeApi, forge, makeServer, makeSite, org, shutdownForgeApi } from '../tests/forge/harness'
 
 const rounds = Number(process.argv[2]) || 2000
 
 await bootForgeApi('bench')
+if (process.env.BENCH_RATE_LIMIT)
+  (infrahqConfig.forge as { rateLimitPerMinute: number }).rateLimitPerMinute = Number(process.env.BENCH_RATE_LIMIT)
 const serverId = await makeServer('bench-web')
 for (let index = 0; index < 60; index++)
   await makeServer(`bench-${String(index).padStart(3, '0')}`)
