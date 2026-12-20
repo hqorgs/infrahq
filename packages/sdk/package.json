@@ -24,17 +24,27 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     },
     "./forge": {
       "types": "./dist/forge/index.d.ts",
-      "import": "./dist/forge/index.js"
+      "import": "./dist/forge/index.js",
+      "default": "./dist/forge/index.js"
     },
     "./package.json": "./package.json"
   },
+  "typesVersions": {
+    "*": {
+      "forge": [
+        "./dist/forge/index.d.ts"
+      ]
+    }
+  },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=20"

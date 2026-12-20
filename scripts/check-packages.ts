@@ -38,6 +38,9 @@ try {
     const files = (report?.files ?? []).map(file => file.path)
     check(`${manifest.name} packs`, packed.code === 0, packed.out)
     check(`${manifest.name} ships its build, its readme and nothing from src`, files.includes('README.md') && files.some(file => file.startsWith('dist/')) && !files.some(file => file.startsWith('src/')), files.join(', '))
+    // Both are ports of MIT code, whose notice has to travel with every copy.
+    const licence = files.includes('LICENSE') ? readFileSync(join(dir, 'LICENSE'), 'utf8') : ''
+    check(`${manifest.name} ships its licence with Laravel's notice`, licence.includes('Copyright (c) 2026 InfraHQ') && licence.includes('Copyright (c) Taylor Otwell'), files.join(', '))
     tarballs[name] = join(tmp, report?.filename ?? '')
   }
 
@@ -57,7 +60,7 @@ const forge = new Forge('token', { baseUrl: 'https://infrahq.example/api/forge',
   return new Response(JSON.stringify({ data: [{ id: '7', type: 'servers', attributes: { name: 'web-1', ip_address: '203.0.113.7' } }], links: {}, meta: {} }), { headers: { 'content-type': 'application/vnd.api+json' } })
 } })
 const servers = await forge.servers('acme')
-console.log(JSON.stringify({ seen, paginator: servers instanceof CursorPaginator, server: servers.items()[0] instanceof Server, name: servers.items()[0].name, ip: servers.items()[0].ipAddress, others: [typeof InfraHqClient, typeof verifyStandardWebhookV2Signature, typeof ValidationException] }))
+console.log(JSON.stringify({ seen, paginator: servers instanceof CursorPaginator, server: servers.items()[0] instanceof Server, name: servers.items()[0].name, ip: servers.items()[0].ipAddress, others: [typeof InfraHqClient, typeof verifyStandardWebhookV2Signature, typeof ValidationException], serialised: JSON.stringify(servers.items()[0]) + JSON.stringify(forge) + JSON.stringify(new InfraHqClient({ apiKey: 'token' })) }))
 `)
   const used = run(['node', 'use.mjs'], app)
   let result: any = null
@@ -67,6 +70,16 @@ console.log(JSON.stringify({ seen, paginator: servers instanceof CursorPaginator
   catch {}
   check('Node imports the SDK and its Forge client makes the request', result?.seen?.[0]?.[0] === 'GET' && result.seen[0][1].startsWith('https://infrahq.example/api/forge/orgs/acme/servers') && result.seen[0][2] === 'Bearer token', used.out)
   check('the response comes back as the SDK\'s own classes', result?.paginator === true && result.server === true && result.name === 'web-1' && result.ip === '203.0.113.7', used.out)
+  check('no resource or client carries the token into JSON', typeof result?.serialised === 'string' && !result.serialised.includes('token'), result?.serialised)
+
+  // A CommonJS project, and require(), find the package through its default condition.
+  writeFileSync(join(app, 'use.cjs'), `
+const sdk = require('@infrahq/sdk')
+const forge = require('@infrahq/sdk/forge')
+console.log(typeof sdk.Forge, typeof forge.Server)
+`)
+  const required = run(['node', 'use.cjs'], app)
+  check('require() loads both entry points', required.code === 0 && required.stdout.trim() === 'function function', required.out)
 
   writeFileSync(join(app, 'types.ts'), `
 import type { Server } from '@infrahq/sdk/forge'
@@ -78,7 +91,7 @@ export const name: string | null | undefined = first?.name
 forge.noSuchMethod()
 `)
   for (const resolution of ['bundler', 'nodenext']) {
-    const typed = Bun.spawnSync(['bunx', 'tsc', '--ignoreConfig', '--noEmit', '--strict', '--skipLibCheck', '--target', 'esnext', '--module', resolution === 'bundler' ? 'esnext' : 'nodenext', '--moduleResolution', resolution, '--types', 'node', '--typeRoots', join(ROOT, 'node_modules/@types'), join(app, 'types.ts')], { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' })
+    const typed = Bun.spawnSync(['bunx', 'tsc', '--ignoreConfig', '--noEmit', '--strict', '--skipLibCheck', '--target', 'esnext', '--module', resolution === 'nodenext' ? 'nodenext' : 'esnext', '--moduleResolution', resolution, '--types', 'node', '--typeRoots', join(ROOT, 'node_modules/@types'), join(app, 'types.ts')], { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' })
     check(`its types resolve and check under ${resolution} resolution`, typed.exitCode === 0, `${typed.stdout}${typed.stderr}`)
   }
 
