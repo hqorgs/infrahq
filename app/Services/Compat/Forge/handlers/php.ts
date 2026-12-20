@@ -2,13 +2,16 @@
  * PHP on a server: which versions are installed, which one the CLI and new
  * sites use, and the settings Forge lets you change without editing files.
  */
+import type { ServerCtx } from '../context'
 import type { ForgeCall, ForgeItem } from '../engine'
 import type { ForgeRow } from '../store'
 import { phpVersionItem, recordEvent, serverOf } from '../context'
 import { conflict, invalidField } from '../http'
 import { on } from '../registry'
+import { act, isLinked } from '../remote'
+import * as scripts from '../remote-scripts'
 import { resource } from '../resource'
-import { deleteRecord, findRecordByName, insertRecord, listRecords, updateRecord } from '../store'
+import { deleteRecord, findRecordByName, insertRecord, listRecords, patchRecord, updateRecord } from '../store'
 
 /** `php84` to `8.4`. Forge names versions both ways depending on the endpoint. */
 export function dotted(version: string): string {
@@ -37,6 +40,25 @@ export function installPhpVersion(call: ForgeCall, serverId: number, version: st
   })
 }
 
+/**
+ * Install a PHP version on a server. On a linked server the packages really
+ * are installed, and the version reads `installing` until they are.
+ */
+export function installPhpOn(call: ForgeCall, server: ServerCtx, version: string): ForgeRow {
+  const row = installPhpVersion(call, server.id, version)
+  const number = dotted(version)
+  const handed = act(call, server, `Installing PHP ${number}.`, isLinked(server)
+    ? {
+        script: () => scripts.installPhp(number),
+        timeoutMs: 20 * 60_000,
+        done: result => void patchRecord(row.id, { status: result.ok ? 'installed' : 'failed' }),
+      }
+    : undefined)
+  if (handed)
+    updateRecord(row, { status: 'installing' })
+  return row
+}
+
 const versions = resource({
   kind: 'php-version',
   route: '@$/php/versions',
@@ -50,7 +72,7 @@ on('POST @$/php/versions', (call) => {
   const number = dotted(call.body.version)
   if (findRecordByName(call.org.teamId, 'php-version', { serverId: server.id }, number))
     throw invalidField('version', 'The version has already been taken.')
-  installPhpVersion(call, server.id, call.body.version)
+  installPhpOn(call, server, call.body.version)
   const data: Record<string, any> = {}
   if (call.body.cli_default)
     data.php_cli_version = compact(number)
@@ -58,7 +80,6 @@ on('POST @$/php/versions', (call) => {
     data.php_version = compact(number)
   if (Object.keys(data).length)
     updateRecord(server.row, { data })
-  recordEvent(call, server.id, `Installing PHP ${number}.`)
 })
 
 // Updating a version patches it to the latest release of its series.
@@ -75,7 +96,7 @@ on('DELETE @$/php/versions/{phpVersion}', (call) => {
   if (server.row.data.php_version === name || server.row.data.php_cli_version === name)
     throw conflict(`PHP ${row.name} is the default version for this server and cannot be removed.`)
   deleteRecord(row)
-  recordEvent(call, server.id, `Removing PHP ${row.name}.`)
+  act(call, server, `Removing PHP ${row.name}.`, { script: () => scripts.removePhp(row.name ?? '') })
 })
 
 // ---------------------------------------------------------------------------
@@ -97,7 +118,10 @@ function defaultVersion(which: 'php_cli_version' | 'php_version', segment: strin
     if (!findRecordByName(call.org.teamId, 'php-version', { serverId: server.id }, number))
       throw invalidField('php_version', 'The selected php version is not installed on this server.')
     updateRecord(server.row, { data: { [which]: compact(number) } })
-    recordEvent(call, server.id, which === 'php_cli_version' ? `Using PHP ${number} on the CLI.` : `Using PHP ${number} for new sites.`)
+    if (which === 'php_cli_version')
+      act(call, server, `Using PHP ${number} on the CLI.`, { script: () => scripts.defaultPhp(number) })
+    else
+      recordEvent(call, server.id, `Using PHP ${number} for new sites.`)
   })
 }
 

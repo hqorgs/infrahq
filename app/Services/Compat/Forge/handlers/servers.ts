@@ -4,9 +4,10 @@
  * have no InfraHQ counterpart of their own and are kept by this API: SSH
  * keys, firewall rules, monitors, nginx templates and logs.
  */
+import type { ServerCtx } from '../context'
 import type { ForgeCall, ForgeItem } from '../engine'
 import type { ForgeRow } from '../store'
-import { createHash, generateKeyPairSync } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { isValidIpv4Address } from '../../../../Support/crypto'
 import { deleteServer, updateServer } from '../../../../Support/state-store'
 import { configureServerFirewall, provisionServer } from '../../../ForgeServerService'
@@ -25,11 +26,13 @@ import {
 import { idParam, rowList } from '../engine'
 import { decodeCursor, invalid, invalidField, notFound, readBody } from '../http'
 import { on } from '../registry'
+import { act, ensureServerKey, isLinked, link, linkable, newServerKey, readRemote, storeServerKey } from '../remote'
+import * as scripts from '../remote-scripts'
 import { resource } from '../resource'
-import { deleteRecord, deleteScope, findRecord, insertRecord, listRecords, pageRecords, seal, updateRecord } from '../store'
+import { deleteRecord, deleteScope, findRecord, insertRecord, listRecords, pageRecords, updateRecord } from '../store'
 import { credentialOf } from './credentials'
 import { catalogDefaults, catalogHas, catalogSize } from './providers'
-import { installPhpVersion } from './php'
+import { installPhpOn } from './php'
 
 // ---------------------------------------------------------------------------
 // Listing and creating
@@ -53,6 +56,8 @@ on('POST @/servers', (call) => {
   const errors: Record<string, string[]> = {}
   const custom = body.provider === 'custom'
 
+  if (custom && block.ssh_user !== undefined && !/^[a-z_][a-z0-9_-]{0,31}$/.test(String(block.ssh_user)))
+    errors['custom.ssh_user'] = ['The custom.ssh user field format is invalid.']
   if (custom && !block.ip_address)
     errors['custom.ip_address'] = ['The custom.ip address field is required.']
   else if (custom && !isValidIpv4Address(String(block.ip_address)))
@@ -118,22 +123,36 @@ on('POST @/servers', (call) => {
       database_type: body.database_type ?? null,
       credential_id: body.credential_id ?? null,
       ssh_port: block.ssh_port ?? 22,
+      // Who InfraHQ connects as to prepare a server it did not create.
+      ssh_user: custom ? block.ssh_user ?? 'root' : undefined,
       private_ip_address: block.private_ip_address ?? null,
       tags: tagIds(call.org.teamId, body.tags),
     },
   })
-  const server = { id: row.id, row, native }
+  const server: ServerCtx = { id: row.id, row, native }
+  // A machine at an address InfraHQ may reach is prepared over SSH; the
+  // response carries the key its owner has to authorise first.
+  const linked = custom && linkable(native.ipv4)
+  if (linked)
+    link(call, server, scripts.provision(ensureServerKey(server).publicKey))
   if (phpVersion)
-    installPhpVersion(call, server.id, phpVersion)
+    installPhpOn(call, server, phpVersion)
+  if (linked && body.database_type) {
+    act(call, server, `Installing ${body.database_type}.`, {
+      script: () => scripts.installDatabase(body.database_type),
+      timeoutMs: 15 * 60_000,
+    })
+  }
   if (body.team_id != null) {
     const team = findRecord(call.org.teamId, 'team', body.team_id)
     if (team)
       updateRecord(team, { data: { servers: [...(team.data.servers ?? []), server.id] } })
   }
-  recordEvent(call, server.id, `Provisioning server ${native.name}.`)
+  if (!linked)
+    recordEvent(call, server.id, `Provisioning server ${native.name}.`)
   if (body.recipe_id != null) {
     const recipe = findRecord(call.org.teamId, 'recipe', body.recipe_id)!
-    recordEvent(call, server.id, `Running recipe ${recipe.name}.`)
+    act(call, server, `Running recipe ${recipe.name}.`, { script: () => scripts.recipe(recipe.data.user ?? 'root', recipe.data.script ?? '') })
   }
   return serverItem(call, server)
 })
@@ -160,6 +179,12 @@ on('PUT @$', (call) => {
   if (body.tags !== undefined)
     data.tags = tagIds(call.org.teamId, body.tags)
   updateRecord(server.row, { data })
+  // Saving a server that could not be reached tries again: the usual reason
+  // is that its key had not been authorised yet, or its address was wrong.
+  const state = server.row.data.link
+  const custom = server.row.data.provider === 'custom'
+  if (custom && (state === 'failed' || (!state && body.ip_address !== undefined)) && linkable(server.native.ipv4))
+    link(call, server, scripts.provision(ensureServerKey(server).publicKey))
   return serverItem(call, server)
 })
 
@@ -202,7 +227,8 @@ on('DELETE @/servers/archives/{server}', (call) => {
 
 on('POST @$/actions', (call) => {
   const server = serverOf(call)
-  recordEvent(call, server.id, call.body.action === 'reboot' ? 'Rebooting server.' : 'Power cycling server.')
+  // Without the provider there is no power switch, so both are a reboot from inside.
+  act(call, server, call.body.action === 'reboot' ? 'Rebooting server.' : 'Power cycling server.', { script: scripts.reboot })
 })
 
 const SERVICES: Record<string, string> = {
@@ -220,7 +246,8 @@ for (const [service, label] of Object.entries(SERVICES)) {
   on(`POST @$/services/${service}/actions`, (call) => {
     const server = serverOf(call)
     const subject = service === 'php' ? `${label} ${String(call.body.version).replace(/^php(\d)(\d)$/, '$1.$2')}` : label
-    recordEvent(call, server.id, `${VERBS[call.body.action]} ${subject}.`)
+    const version = String(call.body.version ?? '').replace(/^php(\d)(\d)$/, '$1.$2')
+    act(call, server, `${VERBS[call.body.action]} ${subject}.`, { script: () => scripts.service(service, call.body.action, version) })
   })
 }
 
@@ -303,42 +330,30 @@ on('GET @$/events/{event}/output', (call) => {
 // The server's own key
 // ---------------------------------------------------------------------------
 
-/** OpenSSH wire format for an ed25519 public key, and its SHA256 fingerprint. */
-function openSshPublicKey(raw: Buffer, comment: string): { publicKey: string, fingerprint: string } {
-  const type = Buffer.from('ssh-ed25519')
-  const blob = Buffer.concat([lengthPrefix(type.length), type, lengthPrefix(raw.length), raw])
-  return {
-    publicKey: `ssh-ed25519 ${blob.toString('base64')} ${comment}`,
-    fingerprint: `SHA256:${createHash('sha256').update(blob).digest('base64').replace(/=+$/, '')}`,
-  }
-}
-
-function lengthPrefix(length: number): Buffer {
-  const buffer = Buffer.alloc(4)
-  buffer.writeUInt32BE(length)
-  return buffer
-}
-
 function issueServerKey(call: ForgeCall): ForgeItem {
   const server = serverOf(call)
-  if (call.op.m === 'PUT' || !server.row.data.local_public_key) {
-    const { publicKey, privateKey } = generateKeyPairSync('ed25519')
-    // The last 32 bytes of the DER encoding are the raw public key.
-    const raw = publicKey.export({ type: 'spki', format: 'der' }).subarray(-32)
-    const key = openSshPublicKey(raw, `worker@${server.native.name}`)
-    updateRecord(server.row, {
-      data: {
-        local_public_key: key.publicKey,
-        local_key_fingerprint: key.fingerprint,
-        local_private_key_sealed: seal(privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()),
-      },
-    })
-    if (call.op.m === 'PUT')
-      recordEvent(call, server.id, 'Regenerating server key.')
+  let key = ensureServerKey(server)
+  if (call.op.m === 'PUT') {
+    const next = newServerKey(server.native.name)
+    key = next
+    const user = String(server.row.data.ssh_user ?? 'root')
+    // On a linked server the new key is authorised with the old one before it
+    // replaces it; swapping first would lock InfraHQ out.
+    const handed = act(call, server, 'Regenerating server key.', isLinked(server)
+      ? {
+          script: () => [...new Set([user, 'forge'])].map(name => scripts.addSshKey(name, next.publicKey)).join('\n'),
+          done: (result) => {
+            if (result.ok)
+              storeServerKey(server, next)
+          },
+        }
+      : undefined)
+    if (!handed)
+      storeServerKey(server, next)
   }
   return {
     id: server.id,
-    attrs: { public_key: server.row.data.local_public_key, fingerprint: server.row.data.local_key_fingerprint },
+    attrs: { public_key: key.publicKey, fingerprint: key.fingerprint },
     self: `orgs/${call.org.slug}/servers/${server.id}/key`,
   }
 }
@@ -377,6 +392,10 @@ resource({
     }
   },
   attrs: row => ({ name: row.name, user: row.data.user, status: row.status, created_by: null, created_at: row.createdAt, updated_at: row.updatedAt }),
+  remote: {
+    created: (_call, row) => () => scripts.addSshKey(row.data.user, row.data.public_key),
+    removed: (_call, row) => () => scripts.removeSshKey(row.data.user, row.data.public_key),
+  },
 })
 
 /**
@@ -417,6 +436,10 @@ resource({
   },
   created: (call, _row, scoped) => syncFirewall(call, scoped.serverId),
   removed: (call, _row, scoped) => syncFirewall(call, scoped.serverId),
+  remote: {
+    created: (_call, row) => () => scripts.addFirewallRule({ type: row.data.type, port: row.data.port, ipAddress: row.data.ip_address }),
+    removed: (_call, row) => () => scripts.removeFirewallRule({ type: row.data.type, port: row.data.port, ipAddress: row.data.ip_address }),
+  },
 })
 
 resource({
@@ -479,14 +502,16 @@ function logRow(call: ForgeCall, serverId: number, key: string): ForgeRow | null
   return listRecords(call.org.teamId, 'server-log', { serverId }).find(row => row.name === key) ?? null
 }
 
-on('GET @$/logs/{key}', (call) => {
+on('GET @$/logs/{key}', async (call) => {
   const server = serverOf(call)
   const key = call.params.key ?? ''
   if (!LOG_FILES[key])
     throw notFound()
+  // A linked server is read now; any other shows what was last collected.
+  const live = await readRemote(server, scripts.tail(LOG_FILES[key]))
   return {
     id: key,
-    attrs: { content: logRow(call, server.id, key)?.data.content ?? '', path: LOG_FILES[key] },
+    attrs: { content: live ?? logRow(call, server.id, key)?.data.content ?? '', path: LOG_FILES[key] },
     self: `orgs/${call.org.slug}/servers/${server.id}/logs/${key}`,
   }
 })
@@ -499,5 +524,5 @@ on('DELETE @$/logs/{key}', (call) => {
   const row = logRow(call, server.id, key)
   if (row)
     deleteRecord(row)
-  recordEvent(call, server.id, `Clearing log ${LOG_FILES[key]}.`)
+  act(call, server, `Clearing log ${LOG_FILES[key]}.`, { script: () => scripts.truncate(LOG_FILES[key]!) })
 })
