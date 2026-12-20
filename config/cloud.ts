@@ -103,8 +103,9 @@ export const tsCloud: TsCloudConfig = {
       // order of ceiling rather than one sized for a process nobody measured.
       scheduler: { memoryHigh: '512M', memoryMax: '1G' },
       // In production the framework queues what it dispatches (password reset
-      // and other auth mail included) to the `jobs` table. This worker runs it.
-      queues: [{ connection: 'database', queue: 'emails,default' }],
+      // and other auth mail included) to the `jobs` table. This worker runs it,
+      // with a ceiling sized for sending mail rather than the 2G default.
+      queues: [{ connection: 'database', queue: 'emails,default', memoryHigh: '384M', memoryMax: '768M' }],
       memoryHigh: '256M',
       memoryMax: '512M',
       preStart: [
