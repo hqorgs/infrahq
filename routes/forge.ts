@@ -11,6 +11,7 @@
  */
 import { response, route } from '@stacksjs/router'
 import { forgeRoutes, pingHeartbeat } from '../app/Services/Compat/Forge'
+import { forgeV1Routes } from '../app/Services/Compat/Forge/v1'
 
 const register = {
   GET: route.get.bind(route),
@@ -22,6 +23,11 @@ const register = {
 
 for (const { op, path, handle } of forgeRoutes())
   register[op.m](path, handle)
+
+// The API as it was before organizations, for scripts and clients that still
+// speak it: FORGE_API_URL=https://<host>/api/forge/v1
+for (const { m, p, handle } of forgeV1Routes())
+  register[m](`/v1${p}`, handle)
 
 /**
  * Where a site heartbeat reports in. The URL is the credential (it is the
