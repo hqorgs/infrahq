@@ -14,6 +14,8 @@
  * those run as the site's unprivileged user unless the caller chose root.
  */
 
+import { isCron } from './handlers/schedule'
+
 const USER = /^[a-z_][a-z0-9_-]{0,31}$/
 const DOMAIN = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/i
 const IDENT = /^\w{1,63}$/
@@ -223,7 +225,11 @@ export function jobLog(job: Pick<Job, 'id' | 'user'>): string {
 
 export function addJob(job: Job): string {
   const user = must(USER, job.user, 'user')
+  // Five fields or @reboot, nothing more: a sixth word would be read by cron
+  // as the user to run as, and the rest as the command.
   const schedule = must(CRON, job.schedule, 'schedule')
+  if (schedule !== '@reboot' && !isCron(schedule))
+    throw new Error(`Refusing to run: schedule "${schedule}" is not five cron fields.`)
   if (/[\n\r]/.test(job.command))
     throw new Error('Refusing to run: a scheduled command is one line.')
   // cron reads % as a newline.

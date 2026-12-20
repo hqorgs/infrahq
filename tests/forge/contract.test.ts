@@ -11,7 +11,7 @@ import { forgeOperations } from '../../app/Services/Compat/Forge/contract'
 import { handleFor } from '../../app/Services/Compat/Forge/store'
 import { encryptSecretJson } from '../../app/Support/crypto'
 import { insertStoredAccount, upsertTeamMember, upsertTeamSubscription } from '../../app/Support/state-store'
-import { api, bootForgeApi, covered, org, shutdownForgeApi, TEAM } from './harness'
+import { api, bootForgeApi, covered, forge, org, shutdownForgeApi, TEAM } from './harness'
 
 let memberId = 0
 let credentialId = 0
@@ -302,6 +302,10 @@ describe('Forge contract: servers', () => {
     expect((await api('GET', S(`/background-processes/${id(process)}`))).data.attributes.status).toBe('stopped')
     await api('DELETE', S(`/background-processes/${id(process)}`))
 
+    // A user name the server could not be given is refused at once, not when the job is installed.
+    const refused = await forge('POST', S('/scheduled-jobs'), { command: 'true', user: 'forge;id', frequency: 'nightly' })
+    expect(refused.status).toBe(422)
+    expect(refused.json.errors.user[0]).toContain('must be a Linux user name')
     const job = await api('POST', S('/scheduled-jobs'), { name: 'prune', command: 'php artisan model:prune', user: 'forge', frequency: 'nightly' })
     expect(job.data.attributes).toMatchObject({ frequency: 'nightly', cron: '0 0 * * *' })
     expect(job.data.attributes.next_run_time).toMatch(/T00:00:00Z$/)

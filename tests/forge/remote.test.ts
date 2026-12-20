@@ -94,6 +94,9 @@ describe('scripts for a linked server', () => {
     expect(() => scripts.addSshKey('forge', 'ssh-ed25519 AAAA$(reboot) me')).toThrow('Refusing to run')
     expect(() => scripts.addJob({ id: 1, name: 'x', user: 'forge', schedule: '* * * * *\n* * * * * root reboot', command: 'true' })).toThrow('Refusing to run')
     expect(() => scripts.addJob({ id: 1, name: 'x', user: 'forge', schedule: '* * * * *', command: 'true\n* * * * * root reboot' })).toThrow('one line')
+    // A sixth word in the schedule is the user cron runs the job as.
+    expect(() => scripts.addJob({ id: 1, name: 'x', user: 'forge', schedule: '* * * * * root touch', command: '/x' })).toThrow('is not five cron fields')
+    expect(scripts.addJob({ id: 1, name: 'x', user: 'forge', schedule: '@reboot', command: 'true' })).toContain('base64 -d')
     expect(() => scripts.addDaemon({ id: 1, user: 'forge', command: 'a\n[program:evil]', directory: null, processes: 1, startsecs: 1, stopwaitsecs: 5, stopsignal: null })).toThrow('one command')
     expect(() => scripts.createDatabase('shop; DROP DATABASE prod')).toThrow('Refusing to run')
     expect(() => scripts.createDatabaseUser('app"; DROP ROLE postgres; --', 'x', [], false)).toThrow('Refusing to run')

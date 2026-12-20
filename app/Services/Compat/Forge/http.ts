@@ -67,6 +67,17 @@ export function invalidField(field: string, message: string): ForgeError {
   return invalid({ [field]: [message] })
 }
 
+/**
+ * A Linux user name, as the server will be given it: refused here with a 422
+ * rather than accepted and failed later, when the server comes to use it.
+ */
+export function systemUser(value: unknown, field = 'user'): string {
+  const name = String(value ?? '')
+  if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(name))
+    throw invalidField(field, `The ${field} field must be a Linux user name: lower-case letters, digits, - and _.`)
+  return name
+}
+
 export function tooManyRequests(retryAfterSeconds: number): ForgeError {
   const wait = Math.max(1, Math.ceil(retryAfterSeconds))
   return new ForgeError(429, 'Too Many Attempts.', undefined, {

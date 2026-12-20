@@ -20,7 +20,7 @@ import {
 import { createCronJobWithHeartbeat, createOrUpdateDaemon } from '../../../ForgeServerService'
 import { contextList, recordEvent, serverOf, siteById, siteOf } from '../context'
 import { idParam } from '../engine'
-import { invalidField, notFound } from '../http'
+import { invalidField, notFound, systemUser } from '../http'
 import { on } from '../registry'
 import { act, readRemote } from '../remote'
 import * as scripts from '../remote-scripts'
@@ -277,6 +277,7 @@ function jobRoutes(route: '@$' | '@$%') {
       throw invalidField('cron', 'The cron field is required when frequency is custom.')
     if (body.frequency === 'custom' && !isCron(schedule))
       throw invalidField('cron', 'The cron field must be a valid cron expression.')
+    systemUser(body.user)
     const { cron } = createCronJobWithHeartbeat({
       serverId: server.native.id,
       name: body.name ?? '',
