@@ -1,9 +1,12 @@
+import { emitInfraEvent } from './Listeners/InfraEventListener'
 import { evaluatePolicyRunbooks } from './Services/AdvancedOpsService'
+import { purgeExpiredPasskeyChallenges } from './Services/AuthSessionService'
 import { getFleetSnapshot } from './Services/InfraInventoryService'
 import { sendOwnStatusHeartbeat, shipOwnStructuredLog } from './Services/SelfTelemetryService'
 import { enforceBudgetCircuitBreaker } from './Services/ServerlessAndAiService'
 import { broadcastTeamWebhookEvent } from './Services/WebhookService'
-import { appendMetricSamples, listAlertRules, listCronJobs, purgeExpiredCliConnectSessions, reapExpiredDemoSandboxes } from './Support/state-store'
+import { publishRealtimeEvent } from './Support/realtime-bus'
+import { appendMetricSamples, listAlertRules, listAllTeamIds, listCronJobs, purgeExpiredCliConnectSessions, reapExpiredDemoSandboxes, runSqliteMaintenanceCheckpoint } from './Support/state-store'
 
 /**
  * InfraHQ scheduled background tasks.
@@ -46,8 +49,9 @@ export async function runFleetPollCycle(teamId = 'team-default') {
   // 3. Enforce FinOps budget guardrail / auto-hibernate circuit breaker
   const breaker = enforceBudgetCircuitBreaker(snap.totals.projectedSpendCents, teamId)
 
-  // 4. Purge expired CLI connect sessions, reap expired demo sandboxes, run auto-healing runbooks, and check missed cron heartbeats
+  // 4. Purge expired CLI connect sessions, passkey challenges, reap expired demo sandboxes, run auto-healing runbooks, and check missed cron heartbeats
   const purgedCliSessions = purgeExpiredCliConnectSessions(now)
+  const purgedPasskeyChallenges = purgeExpiredPasskeyChallenges()
   const reapedSandboxes = reapExpiredDemoSandboxes(now)
   const maxCpu = snap.resources.reduce((m, r) => Math.max(m, r.cpuPct), 0)
   const maxMem = snap.resources.reduce((m, r) => Math.max(m, r.memPct), 0)
@@ -65,12 +69,18 @@ export async function runFleetPollCycle(teamId = 'team-default') {
     })
   }
   if (breaker.triggered) {
+    await emitInfraEvent('budget:threshold_crossed', teamId, { usagePct: breaker.usagePct, hibernated: breaker.hibernatedEnvironmentIds })
     await broadcastTeamWebhookEvent(teamId, 'budget.80pct', {
       summary: breaker.message,
       usagePct: breaker.usagePct,
       hibernatedEnvironmentIds: breaker.hibernatedEnvironmentIds,
     })
   }
+  publishRealtimeEvent(`private-team.${teamId}.fleet`, 'fleet.updated', {
+    resources: snap.resources.length,
+    projectedSpendCents: snap.totals.projectedSpendCents,
+    openAlerts: triggeredAlerts.length,
+  })
 
   // 5. Self-dogfooding: emit 60s StatusHQ heartbeat & LogHQ poll cycle telemetry
   const selfHeartbeat = await sendOwnStatusHeartbeat()
@@ -86,6 +96,7 @@ export async function runFleetPollCycle(teamId = 'team-default') {
     triggeredAlerts,
     breaker,
     purgedCliSessions,
+    purgedPasskeyChallenges,
     reapedSandboxes,
     runbookTriggers,
     selfHeartbeat,
@@ -94,27 +105,59 @@ export async function runFleetPollCycle(teamId = 'team-default') {
   }
 }
 
+/**
+ * Multi-tenant fleet poll sweep (#940): iterates every active team with isolated error handling.
+ */
+export async function runAllTeamsFleetPollCycle(): Promise<{
+  teamsPolled: number
+  succeeded: string[]
+  failed: Array<{ teamId: string, error: string }>
+  maintenance: { ok: boolean, walCheckpointed: boolean, pageCount: number }
+}> {
+  const teamIds = listAllTeamIds()
+  const succeeded: string[] = []
+  const failed: Array<{ teamId: string, error: string }> = []
+  for (const tid of teamIds) {
+    try {
+      await runFleetPollCycle(tid)
+      succeeded.push(tid)
+    }
+    catch (err) {
+      failed.push({ teamId: tid, error: err instanceof Error ? err.message : String(err) })
+    }
+  }
+  const maintenance = runSqliteMaintenanceCheckpoint()
+  return { teamsPolled: teamIds.length, succeeded, failed, maintenance }
+}
+
 export const scheduledJobs = [
   {
     name: 'infrahq:poll-fleet-inventory',
     schedule: '*/5 * * * *',
-    description: 'Poll AWS, Google Cloud, and Hetzner resources, persist metrics, evaluate alerts, and enforce FinOps caps',
+    description: 'Poll AWS, Google Cloud, and Hetzner resources across all teams, persist metrics, evaluate alerts, and enforce FinOps caps',
     handler: async () => {
-      await runFleetPollCycle('team-default')
+      await runAllTeamsFleetPollCycle()
     },
   },
   {
     name: 'infrahq:posture-drift-audit',
     schedule: '0 * * * *',
-    description: 'Run cross-cloud security posture and idle resource waste checks',
+    description: 'Run cross-cloud security posture and idle resource waste checks for every workspace',
     handler: async () => {
-      const snap = await getFleetSnapshot({ teamId: 'team-default' })
-      const critical = snap.posture.filter(p => p.severity === 'critical')
-      if (critical.length > 0) {
-        await broadcastTeamWebhookEvent('team-default', 'alert.critical', {
-          summary: `${critical.length} critical posture finding(s) open (e.g. ${critical[0]!.title})`,
-          findings: critical.map(c => c.id),
-        })
+      for (const tid of listAllTeamIds()) {
+        try {
+          const snap = await getFleetSnapshot({ teamId: tid })
+          const critical = snap.posture.filter(p => p.severity === 'critical')
+          if (critical.length > 0) {
+            await broadcastTeamWebhookEvent(tid, 'alert.critical', {
+              summary: `${critical.length} critical posture finding(s) open (e.g. ${critical[0]!.title})`,
+              findings: critical.map(c => c.id),
+            })
+          }
+        }
+        catch {
+          // Isolate per-team errors
+        }
       }
     },
   },

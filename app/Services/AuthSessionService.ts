@@ -10,22 +10,26 @@ import {
   createTeamRecord,
   decideJitAccessGrant,
   deleteAppSessionByTokenHash,
+  deleteOverride,
   findAppSessionByTokenHash,
   findAppUserByEmail,
   findAppUserById,
   findTeamMember,
   getActiveJitRole,
+  getOverrideMap,
+  getOverrideValue,
   insertAppSession,
   insertAppUser,
   insertJitAccessGrant,
   listJitAccessGrants,
   markSessionStepUpVerified,
   recordAuditLog,
+  setOverride,
   upsertTeamMember,
 } from '../Support/state-store'
 
 export const SESSION_COOKIE_NAME = 'ihq_session'
-const passkeyChallenges = new Map<string, { challenge: string, email?: string, expiresAt: number }>()
+const PASSKEY_CHALLENGE_NS = 'passkey_challenges'
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex')
@@ -258,13 +262,50 @@ export function logoutSessionCookie(cookieHeader: string): string {
 }
 
 /**
- * Generates a WebAuthn Passkey authentication/registration challenge (5-minute TTL).
+ * Generates a WebAuthn Passkey authentication/registration challenge (5-minute TTL),
+ * persisted in SQLite/Postgres so multi-node deployments and restarts preserve challenges (#939).
  */
 export function issuePasskeyChallenge(email?: string): { challengeId: string, challenge: string, rpId: string, timeoutMs: number } {
   const challengeId = generateId('pkc')
   const challenge = crypto.randomBytes(32).toString('base64url')
-  passkeyChallenges.set(challengeId, { challenge, email, expiresAt: Date.now() + 5 * 60_000 })
+  const expiresAt = Date.now() + 5 * 60_000
+  setOverride(PASSKEY_CHALLENGE_NS, challengeId, JSON.stringify({ challenge, email, expiresAt }), 'global')
   return { challengeId, challenge, rpId: 'infrahq.org', timeoutMs: 300_000 }
+}
+
+export function consumePasskeyChallenge(challengeId: string): { ok: true, challenge: string, email?: string } | { ok: false, error: string } {
+  const raw = getOverrideValue(PASSKEY_CHALLENGE_NS, challengeId, 'global')
+  if (!raw)
+    return { ok: false, error: 'Passkey challenge not found or already consumed' }
+  deleteOverride(PASSKEY_CHALLENGE_NS, challengeId, 'global')
+  try {
+    const parsed = JSON.parse(raw) as { challenge: string, email?: string, expiresAt: number }
+    if (Date.now() > parsed.expiresAt)
+      return { ok: false, error: 'Passkey challenge has expired' }
+    return { ok: true, challenge: parsed.challenge, email: parsed.email }
+  }
+  catch {
+    return { ok: false, error: 'Corrupted passkey challenge' }
+  }
+}
+
+export function purgeExpiredPasskeyChallenges(nowMs = Date.now()): number {
+  const map = getOverrideMap(PASSKEY_CHALLENGE_NS, 'global')
+  let purged = 0
+  for (const [id, raw] of map.entries()) {
+    try {
+      const parsed = JSON.parse(raw) as { expiresAt: number }
+      if (nowMs > parsed.expiresAt) {
+        deleteOverride(PASSKEY_CHALLENGE_NS, id, 'global')
+        purged++
+      }
+    }
+    catch {
+      deleteOverride(PASSKEY_CHALLENGE_NS, id, 'global')
+      purged++
+    }
+  }
+  return purged
 }
 
 /**
