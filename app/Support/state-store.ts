@@ -361,6 +361,7 @@ export function resetStateStoreForTests(): void {
       // ignore close errors during test teardown
     }
   }
+  tokenTouchedAt.clear()
   dbInstance = null
   activeDbPath = ''
 }
@@ -1714,8 +1715,20 @@ export function purgeExpiredCliConnectSessions(nowIso = new Date().toISOString()
   return res.changes
 }
 
+/** How stale `last_used_at` may be. A token in steady use costs one write in this long, not one per request. */
+const TOKEN_TOUCH_INTERVAL_MS = 60_000
+const tokenTouchedAt = new Map<string, number>()
+
 export function touchApiTokenLastUsed(id: string): void {
-  getDb().prepare('UPDATE api_tokens SET last_used_at = ? WHERE id = ?').run(new Date().toISOString(), id)
+  const now = Date.now()
+  const last = tokenTouchedAt.get(id)
+  if (last !== undefined && now - last < TOKEN_TOUCH_INTERVAL_MS)
+    return
+  // Bounded: forgetting a token only means one early write for it.
+  if (tokenTouchedAt.size >= 10_000)
+    tokenTouchedAt.clear()
+  tokenTouchedAt.set(id, now)
+  getDb().query('UPDATE api_tokens SET last_used_at = ? WHERE id = ?').run(new Date(now).toISOString(), id)
 }
 
 export function insertApiToken(t: ApiTokenRecord): void {
