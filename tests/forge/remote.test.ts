@@ -8,9 +8,10 @@
  */
 import type { RemoteResult, RemoteTarget } from '../../app/Services/Compat/Forge/remote'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
-import { addressClass, remoteSettled, setRemoteRunner } from '../../app/Services/Compat/Forge/remote'
+import { addressClass, Captured, QUEUE_LIMIT, recoverInterrupted, remoteSettled, setRemoteRunner } from '../../app/Services/Compat/Forge/remote'
 import * as scripts from '../../app/Services/Compat/Forge/remote-scripts'
-import { bootForgeApi, forge, makeServer, org, shutdownForgeApi } from './harness'
+import { getRecordById, insertRecord, patchRecord } from '../../app/Services/Compat/Forge/store'
+import { bootForgeApi, forge, makeServer, org, shutdownForgeApi, TEAM } from './harness'
 
 interface Run { target: RemoteTarget, script: string }
 
@@ -18,12 +19,23 @@ const runs: Run[] = []
 /** Decides how a script goes; the default is success with a line of output. */
 let answer: (script: string, target: RemoteTarget) => Partial<RemoteResult> | Promise<Partial<RemoteResult>> = () => ({})
 
+/** Says something as the script that is running now, before it has finished. */
+let say: (soFar: string) => void = () => {}
+
 function record(): void {
-  setRemoteRunner(async (target, script) => {
+  setRemoteRunner(async (target, script, _timeoutMs, onOutput) => {
     runs.push({ target, script })
+    say = soFar => onOutput?.(soFar)
     const given = await answer(script, target)
     return { ok: true, exitCode: 0, output: 'done on the server', durationMs: 1, hostKey: '[203.0.113.9]:22 ssh-ed25519 AAAAhostkey\n', ...given }
   })
+}
+
+/** Waits for work that was queued to get as far as `reached` says. */
+async function until(reached: () => boolean): Promise<void> {
+  for (let tries = 0; !reached() && tries < 500; tries++)
+    await Bun.sleep(1)
+  expect(reached()).toBe(true)
 }
 
 /** Scripts carry file contents and SQL as base64; this reads them back. */
@@ -427,5 +439,144 @@ describe('linked servers', () => {
     await remoteSettled()
     expect((await forge('GET', `${base}/key`)).data.attributes.public_key).toBe(next)
     expect(lost.data.attributes.public_key).not.toBe(next)
+  })
+
+  it('keeps what a script printed within bounds: its beginning and its end', () => {
+    const kept = new Captured()
+    kept.add('cloning the repository\n')
+    for (let block = 0; block < 60; block++)
+      kept.add(`${'x'.repeat(16 * 1024)}\n`)
+    kept.add('the build failed on line 9')
+    const text = kept.text()
+    expect(text.length).toBeLessThan(260 * 1024)
+    expect(text.startsWith('cloning the repository\n')).toBe(true)
+    expect(text.endsWith('the build failed on line 9')).toBe(true)
+    expect(text).toMatch(/\n\[\d+ characters left out\]\n/)
+    const short = new Captured()
+    short.add('all of it')
+    expect(short.text()).toBe('all of it')
+  })
+
+  it('shows what a deployment has printed while it is still running', async () => {
+    const { base } = await linkedServer()
+    const path = await linkedSite(base)
+    runs.length = 0
+    let held = (): void => {}
+    answer = () => new Promise(resolve => void (held = () => resolve({ output: 'npm ci\nadded 120 packages\nFORGE_DEPLOYED_COMMIT=0123456789abcdef0123456789abcdef01234567' })))
+    const started = await forge('POST', `${path}/deployments`)
+    await until(() => runs.length === 1)
+    say('npm ci')
+    expect((await forge('GET', `${path}/deployments/${started.data.id}/log`)).data.attributes.output).toBe('npm ci')
+    expect((await forge('GET', `${path}/deployments/${started.data.id}`)).data.attributes.status).toBe('deploying')
+    held()
+    await remoteSettled()
+    expect((await forge('GET', `${path}/deployments/${started.data.id}/log`)).data.attributes.output).toBe('npm ci\nadded 120 packages')
+  })
+
+  it('reads a log while the server is busy with something else', async () => {
+    const { base } = await linkedServer()
+    const path = await linkedSite(base)
+    runs.length = 0
+    let held = (): void => {}
+    answer = script => script.includes('tail -n')
+      ? { output: 'GET / 200' }
+      : new Promise(resolve => void (held = () => resolve({})))
+    await forge('POST', `${path}/commands`, { command: 'sleep 600' })
+    await until(() => runs.length === 1)
+    // Not behind the command, which has ten minutes to go.
+    expect((await forge('GET', `${base}/logs/nginx-access`)).data.attributes.content).toBe('GET / 200')
+    held()
+    await remoteSettled()
+  })
+
+  it('stops a deployment that is cancelled, whether it is running or still waiting', async () => {
+    const { base } = await linkedServer()
+    const path = await linkedSite(base)
+    runs.length = 0
+    let held = (): void => {}
+    answer = script => script.includes('kill -TERM')
+      ? {}
+      : new Promise(resolve => void (held = () => resolve({ ok: false, exitCode: 143, output: 'npm ci' })))
+    const running = await forge('POST', `${path}/deployments`)
+    await until(() => runs.length === 1)
+    expect((await forge('DELETE', `${path}/deployments/status`)).status).toBeLessThan(300)
+    // The script's whole process group is ended on the server.
+    expect(runs[1]!.script).toContain('kill -TERM -- "-$group"')
+    held()
+    await remoteSettled()
+    expect((await forge('GET', `${path}/deployments/${running.data.id}`)).data.attributes.status).toBe('cancelled')
+    expect((await siteAttributes(path)).deployment_status).toBeNull()
+
+    runs.length = 0
+    await forge('POST', `${path}/commands`, { command: 'sleep 600' })
+    await until(() => runs.length === 1)
+    const waiting = await forge('POST', `${path}/deployments`)
+    await forge('DELETE', `${path}/deployments/status`)
+    held()
+    await remoteSettled()
+    // It never started: only the command and the two cancellations reached the server.
+    expect(runs.some(run => run.script.includes('FORGE_DEPLOYMENT_ID'))).toBe(false)
+    expect((await forge('GET', `${path}/deployments/${waiting.data.id}`)).data.attributes.status).toBe('cancelled')
+  })
+
+  it('closes off the work a restart interrupted, and only that', async () => {
+    const { id, base } = await linkedServer()
+    const path = await linkedSite(base)
+    const siteId = Number(path.split('/').pop())
+    // What a process that died in the middle of a command leaves behind.
+    const command = insertRecord({ teamId: TEAM, kind: 'command', serverId: id, siteId, name: 'php artisan migrate', status: 'running', data: { output: '' } })
+    const event = insertRecord({
+      teamId: TEAM,
+      kind: 'event',
+      serverId: id,
+      siteId,
+      name: 'Running command.',
+      status: 'running',
+      data: { output: 'Migrating: create_orders', unfinished: { records: [{ id: command.id, status: 'failed' }] } },
+    })
+    expect(recoverInterrupted(true)).toBe(1)
+    expect(getRecordById(command.id)!.status).toBe('failed')
+    const closed = getRecordById(event.id)!
+    expect(closed.status).toBeNull()
+    expect(closed.data.unfinished).toBeUndefined()
+    expect(closed.data.output).toBe('Migrating: create_orders\nInterrupted: InfraHQ restarted while this was running. Whether it finished on the server is not known.')
+    expect(recoverInterrupted(true)).toBe(0)
+
+    // Work this process has in hand is not touched.
+    let held = (): void => {}
+    answer = () => new Promise(resolve => void (held = () => resolve({ output: 'ok' })))
+    await forge('POST', `${path}/commands`, { command: 'php artisan about' })
+    await until(() => runs.length > 0 && decoded(runs.at(-1)!.script).includes('artisan about'))
+    expect(recoverInterrupted(true)).toBe(0)
+    held()
+    await remoteSettled()
+    expect((await named(`${path}/commands`, 'php artisan about')).attributes.status).toBe('finished')
+
+    // A server that was still being connected to says so, and can be tried again.
+    patchRecord(id, { data: { link: 'pending' } })
+    expect(recoverInterrupted(true)).toBe(1)
+    expect(getRecordById(id)!.data.link).toBe('failed')
+    expect(getRecordById(id)!.data.link_error).toContain('restarted while it was connecting')
+    answer = () => ({})
+    expect((await forge('PUT', base, { name: `relinked-${id}` })).status).toBeLessThan(300)
+    await remoteSettled()
+    expect(getRecordById(id)!.data.link).toBe('connected')
+  })
+
+  it('turns away changes to a server that already has a long line waiting', async () => {
+    const { base } = await linkedServer()
+    let held = (): void => {}
+    answer = () => new Promise(resolve => void (held = () => resolve({})))
+    for (let rule = 0; rule < QUEUE_LIMIT; rule++)
+      expect((await forge('POST', `${base}/firewall-rules`, { name: `Rule ${rule}`, port: String(20000 + rule), type: 'allow' })).status).toBe(202)
+    const refused = await forge('POST', `${base}/firewall-rules`, { name: 'One more', port: '30000', type: 'allow' })
+    expect(refused.status).toBe(429)
+    // Reading is not a change.
+    expect((await forge('GET', `${base}/firewall-rules`)).status).toBe(200)
+    answer = () => ({})
+    held()
+    await remoteSettled()
+    expect((await forge('POST', `${base}/firewall-rules`, { name: 'One more', port: '30000', type: 'allow' })).status).toBe(202)
+    await remoteSettled()
   })
 })
