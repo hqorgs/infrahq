@@ -91,9 +91,12 @@ jobs:
       # cannot be defaulted. Without them this finishes green with a notice
       # naming the ones still missing.
       #
-      # The DNS token is one of them: config/cloud.ts puts the zone at
-      # Cloudflare, and a deploy that ships the release and then cannot
-      # reconcile its records fails after the cutover, not before it.
+      # The Cloudflare token is not one of them. config/cloud.ts puts the
+      # zone at Cloudflare, where infrahq.org's records already point at the
+      # server through Cloudflare's proxy. With the token the deploy keeps
+      # those records in step itself; without it, it logs that it left DNS
+      # alone and carries on, TLS included, and the records are kept in
+      # Cloudflare's dashboard.
       #
       # Checked here rather than in `if:` on the job, because a job-level
       # condition cannot read `secrets`.
@@ -107,12 +110,14 @@ jobs:
           missing=''
           [ -n "$DOTENV_PRIVATE_KEY_PRODUCTION" ] || missing="$missing DOTENV_PRIVATE_KEY_PRODUCTION (from .env.keys),"
           [ -n "$DEPLOY_SSH_KEY" ] || missing="$missing DEPLOY_SSH_KEY (a private key the target server trusts),"
-          [ -n "$CLOUDFLARE_API_TOKEN" ] || missing="$missing CLOUDFLARE_API_TOKEN (DNS edit on the zone),"
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::notice::CLOUDFLARE_API_TOKEN is not set, so this deploy leaves infrahq.org's DNS records at Cloudflare as they are. Add a token with DNS edit on the zone to let deploys manage them."
+          fi
           if [ -z "$missing" ]; then
             echo 'configured=true' >> "$GITHUB_OUTPUT"
           else
             echo 'configured=false' >> "$GITHUB_OUTPUT"
-            echo "::notice::Deployment is not configured, so this run did nothing. Still missing from this environment's secrets:${missing%,}. With all three set, every green push to main deploys."
+            echo "::notice::Deployment is not configured, so this run did nothing. Still missing from this environment's secrets:${missing%,}. With both set, every green push to main deploys."
           fi
 
       - name: Checkout
