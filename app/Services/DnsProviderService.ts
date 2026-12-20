@@ -113,11 +113,18 @@ export interface TlsProbeResult {
   validTo?: string
   daysRemaining?: number
   expiringSoon: boolean
+  /** Whether the chain verified against the system's trust store. */
+  trusted?: boolean
   error?: string
 }
 
 /**
  * Connects over TLS to inspect live certificate expiry for attached sites/domains.
+ *
+ * The handshake is allowed to finish on a certificate that does not verify,
+ * because an expired or self-signed one is exactly what this has to report on.
+ * Nothing is sent over the connection, and the result says whether the chain
+ * was trusted, so an untrusted certificate is never reported as healthy.
  */
 export async function probeTlsCertificateExpiry(domain: string, port = 443, timeoutMs = 5000): Promise<TlsProbeResult> {
   const cleanDomain = domain.trim().replace(/^https?:\/\//, '').split('/')[0] || ''
@@ -126,6 +133,7 @@ export async function probeTlsCertificateExpiry(domain: string, port = 443, time
   }
 
   return await new Promise<TlsProbeResult>((resolve) => {
+    // security-ignore code/insecure-tls a probe that reads the certificate and sends nothing; trust is reported, not assumed
     const socket = tls.connect({ host: cleanDomain, port, servername: cleanDomain, rejectUnauthorized: false })
     let settled = false
     const done = (result: TlsProbeResult) => {
@@ -152,13 +160,16 @@ export async function probeTlsCertificateExpiry(domain: string, port = 443, time
       const daysRemaining = Math.floor((validToMs - Date.now()) / 86_400_000)
       const rawIssuer = cert.issuer?.O ?? cert.issuer?.CN
       const issuer = Array.isArray(rawIssuer) ? rawIssuer.join(', ') : (rawIssuer || 'Unknown CA')
+      const trusted = socket.authorized
       done({
-        ok: daysRemaining > 0,
+        ok: daysRemaining > 0 && trusted,
         domain: cleanDomain,
         issuer,
         validTo: new Date(validToMs).toISOString(),
         daysRemaining,
         expiringSoon: daysRemaining <= 14,
+        trusted,
+        ...(trusted ? {} : { error: `Certificate is not trusted: ${socket.authorizationError || 'verification failed'}` }),
       })
     })
   })
