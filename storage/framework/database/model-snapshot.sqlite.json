@@ -1828,6 +1828,21 @@
           ]
         },
         {
+          "name": "forge_records_kind_idx",
+          "columns": [
+            "team_id",
+            "kind"
+          ]
+        },
+        {
+          "name": "forge_records_server_idx",
+          "columns": [
+            "team_id",
+            "kind",
+            "server_id"
+          ]
+        },
+        {
           "name": "forge_records_native_unique",
           "columns": [
             "team_id",

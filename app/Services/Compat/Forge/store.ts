@@ -98,6 +98,23 @@ export function unseal(value: unknown): string {
   }
 }
 
+/**
+ * The index a list reads, named outright. Left to choose, SQLite takes the
+ * team-only index because it hands rows back in id order, and then reads
+ * every record the team owns to find the handful a list is after.
+ *
+ * `ordered` says the index already yields the scope's rows in id order: true
+ * for the whole organization, for one server, and for an exact parent.
+ */
+function indexFor(scope: ForgeScope): { index: string, ordered: boolean } {
+  const server = scope.serverId !== undefined
+  const site = scope.siteId !== undefined
+  const parent = scope.parentId !== undefined
+  if (!site && !parent)
+    return { index: `INDEXED BY ${server ? 'forge_records_server_idx' : 'forge_records_kind_idx'}`, ordered: true }
+  return { index: 'INDEXED BY forge_records_scope_idx', ordered: server && site && parent }
+}
+
 function scopeClause(scope: ForgeScope): { sql: string, params: number[] } {
   let sql = ''
   const params: number[] = []
@@ -172,14 +189,14 @@ export function findRecordByNative(teamId: string, kind: string, nativeId: strin
 
 export function findRecordByName(teamId: string, kind: string, scope: ForgeScope, name: string): ForgeRow | null {
   const { sql, params } = scopeClause(scope)
-  const row = getStateDb().query(`SELECT * FROM forge_records WHERE team_id = ? AND kind = ?${sql} AND name = ? ORDER BY id LIMIT 1`).get(teamId, kind, ...params, name) as RawRow | null
+  const row = getStateDb().query(`SELECT * FROM forge_records ${indexFor(scope).index} WHERE team_id = ? AND kind = ?${sql} AND name = ? ORDER BY id LIMIT 1`).get(teamId, kind, ...params, name) as RawRow | null
   return row ? new ForgeRow(row) : null
 }
 
 /** Every record of a kind within a scope, in id order (or newest first). */
 export function listRecords(teamId: string, kind: string, scope: ForgeScope = {}, desc = false): ForgeRow[] {
   const { sql, params } = scopeClause(scope)
-  const rows = getStateDb().query(`SELECT * FROM forge_records WHERE team_id = ? AND kind = ?${sql} ORDER BY id${desc ? ' DESC' : ''}`).all(teamId, kind, ...params) as RawRow[]
+  const rows = getStateDb().query(`SELECT * FROM forge_records ${indexFor(scope).index} WHERE team_id = ? AND kind = ?${sql} ORDER BY id${desc ? ' DESC' : ''}`).all(teamId, kind, ...params) as RawRow[]
   return rows.map(row => new ForgeRow(row))
 }
 
@@ -190,18 +207,20 @@ export function listRecords(teamId: string, kind: string, scope: ForgeScope = {}
  */
 export function pageRecords(teamId: string, kind: string, scope: ForgeScope, afterId: number, limit: number, desc = false): ForgeRow[] {
   const { sql, params } = scopeClause(scope)
-  const db = getStateDb()
-  const rows = (desc
-    ? afterId > 0
-      ? db.query(`SELECT * FROM forge_records WHERE team_id = ? AND kind = ?${sql} AND id < ? ORDER BY id DESC LIMIT ?`).all(teamId, kind, ...params, afterId, limit + 1)
-      : db.query(`SELECT * FROM forge_records WHERE team_id = ? AND kind = ?${sql} ORDER BY id DESC LIMIT ?`).all(teamId, kind, ...params, limit + 1)
-    : db.query(`SELECT * FROM forge_records WHERE team_id = ? AND kind = ?${sql} AND id > ? ORDER BY id LIMIT ?`).all(teamId, kind, ...params, afterId, limit + 1)) as RawRow[]
+  const { index, ordered } = indexFor(scope)
+  const from = `FROM forge_records ${index} WHERE team_id = ? AND kind = ?${sql}${afterId > 0 ? ` AND id ${desc ? '<' : '>'} ?` : ''} ORDER BY id${desc ? ' DESC' : ''} LIMIT ?`
+  const args = afterId > 0 ? [teamId, kind, ...params, afterId, limit + 1] : [teamId, kind, ...params, limit + 1]
+  // In order already: the page is the first rows the index yields. Otherwise
+  // pick the page's ids from the index alone, and only then read those rows.
+  const rows = getStateDb().query(ordered
+    ? `SELECT * ${from}`
+    : `SELECT * FROM forge_records WHERE id IN (SELECT id ${from}) ORDER BY id${desc ? ' DESC' : ''}`).all(...args) as RawRow[]
   return rows.map(row => new ForgeRow(row))
 }
 
 export function countRecords(teamId: string, kind: string, scope: ForgeScope = {}): number {
   const { sql, params } = scopeClause(scope)
-  const row = getStateDb().query(`SELECT COUNT(*) AS c FROM forge_records WHERE team_id = ? AND kind = ?${sql}`).get(teamId, kind, ...params) as { c: number }
+  const row = getStateDb().query(`SELECT COUNT(*) AS c FROM forge_records ${indexFor(scope).index} WHERE team_id = ? AND kind = ?${sql}`).get(teamId, kind, ...params) as { c: number }
   return row.c
 }
 
@@ -230,7 +249,7 @@ export function deleteRecord(row: ForgeRow): void {
 /** Remove every record of a kind within a scope. Returns how many went. */
 export function deleteRecords(teamId: string, kind: string, scope: ForgeScope): number {
   const { sql, params } = scopeClause(scope)
-  return getStateDb().query(`DELETE FROM forge_records WHERE team_id = ? AND kind = ?${sql}`).run(teamId, kind, ...params).changes
+  return getStateDb().query(`DELETE FROM forge_records ${indexFor(scope).index} WHERE team_id = ? AND kind = ?${sql}`).run(teamId, kind, ...params).changes
 }
 
 /** Remove everything that lived on a server (or a site), whatever its kind. */

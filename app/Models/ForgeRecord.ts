@@ -10,7 +10,9 @@ import { schema } from '@stacksjs/validation/runtime'
  * whole resource when InfraHQ has no table of its own for it.
  *
  * Scope columns are 0 rather than NULL when a resource has no such parent, so
- * every list is one equality lookup on the scope index, already in id order.
+ * a list is one equality lookup on an index. There is one index per scope a
+ * list is paged by (the whole organization, one server, one exact parent),
+ * each ending in the row id, so a page is read in order and nothing is sorted.
  */
 export default defineModel({
   name: 'ForgeRecord',
@@ -19,6 +21,8 @@ export default defineModel({
   autoIncrement: true,
   indexes: [
     { name: 'forge_records_scope_idx', columns: ["team_id","kind","server_id","site_id","parent_id"] },
+    { name: 'forge_records_kind_idx', columns: ["team_id","kind"] },
+    { name: 'forge_records_server_idx', columns: ["team_id","kind","server_id"] },
     { name: 'forge_records_native_unique', columns: ["team_id","kind","native_id"], unique: true, where: '"native_id" IS NOT NULL' },
   ],
   traits: {

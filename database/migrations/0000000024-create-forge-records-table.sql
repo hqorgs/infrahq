@@ -15,5 +15,7 @@ CREATE TABLE IF NOT EXISTS "forge_records" (
   "updated_at" TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS "forge_records_scope_idx" ON "forge_records" ("team_id", "kind", "server_id", "site_id", "parent_id");
+CREATE INDEX IF NOT EXISTS "forge_records_kind_idx" ON "forge_records" ("team_id", "kind");
+CREATE INDEX IF NOT EXISTS "forge_records_server_idx" ON "forge_records" ("team_id", "kind", "server_id");
 CREATE UNIQUE INDEX IF NOT EXISTS "forge_records_native_unique" ON "forge_records" ("team_id", "kind", "native_id") WHERE "native_id" IS NOT NULL;
 CREATE INDEX IF NOT EXISTS "forge_records_team_id_idx" ON "forge_records" ("team_id");

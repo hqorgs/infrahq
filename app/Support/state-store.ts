@@ -424,6 +424,9 @@ function ensureColumnMigrations(db: Database): void {
   safeAlter(`ALTER TABLE audit_logs ADD COLUMN entry_hash TEXT NOT NULL DEFAULT ''`)
   safeAlter(`ALTER TABLE api_tokens ADD COLUMN last_used_at TEXT`)
   safeAlter(`ALTER TABLE environments ADD COLUMN require_approval INTEGER NOT NULL DEFAULT 0`)
+  // Databases that created forge_records before these two indexes existed.
+  safeAlter(`CREATE INDEX IF NOT EXISTS "forge_records_kind_idx" ON "forge_records" ("team_id", "kind")`)
+  safeAlter(`CREATE INDEX IF NOT EXISTS "forge_records_server_idx" ON "forge_records" ("team_id", "kind", "server_id")`)
 }
 
 function seedDefaultWorkspaceData(db: Database): void {
