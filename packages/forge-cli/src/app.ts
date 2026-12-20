@@ -238,7 +238,16 @@ export class Application {
 
   /** Run from a command line; prints what went wrong and returns the exit code. */
   async run(argv: string[], ctx: CliContext): Promise<number> {
-    const [name, ...rest] = argv
+    // Symfony's global options, anywhere on the line, before the command or after it.
+    const globals = new Set(['-n', '--no-interaction', '-q', '--quiet', '-v', '-vv', '-vvv', '--verbose', '--ansi', '--no-ansi'])
+    const given = argv.filter(token => globals.has(token))
+    ctx.io.configure?.({
+      interactive: given.some(token => token === '-n' || token === '--no-interaction') ? false : undefined,
+      quiet: given.some(token => token === '-q' || token === '--quiet'),
+      colour: given.includes('--ansi') ? true : given.includes('--no-ansi') ? false : undefined,
+    })
+    const dashes = argv.indexOf('--')
+    const [name, ...rest] = argv.filter((token, index) => !globals.has(token) || (dashes !== -1 && index > dashes))
     try {
       if (!name || name === 'list' || name === '--help' || name === '-h')
         return this.list(ctx.io)

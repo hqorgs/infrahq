@@ -3,7 +3,7 @@
  * purpose: one message per line, readable in a log, coloured only on a TTY.
  */
 import { createInterface } from 'node:readline'
-import { abort } from './support'
+import { abort, CliAbort } from './support'
 
 export interface CliIO {
   line: (text: string) => void
@@ -19,34 +19,52 @@ export interface CliIO {
   /** Pick one of the options `find` returns for what was typed; resolves to its key. */
   search: (label: string, find: (value: string) => Record<string, string>) => Promise<string>
   select: (label: string, choices: Record<string, string>) => Promise<string>
+  /** Symfony's global options: `-n` answers every question with its default, `-q` prints only errors, `--ansi` and `--no-ansi` force colour. */
+  configure?: (options: { interactive?: boolean, quiet?: boolean, colour?: boolean }) => void
 }
 
 /** Strip the console tags the Forge CLI writes its lines with. */
 export const plain = (text: string): string => text.replace(/<(?:fg|bg|options)=[^>]*>|<\/?(?:comment|info|error|question)>|<\/>/g, '')
 
 export class TerminalIO implements CliIO {
-  private readonly colour: boolean
-  private readonly interactive: boolean
+  private colour: boolean
+  private interactive: boolean
+  private quiet = false
 
   constructor(private readonly out: NodeJS.WriteStream = process.stdout, private readonly input: NodeJS.ReadStream = process.stdin) {
     this.colour = !!out.isTTY && !process.env.NO_COLOR
     this.interactive = !!input.isTTY
   }
 
+  configure(options: { interactive?: boolean, quiet?: boolean, colour?: boolean }): void {
+    if (options.interactive === false)
+      this.interactive = false
+    if (options.quiet)
+      this.quiet = true
+    if (options.colour !== undefined)
+      this.colour = options.colour
+  }
+
+  private write(text: string): void {
+    if (!this.quiet)
+      this.out.write(text)
+  }
+
   private paint(code: number, text: string): string {
     return this.colour ? `\u001B[${code}m${text}\u001B[0m` : text
   }
 
+  // Written as given: a log line holding `<error>` or `</>` is part of the log.
   line(text: string): void {
-    this.out.write(`${plain(text)}\n`)
+    this.write(`${text}\n`)
   }
 
   info(text: string): void {
-    this.out.write(`${this.paint(32, text)}\n`)
+    this.write(`${this.paint(32, text)}\n`)
   }
 
   warning(text: string): void {
-    this.out.write(`${this.paint(33, text)}\n`)
+    this.write(`${this.paint(33, text)}\n`)
   }
 
   error(text: string): void {
@@ -57,11 +75,11 @@ export class TerminalIO implements CliIO {
     const cells = rows.map(row => row.map(cell => String(cell ?? '')))
     const widths = headers.map((header, column) => Math.max(header.length, ...cells.map(row => (row[column] ?? '').length)))
     const format = (row: string[]): string => `  ${row.map((cell, column) => cell.padEnd(widths[column]!)).join('   ').trimEnd()}`
-    this.out.write(`\n${this.paint(33, format(headers))}\n${cells.map(format).join('\n')}${cells.length ? '\n' : ''}\n`)
+    this.write(`\n${this.paint(33, format(headers))}\n${cells.map(format).join('\n')}${cells.length ? '\n' : ''}\n`)
   }
 
   async spin<T>(task: () => T | Promise<T>, label: string): Promise<T> {
-    if (!this.out.isTTY)
+    if (!this.out.isTTY || this.quiet)
       return task()
     this.out.write(`${this.paint(90, `${label}...`)}`)
     try {
@@ -86,8 +104,17 @@ export class TerminalIO implements CliIO {
         asked = true
       }
     }
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
+      let answered = false
+      // Control+C or Control+D closes the prompt without an answer.
+      prompt.on('close', () => {
+        if (!answered) {
+          this.out.write('\n')
+          reject(new CliAbort(130, 'Cancelled.'))
+        }
+      })
       prompt.question(`${this.paint(36, '?')} ${question} `, (answer) => {
+        answered = true
         prompt.close()
         if (hidden)
           this.out.write('\n')
@@ -97,6 +124,9 @@ export class TerminalIO implements CliIO {
   }
 
   async text(label: string, fallback = ''): Promise<string> {
+    // With no one to ask, a question that has a default takes it, as Laravel's prompts do.
+    if (!this.interactive && fallback)
+      return fallback
     return (await this.ask(fallback ? `${label} [${fallback}]:` : `${label}:`)) || fallback
   }
 
@@ -105,6 +135,8 @@ export class TerminalIO implements CliIO {
   }
 
   async confirm(label: string, fallback = true): Promise<boolean> {
+    if (!this.interactive)
+      return fallback
     const answer = (await this.ask(`${label} ${fallback ? '[Y/n]' : '[y/N]'}`)).toLowerCase()
     return answer === '' ? fallback : answer === 'y' || answer === 'yes'
   }
