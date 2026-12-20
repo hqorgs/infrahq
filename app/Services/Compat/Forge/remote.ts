@@ -18,13 +18,13 @@ import type { ServerCtx } from './context'
 import type { ForgeCall } from './engine'
 import type { ForgeRow } from './store'
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import infrahqConfig from '../../../../config/infrahq'
 import { isValidIpv4Address } from '../../../Support/crypto'
-import { updateServer } from '../../../Support/state-store'
-import { getRecordById, insertRecord, patchRecord, seal, timestamp, unseal } from './store'
+import { updateDeploymentStatus, updateServer } from '../../../Support/state-store'
+import { getRecordById, insertRecord, patchRecord, recordsInStatus, recordsWhereData, seal, timestamp, unseal } from './store'
 
 // ---------------------------------------------------------------------------
 // Keys
@@ -138,19 +138,91 @@ export interface RemoteResult {
   hostKey?: string
 }
 
-export type RemoteRunner = (target: RemoteTarget, script: string, timeoutMs: number) => Promise<RemoteResult>
+/** `onOutput` is given everything printed so far, each time there is more. */
+export type RemoteRunner = (target: RemoteTarget, script: string, timeoutMs: number, onOutput?: (soFar: string) => void) => Promise<RemoteResult>
 
 const USER = /^[a-z_][a-z0-9_-]{0,31}$/
 
+const KEPT_HEAD = 32 * 1024
+const KEPT_TAIL = 224 * 1024
+
 /**
- * Run a script on the target as root, fed to bash on standard input so no
- * part of it passes through a shell on this side. The host key is pinned on
- * first use: a later connection to a different key is refused by ssh.
+ * What a script printed, kept within a quarter of a megabyte however much
+ * that was: the beginning, where it says what it set out to do, and the
+ * end, where it says how that went.
  */
-export const sshRunner: RemoteRunner = async (target, script, timeoutMs) => {
+export class Captured {
+  private head = ''
+  private tail = ''
+  private dropped = 0
+
+  add(text: string): void {
+    if (this.head.length < KEPT_HEAD) {
+      const room = KEPT_HEAD - this.head.length
+      this.head += text.slice(0, room)
+      text = text.slice(room)
+    }
+    if (!text)
+      return
+    this.tail += text
+    if (this.tail.length > KEPT_TAIL * 2) {
+      this.dropped += this.tail.length - KEPT_TAIL
+      this.tail = this.tail.slice(-KEPT_TAIL)
+    }
+  }
+
+  text(): string {
+    const over = Math.max(0, this.tail.length - KEPT_TAIL)
+    const dropped = this.dropped + over
+    if (!dropped)
+      return this.head + this.tail
+    return `${this.head}\n[${dropped} characters left out]\n${over ? this.tail.slice(over) : this.tail}`
+  }
+}
+
+async function drain(stream: ReadableStream<Uint8Array>, sink: (text: string) => void): Promise<void> {
+  const decoder = new TextDecoder()
+  for await (const chunk of stream as unknown as AsyncIterable<Uint8Array>)
+    sink(decoder.decode(chunk, { stream: true }))
+}
+
+// One connection per server is kept open for a minute after its last use and
+// shared by whatever runs next, so a run of changes to one server pays for
+// one handshake, not one each.
+let controlDir: string | null = null
+
+function closeConnections(): void {
+  if (!controlDir)
+    return
+  try {
+    for (const name of readdirSync(controlDir))
+      Bun.spawnSync(['ssh', '-o', `ControlPath=${join(controlDir, name)}`, '-O', 'exit', 'infrahq'], { stdout: 'ignore', stderr: 'ignore' })
+  }
+  catch {
+    // They close by themselves a minute after their last use.
+  }
+  rmSync(controlDir, { recursive: true, force: true })
+  controlDir = null
+}
+
+function controlPath(target: RemoteTarget): string | null {
+  if (!infrahqConfig.forge.sshReuse)
+    return null
+  if (!controlDir) {
+    // A socket's path has to fit in about a hundred bytes, and a Mac's
+    // temporary directory alone is half of that.
+    controlDir = mkdtempSync(join(tmpdir().length <= 40 ? tmpdir() : '/tmp', 'ihq-'))
+    process.once('exit', closeConnections)
+  }
+  // Named for the key as well: after a server's key is replaced the next
+  // connection is a new one, and so proves the new key works.
+  return join(controlDir, createHash('sha256').update(`${target.user}@${target.host}:${target.port}\n${target.privateKey}`).digest('hex').slice(0, 24))
+}
+
+const MUX_TROUBLE = /mux_client|control socket|controlsocket|multiplex|session open refused/i
+
+async function ssh(target: RemoteTarget, script: string, timeoutMs: number, onOutput: ((soFar: string) => void) | undefined, shared: string | null): Promise<RemoteResult> {
   const started = Date.now()
-  if (!isValidIpv4Address(target.host) || !USER.test(target.user))
-    return { ok: false, exitCode: 255, output: 'Invalid SSH host or user.', durationMs: 0 }
   const dir = mkdtempSync(join(tmpdir(), 'infrahq-forge-'))
   const keyFile = join(dir, 'key')
   const knownHosts = join(dir, 'known_hosts')
@@ -159,6 +231,7 @@ export const sshRunner: RemoteRunner = async (target, script, timeoutMs) => {
   try {
     writeFileSync(keyFile, openSshPrivateKey(target.privateKey), { mode: 0o600 })
     writeFileSync(knownHosts, target.hostKey, { mode: 0o600 })
+    const seconds = Math.max(1, Math.ceil(timeoutMs / 1000))
     proc = Bun.spawn([
       'ssh',
       '-i',
@@ -183,6 +256,7 @@ export const sshRunner: RemoteRunner = async (target, script, timeoutMs) => {
       'ServerAliveInterval=15',
       '-o',
       'LogLevel=ERROR',
+      ...(shared ? ['-o', 'ControlMaster=auto', '-o', `ControlPath=${shared}`, '-o', 'ControlPersist=60'] : ['-o', 'ControlPath=none']),
       '-F',
       '/dev/null',
       `${target.user}@${target.host}`,
@@ -190,20 +264,34 @@ export const sshRunner: RemoteRunner = async (target, script, timeoutMs) => {
       // The whole script is read before any of it runs. Fed to `bash -s`, a
       // command in it that reads its input (apt, git, a deploy script) would
       // swallow the lines after it, and the rest would silently not happen.
-      `${target.user === 'root' ? '' : 'sudo -n '}bash -c 'eval "$(cat)"'`,
+      //
+      // The server keeps the time itself: when this side gives up, closing
+      // the connection does not stop what was started over it, and a script
+      // that hung would hold its place on the machine for good.
+      `${target.user === 'root' ? '' : 'sudo -n '}timeout --kill-after=10 ${seconds} bash -c 'eval "$(cat)"'`,
     ], { stdin: Buffer.from(script), stdout: 'pipe', stderr: 'pipe' })
     let timedOut = false
     timer = setTimeout(() => {
       timedOut = true
       proc?.kill('SIGKILL')
-    }, timeoutMs)
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(proc.stdout as ReadableStream).text(),
-      new Response(proc.stderr as ReadableStream).text(),
-      proc.exited,
-    ])
-    const output = [stdout.trimEnd(), stderr.trimEnd(), timedOut ? `Timed out after ${Math.round(timeoutMs / 1000)}s.` : ''].filter(Boolean).join('\n')
-    return { ok: !timedOut && exitCode === 0, exitCode: timedOut ? 124 : exitCode, output, durationMs: Date.now() - started, hostKey: readFileSync(knownHosts, 'utf8') }
+    }, timeoutMs + 20_000)
+    const printed = new Captured()
+    const complaints = new Captured()
+    const reading = Promise.all([
+      drain(proc.stdout as ReadableStream<Uint8Array>, (text) => {
+        printed.add(text)
+        onOutput?.(printed.text())
+      }),
+      drain(proc.stderr as ReadableStream<Uint8Array>, text => complaints.add(text)),
+    ]).catch(() => {})
+    const exitCode = await proc.exited
+    // Both pipes close when ssh exits. Should something else be holding one
+    // open, what has arrived a second later is all there will be.
+    await Promise.race([reading, new Promise(resolve => setTimeout(resolve, 1000))])
+    if (exitCode === 124)
+      timedOut = true
+    const output = [printed.text().trimEnd(), complaints.text().trimEnd(), timedOut ? `Timed out after ${seconds}s.` : ''].filter(Boolean).join('\n')
+    return { ok: !timedOut && exitCode === 0, exitCode: timedOut ? 124 : exitCode, output, durationMs: Date.now() - started, hostKey: readFileSync(knownHosts, 'utf8') || target.hostKey }
   }
   catch (error) {
     return { ok: false, exitCode: 255, output: error instanceof Error ? error.message : 'SSH failed.', durationMs: Date.now() - started }
@@ -215,6 +303,24 @@ export const sshRunner: RemoteRunner = async (target, script, timeoutMs) => {
       proc.kill('SIGKILL')
     rmSync(dir, { recursive: true, force: true })
   }
+}
+
+/**
+ * Run a script on the target as root, fed to bash on standard input so no
+ * part of it passes through a shell on this side. The host key is pinned on
+ * first use: a later connection to a different key is refused by ssh.
+ */
+export const sshRunner: RemoteRunner = async (target, script, timeoutMs, onOutput) => {
+  if (!isValidIpv4Address(target.host) || !USER.test(target.user))
+    return { ok: false, exitCode: 255, output: 'Invalid SSH host or user.', durationMs: 0 }
+  const shared = controlPath(target)
+  const result = await ssh(target, script, timeoutMs, onOutput, shared)
+  // 255 from ssh itself means nothing ran. When what failed was the shared
+  // connection (too many sessions on it, a socket left by a dead process),
+  // a connection of its own still works.
+  if (shared && result.exitCode === 255 && MUX_TROUBLE.test(result.output))
+    return ssh(target, script, timeoutMs, onOutput, null)
+  return result
 }
 
 let injected: RemoteRunner | null = null
@@ -294,9 +400,9 @@ function patchServer(server: ServerCtx, data: Record<string, any>): void {
   server.row = patchRecord(server.row.id, { data }) ?? server.row
 }
 
-async function execute(server: ServerCtx, script: string, timeoutMs: number): Promise<RemoteResult> {
+async function execute(server: ServerCtx, script: string, timeoutMs: number, onOutput?: (soFar: string) => void): Promise<RemoteResult> {
   refresh(server)
-  const result = await (injected ?? sshRunner)(targetOf(server), script, timeoutMs)
+  const result = await (injected ?? sshRunner)(targetOf(server), script, timeoutMs, onOutput)
   if (result.hostKey && result.hostKey !== server.row.data.host_key)
     patchServer(server, { host_key: result.hostKey })
   return result
@@ -354,50 +460,119 @@ export function link(call: ForgeCall, server: ServerCtx, prepare: string): void 
 // Doing something on a server
 // ---------------------------------------------------------------------------
 
+/** What to put right if the process ends before the work does. */
+export interface Unfinished {
+  /** Records to change: a resource left `installing` becomes `failed`. */
+  records?: Array<{ id: number, status?: string | null, data?: Record<string, any> }>
+  /** A deployment to mark failed. */
+  deployment?: { id: string, teamId: string }
+}
+
 export interface RemoteAction {
   siteId?: number
   /** The script to run as root. A function, so a bad value fails the action, not the request. */
   script: () => string
   timeoutMs?: number
+  /** Given what has been printed so far, about once a second while it runs. */
+  progress?: (soFar: string) => void
   /** Told how it went, once it has. */
   done?: (result: RemoteResult) => void
+  /** Kept with the event, and applied by the next process if this one never calls `done`. */
+  unfinished?: Unfinished
 }
 
-function eventRow(call: ForgeCall, serverId: number, description: string, output: string, siteId = 0): ForgeRow {
+function eventRow(call: ForgeCall, serverId: number, description: string, output: string, siteId = 0, open?: Unfinished): ForgeRow {
   return insertRecord({
     teamId: call.org.teamId,
     kind: 'event',
     serverId,
     siteId,
     name: description,
-    data: { ran_as: 'forge', initiated_by: call.ctx.actorEmail, output },
+    status: open ? 'queued' : null,
+    data: { ran_as: 'forge', initiated_by: call.ctx.actorEmail, output, ...(open ? { unfinished: open } : {}) },
   })
+}
+
+/** The events this process has queued or running. Any other open event belongs to a process that is gone. */
+const mine = new Set<number>()
+const cancelled = new Set<number>()
+
+/** How many tasks one server may have waiting. Past this a caller is asking faster than the machine works. */
+export const QUEUE_LIMIT = 200
+const waiting = new Map<number, number>()
+
+/** Whether this server already has as much waiting as it may. */
+export function queueFull(server: ServerCtx): boolean {
+  return (waiting.get(server.id) ?? 0) >= QUEUE_LIMIT
+}
+
+/** Where a running task's process group is written on the server, so it can be stopped. */
+function taskFile(eventId: number): string {
+  return `/run/infrahq-task-${eventId}`
 }
 
 /**
  * Record that something was done to a server and, when the server is linked,
- * do it. Returns whether it was handed to the machine: a caller that keeps a
- * status sets `installing` only then.
+ * do it. Returns the event's id when it was handed to the machine and 0 when
+ * it was only recorded: a caller that keeps a status sets `installing` only
+ * for the first.
  */
-export function act(call: ForgeCall, server: ServerCtx, description: string, action?: RemoteAction): boolean {
+export function act(call: ForgeCall, server: ServerCtx, description: string, action?: RemoteAction): number {
   if (!action || !isLinked(server) || !remoteEnabled()) {
     eventRow(call, server.id, description, `${description}\nFinished at ${timestamp()}.`, action?.siteId)
-    return false
+    return 0
   }
-  const event = eventRow(call, server.id, description, `${description}\nQueued at ${timestamp()}.`, action.siteId)
+  const event = eventRow(call, server.id, description, `${description}\nQueued at ${timestamp()}.`, action.siteId, action.unfinished ?? {})
+  mine.add(event.id)
+  waiting.set(server.id, (waiting.get(server.id) ?? 0) + 1)
   void enqueue(server.id, async () => {
     let result: RemoteResult
     try {
       refresh(server)
-      if (server.row.data.link !== 'connected')
+      if (cancelled.has(event.id)) {
+        result = { ok: false, exitCode: 130, output: 'Cancelled before it started.', durationMs: 0 }
+      }
+      else if (server.row.data.link !== 'connected') {
         result = { ok: false, exitCode: 255, output: `The server is not connected: ${server.row.data.link_error ?? 'it has not been reached yet'}.`, durationMs: 0 }
-      else
-        result = await execute(server, action.script(), action.timeoutMs ?? 120_000)
+      }
+      else {
+        patchRecord(event.id, { status: 'running' })
+        let shown = 0
+        const file = taskFile(event.id)
+        // The script's process group, which `timeout` leads, written where a
+        // cancellation can find it.
+        const script = `echo "$(ps -o pgid= -p $$ | tr -d ' ')" > ${file}\ntrap 'rm -f ${file}' EXIT\n${action.script()}`
+        result = await execute(server, script, action.timeoutMs ?? 120_000, (soFar) => {
+          const now = Date.now()
+          if (now - shown < 1000)
+            return
+          shown = now
+          patchRecord(event.id, { data: { output: soFar } })
+          try {
+            action.progress?.(soFar)
+          }
+          catch {
+            // Showing progress must not be what stops the work.
+          }
+        })
+        if (cancelled.has(event.id))
+          result = { ...result, ok: false, exitCode: 130, output: `${result.output}\nCancelled.`.trimStart() }
+      }
     }
     catch (error) {
       result = { ok: false, exitCode: 1, output: error instanceof Error ? error.message : String(error), durationMs: 0 }
     }
-    patchRecord(event.id, { data: { output: `${result.output}\n${result.ok ? 'Finished' : `Failed with code ${result.exitCode}`} at ${timestamp()}.`.trimStart() } })
+    patchRecord(event.id, {
+      status: null,
+      data: { unfinished: undefined, output: `${result.output}\n${result.ok ? 'Finished' : `Failed with code ${result.exitCode}`} at ${timestamp()}.`.trimStart() },
+    })
+    mine.delete(event.id)
+    cancelled.delete(event.id)
+    const left = (waiting.get(server.id) ?? 1) - 1
+    if (left > 0)
+      waiting.set(server.id, left)
+    else
+      waiting.delete(server.id)
     try {
       action.done?.(result)
     }
@@ -405,13 +580,36 @@ export function act(call: ForgeCall, server: ServerCtx, description: string, act
       // What happened on the server is already recorded on the event.
     }
   })
+  return event.id
+}
+
+/**
+ * Stop a task: one still waiting never starts, and one that is running has
+ * its whole process group ended on the server. Its `done` is still called,
+ * with exit code 130. Returns whether there was anything to stop.
+ */
+export async function cancelRemote(server: ServerCtx, eventId: number): Promise<boolean> {
+  if (!mine.has(eventId))
+    return false
+  cancelled.add(eventId)
+  const file = taskFile(eventId)
+  // Not queued behind the task it is stopping.
+  await execute(server, `set -u\ngroup=$(cat ${file} 2>/dev/null || true)\n[ -n "$group" ] && kill -TERM -- "-$group" 2>/dev/null\nexit 0\n`, 20_000).catch(() => null)
   return true
 }
+
+const reading = new Map<number, number>()
+
+/** A server's connection carries ten sessions at once by default; the queue's own work is one of them. */
+const READS_AT_ONCE = 4
 
 /**
  * Read something off a linked server now: a log, a status. `null` when the
  * server is not linked or could not be read, so the caller falls back to
  * what it has stored.
+ *
+ * A read does not wait its turn behind the server's queued work: a log has
+ * to be readable while the deployment that is writing it runs.
  */
 export async function readRemote(server: ServerCtx, script: string, timeoutMs = 20_000): Promise<string | null> {
   if (!isLinked(server) || !remoteEnabled())
@@ -419,6 +617,75 @@ export async function readRemote(server: ServerCtx, script: string, timeoutMs = 
   refresh(server)
   if (server.row.data.link !== 'connected')
     return null
-  const result = await enqueue(server.id, () => execute(server, script, timeoutMs))
-  return result.ok ? result.output : null
+  const now = reading.get(server.id) ?? 0
+  if (now >= READS_AT_ONCE)
+    return null
+  reading.set(server.id, now + 1)
+  try {
+    const result = await execute(server, script, timeoutMs)
+    return result.ok ? result.output : null
+  }
+  catch {
+    return null
+  }
+  finally {
+    const left = (reading.get(server.id) ?? 1) - 1
+    if (left > 0)
+      reading.set(server.id, left)
+    else
+      reading.delete(server.id)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// After a restart
+// ---------------------------------------------------------------------------
+
+let recovered = false
+
+/**
+ * Close the books on work a previous process started and never finished.
+ *
+ * The queue lives in memory, so a restart loses it: a deployment in the
+ * middle of its script, a database waiting its turn. Left alone those would
+ * read `deploying` and `installing` for ever, and a site that reads
+ * `deploying` is refused its next deployment. Each such task is marked as
+ * interrupted, and whatever it was tracking is put into the state its
+ * `unfinished` note names.
+ *
+ * Whether the script got to the end on the server is not known, and the
+ * records say failed rather than guess. Everything here can be asked for
+ * again.
+ *
+ * Runs once per process, on the first request. Returns how many tasks it closed.
+ */
+export function recoverInterrupted(again = false): number {
+  if (recovered && !again)
+    return 0
+  recovered = true
+  let closed = 0
+  for (const event of recordsInStatus('event', ['queued', 'running'])) {
+    if (mine.has(event.id))
+      continue
+    const note = (event.data.unfinished ?? {}) as Unfinished
+    for (const record of note.records ?? [])
+      patchRecord(record.id, { status: record.status, data: record.data })
+    if (note.deployment)
+      updateDeploymentStatus(note.deployment.id, { status: 'failed', finishedAt: new Date().toISOString() }, note.deployment.teamId)
+    const was = event.status === 'running' ? 'while this was running' : 'before this started'
+    patchRecord(event.id, {
+      status: null,
+      data: { unfinished: undefined, output: `${String(event.data.output ?? '')}\nInterrupted: InfraHQ restarted ${was}. Whether it finished on the server is not known.`.trimStart() },
+    })
+    closed++
+  }
+  for (const row of recordsWhereData('server', 'link', 'pending')) {
+    if (queues.has(row.id))
+      continue
+    patchRecord(row.id, { data: { link: 'failed', link_error: 'InfraHQ restarted while it was connecting. Update the server to try again.', link_checked_at: timestamp() } })
+    if (row.nativeId)
+      updateServer(row.nativeId, { status: 'degraded' }, row.teamId)
+    closed++
+  }
+  return closed
 }

@@ -15,7 +15,8 @@ import type { ForgeCall, ForgeItem, ForgeList } from './engine'
 import type { ForgeRow, ForgeScope } from './store'
 import { getServer, getSite, listServers, listSites } from '../../../Support/state-store'
 import { idParam } from './engine'
-import { notFound } from './http'
+import { notFound, tooManyRequests } from './http'
+import { queueFull } from './remote'
 import { deleteRecord, deleteScope, findRecord, handlesFor, insertRecord, listRecords, timestamp } from './store'
 
 export interface ServerCtx {
@@ -89,7 +90,12 @@ export function forgeProvider(native: string): string {
 
 /** Resolve the `{server}` in the path. Missing, foreign or stale: not found. */
 export function serverOf(call: ForgeCall, param = 'server'): ServerCtx {
-  return serverById(call.org.teamId, idParam(call, param))
+  const server = serverById(call.org.teamId, idParam(call, param))
+  // A change to a server that already has a long line of work waiting is
+  // turned away, to be asked again once the machine has caught up.
+  if (call.op.m !== 'GET' && queueFull(server))
+    throw tooManyRequests(30)
+  return server
 }
 
 export function serverById(teamId: string, id: number): ServerCtx {

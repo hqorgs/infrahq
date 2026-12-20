@@ -40,6 +40,7 @@ import {
   unauthenticated,
 } from './http'
 import { permissionFor } from './permissions'
+import { recoverInterrupted } from './remote'
 import { validatorFor } from './validate'
 
 export interface ForgeRelation {
@@ -407,6 +408,8 @@ export function bindOperation(op: ForgeOperation, handler: ForgeHandler): (reque
       if (!auth.ok)
         throw auth.status === 401 ? unauthenticated() : forbidden()
       const ctx = auth.ctx
+      // Once per process: work a previous one left unfinished is closed off.
+      recoverInterrupted()
 
       const limit = infrahqConfig.forge.rateLimitPerMinute
       if (limit > 0) {

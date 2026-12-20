@@ -182,6 +182,22 @@ export function getRecordById(id: number): ForgeRow | null {
   return row ? new ForgeRow(row) : null
 }
 
+/**
+ * Every record of a kind left in one of these statuses, across teams. Read
+ * once when the process starts, to find work a previous process never
+ * finished.
+ */
+export function recordsInStatus(kind: string, statuses: string[]): ForgeRow[] {
+  const rows = getStateDb().query(`SELECT * FROM forge_records WHERE kind = ? AND status IN (${statuses.map(() => '?').join(', ')}) ORDER BY id`).all(kind, ...statuses) as RawRow[]
+  return rows.map(row => new ForgeRow(row))
+}
+
+/** Every record of a kind whose data has `value` under `key`, across teams. For the same reader. */
+export function recordsWhereData(kind: string, key: string, value: string): ForgeRow[] {
+  const rows = getStateDb().query('SELECT * FROM forge_records WHERE kind = ? AND json_extract(data, ?) = ? ORDER BY id').all(kind, `$.${key}`, value) as RawRow[]
+  return rows.map(row => new ForgeRow(row))
+}
+
 export function findRecordByNative(teamId: string, kind: string, nativeId: string): ForgeRow | null {
   const row = getStateDb().query('SELECT * FROM forge_records WHERE team_id = ? AND kind = ? AND native_id = ?').get(teamId, kind, nativeId) as RawRow | null
   return row ? new ForgeRow(row) : null

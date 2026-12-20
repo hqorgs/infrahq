@@ -34,6 +34,12 @@ export default {
      * with INFRAHQ_FORGE_PRIVATE_HOSTS=1.
      */
     remotePrivateHosts: process.env.INFRAHQ_FORGE_PRIVATE_HOSTS === '1',
+    /**
+     * Keep one SSH connection per server open for a minute after its last
+     * use, and run what comes next over it. INFRAHQ_FORGE_SSH_REUSE=0 makes
+     * every script open a connection of its own.
+     */
+    sshReuse: process.env.INFRAHQ_FORGE_SSH_REUSE !== '0',
   },
 
   polling: {
