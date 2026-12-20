@@ -8,7 +8,7 @@ import { getStateDb, touchApiTokenLastUsed } from '../../app/Support/state-store
 import { bootForgeApi, shutdownForgeApi, TEAM } from './harness'
 
 const KIND = 'store-test'
-const SCOPES = [
+const SCOPES: Array<Record<string, number>> = [
   {},
   { serverId: 1 },
   { serverId: 1, siteId: 0 },
