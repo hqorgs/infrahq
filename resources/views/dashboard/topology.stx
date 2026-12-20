@@ -1,8 +1,12 @@
 @extends('layouts/dashboard')
 
 <script server>
+import { buildServiceTopologyGraph } from '../../../app/Services/InfraInventoryService'
+
 const pageTitle = 'Service & Infrastructure Topology'
 const navActive = '/dashboard/topology'
+const initialTopology = await buildServiceTopologyGraph('team-default')
+const topologySeedJson = JSON.stringify(initialTopology).replace(/</g, '\\u003c')
 </script>
 
 <script client>
@@ -32,11 +36,22 @@ async function loadTopology() {
 }
 
 onMount(() => {
+  try {
+    const raw = (globalThis as any).document?.getElementById?.('ihq-topology-seed')?.getAttribute?.('data-seed')
+    if (raw) {
+      const seed = JSON.parse(raw)
+      nodes.set(seed.nodes || [])
+      edges.set(seed.edges || [])
+      return
+    }
+  }
+  catch {}
   loadTopology()
 })
 </script>
 
 @section('content')
+<div id="ihq-topology-seed" hidden style="display:none" data-seed="{{ topologySeedJson }}"></div>
 <div class="flex flex-col gap-6">
   <div class="flex flex-wrap gap-4 items-end justify-between">
     <div class="flex flex-wrap gap-1.5">

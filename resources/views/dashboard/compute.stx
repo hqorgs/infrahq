@@ -17,6 +17,7 @@ const computeNodes = snap.resources
     sparkSvg: renderFleetSparkline(r.cpuHistory, providerColor[r.provider] ?? '#f59e0b'),
     connectCmd: r.sshCommand || (r.provider === 'aws' ? `aws ssm start-session --target ${r.externalId} --region ${r.region}` : `ssh root@${r.ipv4 || r.name}`),
   }))
+const computeSeedJson = JSON.stringify({ count: computeNodes.length }).replace(/</g, '\\u003c')
 </script>
 
 <script client>
@@ -69,6 +70,7 @@ async function runNodeAction(id: string, name: string, action: 'healthcheck' | '
 </script>
 
 @section('content')
+<div id="ihq-compute-seed" hidden style="display:none" data-seed="{{ computeSeedJson }}"></div>
 <div class="flex flex-col gap-6">
   <div class="flex flex-wrap gap-4 items-end justify-between">
     <span class="px-2.5 py-1 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">RBAC write gate: team:owner,admin,operator</span>

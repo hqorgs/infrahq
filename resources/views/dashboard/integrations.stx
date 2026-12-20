@@ -1,8 +1,13 @@
 @extends('layouts/dashboard')
 
 <script server>
+import { listHqEcosystemCatalog } from '../../../app/Services/ServerlessAndAiService'
+
 const pageTitle = 'HQ Suite Federation & Add-Ons'
 const navActive = '/dashboard/integrations'
+const integrationsSeedJson = JSON.stringify({
+  catalog: listHqEcosystemCatalog('team-default'),
+}).replace(/</g, '\\u003c')
 </script>
 
 <script client>
@@ -147,6 +152,15 @@ async function previewCommsDns() {
 }
 
 onMount(() => {
+  try {
+    const raw = (globalThis as any).document?.getElementById?.('ihq-integrations-seed')?.getAttribute?.('data-seed')
+    if (raw) {
+      const seed = JSON.parse(raw)
+      if (Array.isArray(seed.catalog))
+        catalog.set(seed.catalog)
+    }
+  }
+  catch {}
   loadCatalog()
   previewCommsDns()
   const code = searchParams.get('connect')
@@ -156,6 +170,7 @@ onMount(() => {
 </script>
 
 @section('content')
+<div id="ihq-integrations-seed" hidden style="display:none" data-seed="{{ integrationsSeedJson }}"></div>
 <div class="flex flex-col gap-8">
   <div class="flex flex-wrap gap-4 items-end justify-between">
     <div class="flex flex-wrap gap-2 items-center">

@@ -1,12 +1,30 @@
 @extends('layouts/dashboard')
 
 <script server>
+import { evaluatePolicyAdmission } from '../../../app/Services/DevDatabaseAndAiService'
+import { getEnterpriseSsoConfig, listWafRulePacks } from '../../../app/Services/EnterpriseSecurityService'
+
 const pageTitle = 'Enterprise Governance, Policy-as-Code & OSCAL Compliance'
 const navActive = '/dashboard/governance'
+const govSeedJson = JSON.stringify({
+  policy: evaluatePolicyAdmission({
+    rules: [
+      { id: 'eu-prod', effect: 'deny', kind: 'require-eu-prod' },
+      { id: 'staging-budget', effect: 'deny', kind: 'max-staging-usd', limitUsd: 150 },
+      { id: 'no-public-db', effect: 'deny', kind: 'no-public-db' },
+    ],
+    environment: 'production',
+    region: 'us-east-1',
+    estimatedMonthlyUsd: 120,
+  }),
+  wafPacks: listWafRulePacks('team-default'),
+  sso: getEnterpriseSsoConfig('team-default'),
+}).replace(/</g, '\\u003c')
 </script>
 
 <script client>
 const envName = state<'production' | 'staging' | 'preview'>('production')
+const activeTab = state<'policies' | 'security'>('policies')
 const region = state('us-east-1')
 const stagingUsd = state(120)
 const policyResult = state<any>(null)
@@ -15,6 +33,58 @@ const secretsProvider = state('1password')
 const syncPlan = state<any>(null)
 
 const licenseResult = state<any>(null)
+const secretScanInput = state('')
+const secretScanOut = state<any>(null)
+const wafPacks = state<any[]>([])
+const ssoIssuer = state('https://okta.example.com')
+const ssoDomain = state('infrahq.org')
+const ssoNotice = state('')
+const rotationPlan = state<any>(null)
+
+async function runSecretLeakScan() {
+  const res = await apiFetch('/api/security/secret-scan', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ content: secretScanInput() }),
+  })
+  if (res.ok)
+    secretScanOut.set(await res.json())
+}
+
+async function loadWafPacks() {
+  const res = await fetch('/api/security/waf-packs')
+  if (res.ok)
+    wafPacks.set((await res.json()).packs || [])
+}
+
+async function toggleWafPack(pack: any) {
+  const res = await apiFetch(`/api/security/waf-packs/${encodeURIComponent(pack.id)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ enabled: !pack.enabled }),
+  })
+  if (res.ok)
+    wafPacks.set((await res.json()).packs || [])
+}
+
+async function saveSsoConfig() {
+  const res = await apiFetch('/api/enterprise/sso', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ provider: 'okta', protocol: 'oidc', issuerUrl: ssoIssuer(), domain: ssoDomain(), enforced: true, scimEnabled: true }),
+  })
+  ssoNotice.set(res.ok ? `Saved OIDC SSO + SCIM config for ${ssoDomain()}` : `HTTP ${res.status}`)
+}
+
+async function planKeyRotation() {
+  const res = await apiFetch('/api/security/key-rotation/plan', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ keyType: 'laravel_app_key', currentKeyMask: 'base64:****' }),
+  })
+  if (res.ok)
+    rotationPlan.set(await res.json())
+}
 
 async function evaluatePolicies() {
   const res = await apiFetch('/api/policy/evaluate', {
@@ -70,20 +140,37 @@ async function runLicenseAudit() {
 }
 
 onMount(() => {
+  try {
+    const raw = (globalThis as any).document?.getElementById?.('ihq-governance-seed')?.getAttribute?.('data-seed')
+    if (raw) {
+      const seed = JSON.parse(raw)
+      if (seed.policy)
+        policyResult.set(seed.policy)
+      if (Array.isArray(seed.wafPacks))
+        wafPacks.set(seed.wafPacks)
+      return
+    }
+  }
+  catch {}
   void evaluatePolicies()
   void previewSecretsSync()
 })
 </script>
 
 @section('content')
-<div class="flex flex-col gap-8">
-  <div class="flex flex-wrap gap-4 items-end justify-between">
-    <a href="/api/compliance/oscal.json" download="infrahq-oscal-assessment.json" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Compliance Export</a>
+<div id="ihq-governance-seed" hidden style="display:none" data-seed="{{ govSeedJson }}"></div>
+<div class="flex flex-col gap-5">
+  <div class="flex flex-wrap gap-3 items-center justify-between">
+    <div role="tablist" aria-label="Governance views" class="inline-flex flex-wrap gap-1 p-1 bg-surface/90 border border-line rounded-control select-none">
+      <button type="button" role="tab" :aria-selected="activeTab() === 'policies' ? 'true' : 'false'" @click="activeTab.set('policies')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'policies' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">Policies &amp; Secrets</button>
+      <button type="button" role="tab" :aria-selected="activeTab() === 'security' ? 'true' : 'false'" @click="activeTab.set('security')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'security' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">WAF, SSO &amp; Secret Scan</button>
+    </div>
+    <a href="/api/compliance/oscal.json" download="infrahq-oscal-assessment.json" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">OSCAL Export</a>
   </div>
 
-  <div class="grid gap-6 grid-cols-1 lg:grid-cols-2">
+  <div :show="activeTab() === 'policies'" class="grid gap-6 grid-cols-1 lg:grid-cols-2 ihq-tab-panel">
     <div class="p-5 bg-panel border border-line rounded-panel">
-      <h2 class="font-semibold text-fg-strong text-sm">Policy-as-Code Admission Simulator</h2>
+      <h2 class="font-semibold text-fg-strong text-sm">Policy Admission</h2>
       <div class="flex flex-wrap gap-3 items-end mt-3">
         <div>
           <label class="block mb-1 text-fg-muted text-xs">Environment</label>
@@ -117,6 +204,47 @@ onMount(() => {
       </div>
       <pre :show="syncPlan() !== null" class="overflow-x-auto mt-4 p-3 font-mono text-fg text-xs bg-surface border border-line rounded-control" :text="JSON.stringify(syncPlan(), null, 2)"></pre>
       <pre :show="licenseResult() !== null" class="overflow-x-auto mt-3 p-3 font-mono text-fg text-xs bg-surface border border-line rounded-control" :text="JSON.stringify(licenseResult(), null, 2)"></pre>
+    </div>
+  </div>
+
+  <!-- Round 11: Enterprise Security Control Center (#984) -->
+  <div :show="activeTab() === 'security'" class="grid gap-6 grid-cols-1 lg:grid-cols-2 ihq-tab-panel">
+    <div class="flex flex-col gap-3 p-5 bg-panel border border-line rounded-panel">
+      <div class="flex items-center justify-between">
+        <h2 class="font-semibold text-fg-strong text-sm">Pre-Deploy Secret Leak Scanner &amp; Dual-Key Rotation</h2>
+        <div class="flex gap-1.5">
+          <button type="button" @click="planKeyRotation()" class="px-2.5 py-1 font-mono text-[11px] text-fg-strong bg-surface border border-line rounded-control">Plan APP_KEY Rotation</button>
+          <a href="/api/compliance/evidence?profile=soc2" download="infrahq-soc2-evidence.json" class="px-2.5 py-1 font-mono text-[11px] text-accent bg-accent-soft/60 rounded-control">SOC 2 JSON</a>
+        </div>
+      </div>
+      <textarea rows="3" placeholder="Paste build log or config snippet to scan for AWS, Stripe, GitHub, or PEM leaks..." :value="secretScanInput()" @input="secretScanInput.set($event.target.value)" class="p-2.5 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control"></textarea>
+      <button type="button" @click="runSecretLeakScan()" class="self-start px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Scan for Secret Leaks</button>
+      <pre :show="secretScanOut() !== null" class="overflow-x-auto p-2.5 max-h-36 font-mono text-[11px] bg-surface border border-line rounded-control" :text="JSON.stringify(secretScanOut(), null, 2)"></pre>
+      <pre :show="rotationPlan() !== null" class="overflow-x-auto p-2.5 max-h-36 font-mono text-[11px] text-success bg-surface border border-line rounded-control" :text="JSON.stringify(rotationPlan(), null, 2)"></pre>
+    </div>
+
+    <div class="flex flex-col gap-3 p-5 bg-panel border border-line rounded-panel">
+      <div class="flex items-center justify-between">
+        <h2 class="font-semibold text-fg-strong text-sm">WAF OWASP Rule Packs &amp; SAML/OIDC SSO + SCIM</h2>
+        <button type="button" @click="loadWafPacks()" class="px-2.5 py-1 font-mono text-[11px] text-fg-muted bg-surface border border-line rounded-control">Refresh WAF</button>
+      </div>
+      <div class="flex flex-col gap-1.5">
+        <template :for="(pack, idx) in wafPacks()" :key="idx">
+          <div class="flex items-center justify-between p-2.5 bg-surface border border-line rounded-control">
+            <div>
+              <p class="font-medium text-fg-strong text-xs" :text="pack.name"></p>
+              <p class="font-mono text-[10px] text-fg-muted uppercase" :text="`${pack.category} · ${pack.mode}`"></p>
+            </div>
+            <button type="button" @click="toggleWafPack(pack)" class="px-2.5 py-1 font-mono text-[11px] rounded" :class="pack.enabled ? 'bg-success/15 text-success border border-success/30' : 'bg-panel text-fg-muted border border-line'" :text="pack.enabled ? 'Enabled' : 'Disabled'"></button>
+          </div>
+        </template>
+      </div>
+      <div class="flex flex-wrap gap-2 pt-2 border-line border-t">
+        <input type="text" :value="ssoIssuer()" @input="ssoIssuer.set($event.target.value)" placeholder="OIDC Issuer URL" class="flex-1 px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        <input type="text" :value="ssoDomain()" @input="ssoDomain.set($event.target.value)" placeholder="Domain" class="px-2.5 py-1.5 w-32 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        <button type="button" @click="saveSsoConfig()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Save SSO</button>
+      </div>
+      <p :show="ssoNotice() !== ''" class="font-mono text-success text-xs" :text="ssoNotice()"></p>
     </div>
   </div>
 </div>

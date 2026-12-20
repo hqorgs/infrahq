@@ -1,12 +1,21 @@
 @extends('layouts/dashboard')
 
 <script server>
+import { listDevTunnels, listGpuNodes, listPolicyRunbooks, listPostmortems } from '../../../app/Support/state-store'
+
 const pageTitle = 'SRE Automation, GPU Fleet, Edge KV & Sovereign Cloud'
 const navActive = '/dashboard/ops'
+const opsSeedJson = JSON.stringify({
+  gpuFleet: listGpuNodes('team-default'),
+  runbooks: listPolicyRunbooks('team-default'),
+  tunnels: listDevTunnels('team-default'),
+  postmortems: listPostmortems('team-default'),
+}).replace(/</g, '\\u003c')
 </script>
 
 <script client>
 const copilotQuestion = state('How much can we save by moving x86 nodes to ARM64 and Hetzner?')
+const activeTab = state<'copilot' | 'resilience'>('copilot')
 const copilotReply = state<any>(null)
 const sovereign = state<any>(null)
 const gpuFleet = state<any[]>([])
@@ -18,6 +27,36 @@ const sqlResult = state<any>(null)
 const failoverPlan = state<any>(null)
 const unitEcon = state<any>(null)
 const notice = state('')
+const postmortemDraft = state<any>(null)
+const failoverDrillOut = state<any>(null)
+const tunnelReplayOut = state<any>(null)
+
+async function generateOpsPostmortem() {
+  const res = await apiFetch('/api/ops/postmortem-draft', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ incidentTitle: 'Production API 502 Spike', durationMinutes: 3, commitSha: 'a1b2c3d', rollbackToSha: '9f8e7d6' }),
+  })
+  if (res.ok)
+    postmortemDraft.set(await res.json())
+}
+
+async function runMultiRegionFailoverDrill() {
+  const res = await apiFetch('/api/ops/failover-drill', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+  if (res.ok)
+    failoverDrillOut.set(await res.json())
+}
+
+async function replayLatestTunnelWebhook() {
+  const tid = tunnels()[0]?.id || 'tun-local'
+  const res = await apiFetch(`/api/tunnels/${encodeURIComponent(tid)}/replay`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ localTargetUrl: 'http://127.0.0.1:3000' }),
+  })
+  if (res.ok)
+    tunnelReplayOut.set(await res.json())
+}
 
 async function loadAll() {
   try {
@@ -113,23 +152,41 @@ async function planDrEject() {
 }
 
 onMount(() => {
+  try {
+    const raw = (globalThis as any).document?.getElementById?.('ihq-ops-seed')?.getAttribute?.('data-seed')
+    if (raw) {
+      const seed = JSON.parse(raw)
+      gpuFleet.set(seed.gpuFleet || [])
+      runbooks.set(seed.runbooks || [])
+      tunnels.set(seed.tunnels || [])
+      postmortems.set(seed.postmortems || [])
+      runSqlLint()
+      return
+    }
+  }
+  catch {}
   loadAll()
   runSqlLint()
 })
 </script>
 
 @section('content')
-<div class="flex flex-col gap-6">
-  <div class="flex flex-wrap gap-4 items-end justify-between">
+<div id="ihq-ops-seed" hidden style="display:none" data-seed="{{ opsSeedJson }}"></div>
+<div class="flex flex-col gap-5">
+  <div class="flex flex-wrap gap-3 items-center justify-between">
+    <div role="tablist" aria-label="Ops views" class="inline-flex flex-wrap gap-1 p-1 bg-surface/90 border border-line rounded-control select-none">
+      <button type="button" role="tab" :aria-selected="activeTab() === 'copilot' ? 'true' : 'false'" @click="activeTab.set('copilot')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'copilot' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">Copilot &amp; GPU</button>
+      <button type="button" role="tab" :aria-selected="activeTab() === 'resilience' ? 'true' : 'false'" @click="activeTab.set('resilience')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'resilience' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">Resilience, Drills &amp; Tunnels</button>
+    </div>
     <div class="flex flex-wrap gap-2">
-      <button type="button" @click="toggleEuSovereign()" class="px-3 py-1.5 font-semibold text-xs border rounded-control" :class="sovereign()?.data?.euOnly ? 'bg-success/15 text-success border-success/40' : 'bg-surface text-fg-strong border-line'" :text="sovereign()?.data?.euOnly ? 'EU Sovereign Mode: ON' : 'Enable EU Sovereign Mode'"></button>
-      <button type="button" @click="planDrEject()" class="px-3 py-1.5 font-semibold text-danger text-xs bg-danger/10 hover:bg-danger/20 border border-danger/30 rounded-control">Plan Multi-Cloud DR Eject</button>
+      <button type="button" @click="toggleEuSovereign()" class="px-3 py-1.5 font-semibold text-xs border rounded-control" :class="sovereign()?.data?.euOnly ? 'bg-success/15 text-success border-success/40' : 'bg-surface text-fg-strong border-line'" :text="sovereign()?.data?.euOnly ? 'EU Sovereign: ON' : 'EU Sovereign Mode'"></button>
+      <button type="button" @click="planDrEject()" class="px-3 py-1.5 font-semibold text-danger text-xs bg-danger/10 hover:bg-danger/20 border border-danger/30 rounded-control">DR Eject Plan</button>
     </div>
   </div>
 
   <div :show="notice() !== ''" role="status" aria-live="polite" class="px-4 py-2.5 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
 
-  <div class="p-5 bg-panel border border-line rounded-panel">
+  <div :show="activeTab() === 'copilot'" class="p-5 bg-panel border border-line rounded-panel ihq-tab-panel">
     <h2 class="font-semibold text-base text-fg-strong">FinOps &amp; Fleet AI Copilot</h2>
     <div class="flex flex-wrap gap-2 mt-3">
       <input type="text" :value="copilotQuestion()" @input="copilotQuestion.set($event.target.value)" class="flex-1 px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control" />
@@ -211,6 +268,24 @@ onMount(() => {
         </div>
       </template>
     </div>
+  </div>
+
+  <!-- Round 11: Postmortem Generator, Failover Drill & Tunnel Webhook Replay (#987, #1009) -->
+  <div :show="activeTab() === 'resilience'" class="p-5 bg-panel border border-line rounded-panel ihq-tab-panel">
+    <div class="flex flex-wrap gap-3 items-center justify-between mb-3">
+      <div>
+        <h2 class="font-semibold text-fg-strong text-sm">Postmortem Generator, Multi-Region Failover Drill &amp; Tunnel Webhook Replay</h2>
+        <p class="text-fg-muted text-xs">Generate structured incident timelines, simulate cross-cloud DNS failover, and replay captured tunnel webhooks into localhost.</p>
+      </div>
+      <div class="flex flex-wrap gap-1.5">
+        <button type="button" @click="generateOpsPostmortem()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Draft Postmortem</button>
+        <button type="button" @click="runMultiRegionFailoverDrill()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Run Failover Drill</button>
+        <button type="button" @click="replayLatestTunnelWebhook()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Tunnel Webhook Replay</button>
+      </div>
+    </div>
+    <p :show="failoverDrillOut() !== null" class="mb-2 font-mono text-success text-xs" :text="failoverDrillOut()?.summary || ''"></p>
+    <pre :show="postmortemDraft() !== null" class="overflow-x-auto mb-2 p-2.5 max-h-40 font-mono text-[11px] text-fg-strong bg-surface border border-line rounded-control" :text="JSON.stringify(postmortemDraft(), null, 2)"></pre>
+    <pre :show="tunnelReplayOut() !== null" class="overflow-x-auto p-2.5 font-mono text-[11px] text-fg-muted bg-surface border border-line rounded-control" :text="tunnelReplayOut()?.replayCurl || ''"></pre>
   </div>
 </div>
 @endsection

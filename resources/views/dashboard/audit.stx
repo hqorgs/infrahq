@@ -1,8 +1,17 @@
 @extends('layouts/dashboard')
 
 <script server>
+import { verifyAuditLogHashChain } from '../../../app/Services/EnterpriseSecurityService'
+import { listApiTokens, listAuditLogs } from '../../../app/Support/state-store'
+
 const pageTitle = 'Immutable Audit Trail & API / MCP Tokens'
 const navActive = '/dashboard/audit'
+const chain = verifyAuditLogHashChain('team-default')
+const auditSeedJson = JSON.stringify({
+  tokens: listApiTokens('team-default'),
+  auditLogs: listAuditLogs('team-default', 100),
+  auditChain: { valid: chain.valid, checked: chain.checkedCount, latestHash: chain.headHash },
+}).replace(/</g, '\\u003c')
 </script>
 
 <script client>
@@ -11,6 +20,8 @@ const auditLogs = state<any[]>([])
 const auditChain = state<{ valid: boolean, checked: number, latestHash: string } | null>(null)
 const tokenLabel = state('')
 const tokenRole = state('operator')
+const tokenScopePreset = state('vapor:deploy,cloud:write,forge:write')
+const tokenAllowedCidrs = state('')
 const newTokenPlain = state('')
 const notice = state('')
 
@@ -28,10 +39,18 @@ async function loadData() {
 async function createToken() {
   if (!tokenLabel().trim())
     return
+  const scopes = tokenScopePreset().split(',').map(s => s.trim()).filter(Boolean)
+  const allowedCidrs = tokenAllowedCidrs().split(',').map(s => s.trim()).filter(Boolean)
   const res = await apiFetch('/api/tokens', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ label: tokenLabel().trim(), role: tokenRole(), expiryDays: 90 }),
+    body: JSON.stringify({
+      label: tokenLabel().trim(),
+      role: tokenRole(),
+      scopes: scopes.length ? scopes : ['*'],
+      allowedCidrs,
+      expiryDays: 90,
+    }),
   })
   const body = await res.json()
   if (body.ok) {
@@ -49,11 +68,23 @@ async function revokeToken(id: string) {
 }
 
 onMount(() => {
+  try {
+    const raw = (globalThis as any).document?.getElementById?.('ihq-audit-seed')?.getAttribute?.('data-seed')
+    if (raw) {
+      const seed = JSON.parse(raw)
+      tokens.set(seed.tokens || [])
+      auditLogs.set(seed.auditLogs || [])
+      auditChain.set(seed.auditChain || null)
+      return
+    }
+  }
+  catch {}
   loadData()
 })
 </script>
 
 @section('content')
+<div id="ihq-audit-seed" hidden style="display:none" data-seed="{{ auditSeedJson }}"></div>
 <div class="flex flex-col gap-8">
   <div class="flex flex-wrap gap-4 items-end justify-between">
     <div class="flex flex-wrap gap-2 items-center">
@@ -79,7 +110,9 @@ onMount(() => {
           <option value="operator">Operator (deploy, rollback, probe, remote CLI)</option>
           <option value="admin">Admin (provision servers, manage secrets &amp; freezes)</option>
         </select>
-        <button type="button" @click="createToken()" class="px-4 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Issue 90-Day Token</button>
+        <input type="text" placeholder="Scopes (e.g. vapor:deploy,cloud:write,forge:write or *)" :value="tokenScopePreset()" @input="tokenScopePreset.set($event.target.value)" class="px-3 py-2 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        <input type="text" placeholder="Optional allowed IP CIDRs (e.g. 10.0.0.0/8)" :value="tokenAllowedCidrs()" @input="tokenAllowedCidrs.set($event.target.value)" class="px-3 py-2 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        <button type="button" @click="createToken()" class="px-4 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Issue 90-Day Scoped Token</button>
       </div>
 
       <div class="flex flex-col gap-2 mt-5 pt-4 border-line border-t">

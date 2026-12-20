@@ -1,8 +1,12 @@
 @extends('layouts/dashboard')
 
 <script server>
+import { getLocalCloudDiscoveryStatus } from '../../../app/Services/InfraInventoryService'
+
 const pageTitle = 'Settings'
 const navActive = '/dashboard/settings'
+const initialLocalStatus = getLocalCloudDiscoveryStatus('team-default')
+const settingsSeedJson = JSON.stringify(initialLocalStatus).replace(/</g, '\\u003c')
 </script>
 
 <script client>
@@ -11,7 +15,61 @@ const selectedAwsProfiles = state<string[]>([])
 const selectedGcpProjects = state<string[]>([])
 const loading = state(true)
 const saving = state(false)
-const notice = state('')
+const copiedSnippet = state('')
+const activeTab = state<'clouds' | 'cli' | 'transfer'>('clouds')
+const importProvider = state<'forge' | 'vapor' | 'cloud' | 'vercel'>('forge')
+const importToken = state('')
+const importDryRun = state(true)
+const importOut = state('')
+const exportPreview = state('')
+const credHealth = state<any[]>([])
+
+async function runProviderImport() {
+  const res = await apiFetch('/api/import/provider', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ provider: importProvider(), apiToken: importToken() || undefined, dryRun: importDryRun() }),
+  })
+  const body = await res.json()
+  importOut.set(JSON.stringify(body, null, 2))
+  fireToast(body.ok ? `Imported ${body.importedProjects || 0} project(s) & ${body.importedServers || 0} server(s)` : 'Import returned warning')
+}
+
+async function previewExport(url: string, label: string) {
+  const res = await fetch(url)
+  if (res.ok) {
+    exportPreview.set(await res.text())
+    fireToast(`Loaded ${label}`)
+  }
+}
+
+async function checkLocalCredHealth() {
+  const res = await fetch('/api/clouds/credential-health')
+  if (res.ok) {
+    const body = await res.json()
+    credHealth.set(body.credentials || [])
+  }
+}
+
+function fireToast(text: string) {
+  try {
+    (globalThis as any).window?.dispatchEvent?.(new CustomEvent('ihq:toast', { detail: { text } }))
+  }
+  catch {}
+}
+
+async function copyCliSnippet(id: string, text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    copiedSnippet.set(id)
+    fireToast('Copied CLI setup snippet')
+    setTimeout(() => {
+      if (copiedSnippet() === id)
+        copiedSnippet.set('')
+    }, 1800)
+  }
+  catch {}
+}
 
 async function loadLocalClouds() {
   loading.set(true)
@@ -55,8 +113,7 @@ async function saveCloudSelection() {
       }),
     })
     if (res.ok) {
-      notice.set('Saved local cloud selection and refreshed fleet cache')
-      setTimeout(() => notice.set(''), 3000)
+      fireToast('Saved local cloud selection and refreshed fleet cache')
     }
   }
   finally {
@@ -65,25 +122,40 @@ async function saveCloudSelection() {
 }
 
 onMount(() => {
+  try {
+    const raw = (globalThis as any).document?.getElementById?.('ihq-settings-seed')?.getAttribute?.('data-seed')
+    if (raw) {
+      const data = JSON.parse(raw)
+      localStatus.set(data)
+      selectedAwsProfiles.set(data?.selected?.awsProfiles || [])
+      selectedGcpProjects.set(data?.selected?.gcpProjects || [])
+      loading.set(false)
+      return
+    }
+  }
+  catch {}
   void loadLocalClouds()
 })
 </script>
 
 @section('content')
-<div class="flex flex-col gap-4">
-  <div class="flex flex-wrap gap-2 items-center justify-between">
-    <span class="font-mono text-fg-muted text-xs">Local Mac Cloud Discovery (read-only)</span>
+<div id="ihq-settings-seed" hidden style="display:none" data-seed="{{ settingsSeedJson }}"></div>
+<div class="flex flex-col gap-5">
+  <div class="flex flex-wrap gap-3 items-center justify-between">
+    <div role="tablist" aria-label="Settings views" class="inline-flex flex-wrap gap-1 p-1 bg-surface/90 border border-line rounded-control select-none">
+      <button type="button" role="tab" :aria-selected="activeTab() === 'clouds' ? 'true' : 'false'" @click="activeTab.set('clouds')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'clouds' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">Clouds &amp; Workspace</button>
+      <button type="button" role="tab" :aria-selected="activeTab() === 'cli' ? 'true' : 'false'" @click="activeTab.set('cli')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'cli' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">CLI &amp; SDKs</button>
+      <button type="button" role="tab" :aria-selected="activeTab() === 'transfer' ? 'true' : 'false'" @click="activeTab.set('transfer')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'transfer' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">Import &amp; Export</button>
+    </div>
     <div class="flex gap-2 items-center">
       <a href="/download" class="inline-flex gap-1.5 items-center px-3 py-1.5 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control">
-        <i class="h-3.5 w-3.5 i-hugeicons-apple"></i> macOS &amp; Mobile Apps
+        <i class="h-3.5 w-3.5 i-hugeicons-apple"></i> Native Apps
       </a>
-      <button type="button" @click="saveCloudSelection()" :disabled="saving()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control" :text="saving() ? 'Saving...' : 'Apply & Sync'">Apply &amp; Sync</button>
+      <button type="button" @click="saveCloudSelection()" :disabled="saving()" class="px-3.5 py-1.5 min-w-[104px] font-semibold text-accent-ink text-center text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control" :text="saving() ? 'Saving...' : 'Apply & Sync'">Apply &amp; Sync</button>
     </div>
   </div>
 
-  <div :show="notice() !== ''" class="px-3.5 py-2 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
-
-  <div class="grid gap-5 grid-cols-1 lg:grid-cols-3">
+  <div :show="activeTab() === 'clouds'" class="grid gap-5 grid-cols-1 lg:grid-cols-3 ihq-tab-panel">
     <!-- AWS Local Profiles -->
     <section class="p-4 bg-panel border border-line rounded-panel">
       <div class="flex items-center justify-between mb-3">
@@ -150,5 +222,114 @@ onMount(() => {
       </div>
     </section>
   </div>
+
+  <!-- Streamlined Drop-In CLI & SDK Compatibility Hub (Cloud + Vapor + Forge + Pantry) -->
+  <section :show="activeTab() === 'cli'" class="p-4 bg-panel border border-line rounded-panel ihq-tab-panel">
+    <div class="flex flex-wrap gap-2 items-center justify-between mb-3">
+      <div>
+        <h2 class="font-semibold text-fg-strong text-sm">Drop-In CLI &amp; SDK Compatibility</h2>
+        <p class="text-fg-muted text-xs">Point existing Laravel Cloud, Vapor, Forge, and Pantry CLIs directly at InfraHQ.</p>
+      </div>
+      <div class="flex gap-1.5 items-center">
+        <a href="/api/cloud/openapi.json" target="_blank" rel="noopener" class="px-2.5 py-1 font-mono text-[11px] text-fg-strong bg-surface hover:bg-panel border border-line rounded-control">Cloud JSON:API &nearr;</a>
+        <a href="/api/vapor" target="_blank" rel="noopener" class="px-2.5 py-1 font-mono text-[11px] text-fg-strong bg-surface hover:bg-panel border border-line rounded-control">Vapor API &nearr;</a>
+      </div>
+    </div>
+    <div class="grid gap-3 grid-cols-1 lg:grid-cols-2">
+      <div class="flex flex-col gap-2 p-3 bg-surface/60 border border-line rounded-control">
+        <div class="flex items-center justify-between">
+          <span class="font-semibold text-fg-strong text-xs">Laravel Cloud API &amp; CLI (JSON:API 1.0)</span>
+          <button type="button" @click="copyCliSnippet('cloud', 'export LARAVEL_CLOUD_API_URL=https://infrahq.org/api/cloud\nexport LARAVEL_CLOUD_API_TOKEN=ihq_live_...\ncurl -H \x22Authorization: Bearer $LARAVEL_CLOUD_API_TOKEN\x22 -H \x22Accept: application/vnd.api+json\x22 $LARAVEL_CLOUD_API_URL/applications?include=environments')" class="px-2 py-0.5 font-mono text-[10px] text-fg-strong bg-panel border border-line rounded" :text="copiedSnippet() === 'cloud' ? 'Copied' : 'Copy'">Copy</button>
+        </div>
+        <pre class="overflow-x-auto p-2 font-mono text-[11px] text-fg-muted bg-panel border border-line rounded">export LARAVEL_CLOUD_API_URL="https://infrahq.org/api/cloud"
+export LARAVEL_CLOUD_API_TOKEN="ihq_live_..."
+curl -H "Accept: application/vnd.api+json" "$LARAVEL_CLOUD_API_URL/applications"</pre>
+      </div>
+      <div class="flex flex-col gap-2 p-3 bg-surface/60 border border-line rounded-control">
+        <div class="flex items-center justify-between">
+          <span class="font-semibold text-fg-strong text-xs">Laravel Vapor CLI &amp; Core SDK</span>
+          <button type="button" @click="copyCliSnippet('vapor', 'export VAPOR_API_URL=https://infrahq.org/api/vapor\nexport VAPOR_API_TOKEN=ihq_live_...\nvapor deploy production')" class="px-2 py-0.5 font-mono text-[10px] text-fg-strong bg-panel border border-line rounded" :text="copiedSnippet() === 'vapor' ? 'Copied' : 'Copy'">Copy</button>
+        </div>
+        <pre class="overflow-x-auto p-2 font-mono text-[11px] text-fg-muted bg-panel border border-line rounded">export VAPOR_API_URL="https://infrahq.org/api/vapor"
+export VAPOR_API_TOKEN="ihq_live_..."
+vapor deploy production</pre>
+      </div>
+      <div class="flex flex-col gap-2 p-3 bg-surface/60 border border-line rounded-control">
+        <div class="flex items-center justify-between">
+          <span class="font-semibold text-fg-strong text-xs">Laravel Forge CLI &amp; SDK (v2 + v1)</span>
+          <button type="button" @click="copyCliSnippet('forge', 'export FORGE_API_BASE=https://infrahq.org/api/forge/\nexport FORGE_API_URL=https://infrahq.org/api/forge/v1\nexport FORGE_API_TOKEN=ihq_live_...\nforge server:list')" class="px-2 py-0.5 font-mono text-[10px] text-fg-strong bg-panel border border-line rounded" :text="copiedSnippet() === 'forge' ? 'Copied' : 'Copy'">Copy</button>
+        </div>
+        <pre class="overflow-x-auto p-2 font-mono text-[11px] text-fg-muted bg-panel border border-line rounded">export FORGE_API_BASE="https://infrahq.org/api/forge/"
+export FORGE_API_URL="https://infrahq.org/api/forge/v1"
+forge server:list</pre>
+      </div>
+      <div class="flex flex-col gap-2 p-3 bg-surface/60 border border-line rounded-control">
+        <div class="flex items-center justify-between">
+          <span class="font-semibold text-fg-strong text-xs">Laravel Envoyer Zero-Downtime API</span>
+          <button type="button" @click="copyCliSnippet('envoyer', 'curl -X POST https://infrahq.org/api/envoyer/projects/envproj-infrahq/deployments -H \x22Authorization: Bearer ihq_live_...\x22')" class="px-2 py-0.5 font-mono text-[10px] text-fg-strong bg-panel border border-line rounded" :text="copiedSnippet() === 'envoyer' ? 'Copied' : 'Copy'">Copy</button>
+        </div>
+        <pre class="overflow-x-auto p-2 font-mono text-[11px] text-fg-muted bg-panel border border-line rounded">POST /api/envoyer/projects/{id}/deployments
+GET  /api/envoyer/heartbeats/{token}
+POST /api/envoyer/deploy/{token}</pre>
+      </div>
+      <div class="flex flex-col gap-2 p-3 bg-surface/60 border border-line rounded-control">
+        <div class="flex items-center justify-between">
+          <span class="font-semibold text-fg-strong text-xs">Pantry Runtimes &amp; Services</span>
+          <button type="button" @click="copyCliSnippet('pantry', 'curl -fsSL https://pantry.dev | bash\npantry install php@8.4 composer@2.8 postgresql@17 redis@8\npantry start php-fpm postgres redis')" class="px-2 py-0.5 font-mono text-[10px] text-fg-strong bg-panel border border-line rounded" :text="copiedSnippet() === 'pantry' ? 'Copied' : 'Copy'">Copy</button>
+        </div>
+        <pre class="overflow-x-auto p-2 font-mono text-[11px] text-fg-muted bg-panel border border-line rounded">curl -fsSL https://pantry.dev | bash
+pantry install php@8.4 composer@2.8 postgres redis
+pantry start php-fpm postgres redis</pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- 1-Click Competitor Provider Importer + IaC & CI/CD Export Hub (#978, #988, #1021) -->
+  <section :show="activeTab() === 'transfer'" class="grid gap-4 grid-cols-1 lg:grid-cols-2 ihq-tab-panel">
+    <div class="flex flex-col gap-3 p-4 bg-panel border border-line rounded-panel">
+      <div class="flex items-center justify-between">
+        <div>
+          <h2 class="font-semibold text-fg-strong text-sm">1-Click Competitor Importer</h2>
+          <p class="text-fg-muted text-xs">Import servers, apps, and environments from Forge, Vapor, Cloud, or Vercel.</p>
+        </div>
+        <button type="button" @click="checkLocalCredHealth()" class="px-2.5 py-1 font-mono text-[11px] text-fg-strong bg-surface border border-line rounded-control">Check Local Auth</button>
+      </div>
+      <div class="flex flex-wrap gap-2 items-center">
+        <select :value="importProvider()" @change="importProvider.set($event.target.value)" class="px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">
+          <option value="forge">Laravel Forge</option>
+          <option value="vapor">Laravel Vapor</option>
+          <option value="cloud">Laravel Cloud</option>
+          <option value="vercel">Vercel</option>
+        </select>
+        <input type="password" placeholder="Optional API token (blank = dry-run)" :value="importToken()" @input="importToken.set($event.target.value)" class="flex-1 px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        <label class="inline-flex gap-1.5 items-center text-fg-muted text-xs">
+          <input type="checkbox" :checked="importDryRun()" @change="importDryRun.set($event.target.checked)" />
+          Dry-run
+        </label>
+        <button type="button" @click="runProviderImport()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Import</button>
+      </div>
+      <div :show="credHealth().length > 0" class="flex flex-wrap gap-1.5">
+        <template :for="(c, idx) in credHealth()" :key="idx">
+          <span class="px-2 py-0.5 font-mono text-[10px] bg-surface border border-line rounded-pill" :text="`${c.provider.toUpperCase()}: ${c.status} (${c.reauthCommand})`"></span>
+        </template>
+      </div>
+      <pre :show="importOut() !== ''" class="overflow-x-auto p-2.5 max-h-40 font-mono text-[11px] text-fg-muted bg-surface border border-line rounded-control" :text="importOut()"></pre>
+    </div>
+
+    <div class="flex flex-col gap-3 p-4 bg-panel border border-line rounded-panel">
+      <div>
+        <h2 class="font-semibold text-fg-strong text-sm">Infrastructure-as-Code, CI/CD &amp; Self-Host Export</h2>
+        <p class="text-fg-muted text-xs">Export live Terraform/OpenTofu HCL, keyless OIDC workflows, or Pantry self-host installer.</p>
+      </div>
+      <div class="flex flex-wrap gap-1.5">
+        <button type="button" @click="previewExport('/api/export/terraform', 'Terraform HCL')" class="px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface hover:bg-accent-soft border border-line rounded-control">Terraform HCL</button>
+        <button type="button" @click="previewExport('/api/export/workflow?ci=github&mode=vapor', 'GitHub OIDC (Vapor)')" class="px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface hover:bg-accent-soft border border-line rounded-control">GitHub Actions OIDC</button>
+        <button type="button" @click="previewExport('/api/export/workflow?ci=gitlab', 'GitLab CI OIDC')" class="px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface hover:bg-accent-soft border border-line rounded-control">GitLab CI OIDC</button>
+        <button type="button" @click="previewExport('/install.sh', 'Self-Host install.sh')" class="px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface hover:bg-accent-soft border border-line rounded-control">install.sh</button>
+        <a href="/docs/api" class="px-2.5 py-1.5 font-mono text-accent text-xs bg-accent-soft/60 rounded-control">API Playground</a>
+      </div>
+      <pre :show="exportPreview() !== ''" class="overflow-x-auto p-2.5 max-h-40 font-mono text-[11px] text-fg-strong bg-surface border border-line rounded-control" :text="exportPreview()"></pre>
+    </div>
+  </section>
 </div>
 @endsection

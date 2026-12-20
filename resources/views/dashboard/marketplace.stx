@@ -1,8 +1,11 @@
 @extends('layouts/dashboard')
 
 <script server>
+import { SELF_HOSTED_MARKETPLACE_BLUEPRINTS } from '../../../app/Services/EnterpriseAndEcosystemService'
+
 const pageTitle = 'Apps'
 const navActive = '/dashboard/marketplace'
+const marketplaceSeedJson = JSON.stringify(SELF_HOSTED_MARKETPLACE_BLUEPRINTS).replace(/</g, '\\u003c')
 </script>
 
 <script client>
@@ -25,6 +28,14 @@ const filtered = derived(() => {
 
 onMount(async () => {
   try {
+    const raw = (globalThis as any).document?.getElementById?.('ihq-marketplace-seed')?.getAttribute?.('data-seed')
+    if (raw) {
+      blueprints.set(JSON.parse(raw))
+      return
+    }
+  }
+  catch {}
+  try {
     const res = await fetch('/api/marketplace/blueprints')
     if (res.ok) {
       const json = await res.json()
@@ -46,6 +57,7 @@ async function deployBlueprint(bp: any) {
 </script>
 
 @section('content')
+<div id="ihq-marketplace-seed" hidden style="display:none" data-seed="{{ marketplaceSeedJson }}"></div>
 <div class="flex flex-col gap-4">
   <div class="flex flex-wrap gap-2 items-center justify-between">
     <div class="flex flex-wrap gap-1.5">

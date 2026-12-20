@@ -1,8 +1,16 @@
 @extends('layouts/dashboard')
 
 <script server>
+import { listApiTokens, listStoredAccounts, listWebhookDeliveries, listWebhooks } from '../../../app/Support/state-store'
+
 const pageTitle = 'Cloud Accounts & Alerts'
 const navActive = '/dashboard/accounts'
+const accountsSeedJson = JSON.stringify({
+  accounts: listStoredAccounts('team-default').map(a => ({ id: a.id, provider: a.provider, label: a.label, region: a.region, status: a.status, allowWriteActions: a.allowWriteActions })),
+  webhooks: listWebhooks('team-default'),
+  deliveries: listWebhookDeliveries('team-default', 25),
+  tokens: listApiTokens('team-default'),
+}).replace(/</g, '\\u003c')
 </script>
 
 <script client>
@@ -125,6 +133,18 @@ async function testWebhook(id: string) {
 }
 
 onMount(() => {
+  try {
+    const raw = (globalThis as any).document?.getElementById?.('ihq-accounts-seed')?.getAttribute?.('data-seed')
+    if (raw) {
+      const seed = JSON.parse(raw)
+      accounts.set(seed.accounts || [])
+      webhooks.set(seed.webhooks || [])
+      deliveries.set(seed.deliveries || [])
+      tokens.set(seed.tokens || [])
+      return
+    }
+  }
+  catch {}
   loadAccounts()
 })
 
@@ -165,6 +185,7 @@ async function connectAccount() {
 </script>
 
 @section('content')
+<div id="ihq-accounts-seed" hidden style="display:none" data-seed="{{ accountsSeedJson }}"></div>
 <div class="flex flex-col gap-8">
 
   <div class="grid gap-6 grid-cols-1 md:grid-cols-3">

@@ -1,8 +1,16 @@
 @extends('layouts/dashboard')
 
 <script server>
+import { listTeamInvites, listTeamMembers, listTeams } from '../../../app/Support/state-store'
+
 const pageTitle = 'Team & RBAC Access'
 const navActive = '/dashboard/team'
+const teamSeedJson = JSON.stringify({
+  teams: listTeams(),
+  activeTeamId: 'team-default',
+  members: listTeamMembers('team-default'),
+  invites: listTeamInvites('team-default'),
+}).replace(/</g, '\\u003c')
 </script>
 
 <script client>
@@ -118,11 +126,24 @@ async function revokeInvite(id: string) {
 }
 
 onMount(() => {
+  try {
+    const raw = (globalThis as any).document?.getElementById?.('ihq-team-seed')?.getAttribute?.('data-seed')
+    if (raw) {
+      const seed = JSON.parse(raw)
+      teams.set(seed.teams || [])
+      activeTeamId.set(seed.activeTeamId || 'team-default')
+      members.set(seed.members || [])
+      invites.set(seed.invites || [])
+      return
+    }
+  }
+  catch {}
   loadTeamData()
 })
 </script>
 
 @section('content')
+<div id="ihq-team-seed" hidden style="display:none" data-seed="{{ teamSeedJson }}"></div>
 <div class="flex flex-col gap-6">
   <div class="flex flex-wrap gap-4 items-end justify-between">
     <span class="px-2.5 py-1 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control" :text="`Active workspace: ${activeTeamId()}`"></span>

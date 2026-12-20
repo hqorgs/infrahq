@@ -1,8 +1,17 @@
 @extends('layouts/dashboard')
 
 <script server>
+import { estimateRegionCarbonFootprint } from '../../../app/Services/EnterpriseAndEcosystemService'
+import { computeDoraMetrics } from '../../../app/Services/ReliabilityFinOpsMoatService'
+import { listDeployments } from '../../../app/Support/state-store'
+
 const pageTitle = 'AI FinOps Gateway, Log Clustering, DORA & Carbon'
 const navActive = '/dashboard/ai-gateway'
+const initialDeps = listDeployments('team-default')
+const aiGatewaySeedJson = JSON.stringify({
+  dora: computeDoraMetrics(initialDeps.map(d => ({ createdAt: d.createdAt, status: d.status, durationSec: d.durationSec }))),
+  carbon: estimateRegionCarbonFootprint('fsn1', 4),
+}).replace(/</g, '\\u003c')
 </script>
 
 <script client>
@@ -10,6 +19,26 @@ const aiProvider = state<'anthropic' | 'openai' | 'gemini' | 'vllm'>('anthropic'
 const aiTokensIn = state(2500)
 const aiTokensOut = state(1200)
 const aiResult = state<any>(null)
+const aiCapUsd = state(100)
+const aiSpentUsd = state(42)
+const aiRateLimited = state(false)
+const guardrailResult = state<any>(null)
+
+async function evaluateAiGuardrail() {
+  const res = await apiFetch('/api/ai-gateway/guardrail', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      projectId: 'proj-infrahq-web',
+      spentUsd: aiSpentUsd(),
+      monthlyCapUsd: aiCapUsd(),
+      primaryProvider: aiProvider() === 'openai' ? 'openai' : 'anthropic',
+      rateLimited: aiRateLimited(),
+    }),
+  })
+  if (res.ok)
+    guardrailResult.set(await res.json())
+}
 
 const logInput = state('2026-12-18T12:00:00Z ERROR user 550e8400-e29b-41d4-a716-446655440000 from 10.0.0.1 timeout 504\n2026-12-18T12:00:04Z ERROR user 110e8400-e29b-41d4-a716-446655440001 from 10.0.0.2 timeout 504\n2026-12-18T12:00:06Z INFO healthcheck 200 ok')
 const clusters = state<any[]>([])
@@ -52,13 +81,23 @@ async function loadDora() {
 }
 
 onMount(() => {
+  try {
+    const raw = (globalThis as any).document?.getElementById?.('ihq-aigateway-seed')?.getAttribute?.('data-seed')
+    if (raw) {
+      const seed = JSON.parse(raw)
+      if (seed.dora)
+        doraMetrics.set(seed.dora)
+      if (seed.carbon)
+        carbonResult.set(seed.carbon)
+    }
+  }
+  catch {}
   void runLogClustering()
-  void runCarbonCheck()
-  void loadDora()
 })
 </script>
 
 @section('content')
+<div id="ihq-aigateway-seed" hidden style="display:none" data-seed="{{ aiGatewaySeedJson }}"></div>
 <div class="flex flex-col gap-8">
 
   <div :show="doraMetrics() !== null" class="grid gap-4 grid-cols-2 lg:grid-cols-4">
@@ -123,6 +162,24 @@ onMount(() => {
         </div>
       </template>
     </div>
+  </div>
+
+  <!-- Round 11: AI Gateway Spend Guardrail & Provider Fallback (#986) -->
+  <div class="p-5 bg-panel border border-line rounded-panel">
+    <div class="flex flex-wrap gap-3 items-center justify-between">
+      <div>
+        <h2 class="font-semibold text-fg-strong text-sm">AI Gateway Monthly Spend Guardrail &amp; Automatic Fallback</h2>
+        <p class="text-fg-muted text-xs">Enforce per-project LLM token caps and fail over Anthropic -> Bedrock -> Ollama automatically on 429 rate limits.</p>
+      </div>
+      <div class="flex flex-wrap gap-2 items-center">
+        <label class="inline-flex gap-1.5 items-center text-fg-muted text-xs">
+          <input type="checkbox" :checked="aiRateLimited()" @change="aiRateLimited.set($event.target.checked)" />
+          Simulate 429
+        </label>
+        <button type="button" @click="evaluateAiGuardrail()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Evaluate Guardrail</button>
+      </div>
+    </div>
+    <p :show="guardrailResult() !== null" class="mt-3 font-mono text-xs" :class="guardrailResult()?.blocked ? 'text-danger' : 'text-success'" :text="`${guardrailResult()?.reason || ''} (Active provider: ${guardrailResult()?.activeProvider || ''})`"></p>
   </div>
 </div>
 @endsection

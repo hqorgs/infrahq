@@ -72,6 +72,8 @@ onMount(() => {
           <option value="heroku">Procfile / app.json (Heroku)</option>
           <option value="docker-compose">docker-compose.yml (Docker)</option>
           <option value="wrangler">wrangler.toml (Cloudflare Workers)</option>
+          <option value="kamal">config/deploy.yml (Rails Kamal)</option>
+          <option value="laravel-cloud">laravel-cloud.yml (Laravel Cloud)</option>
         </select>
         <button type="button" @click="convertNow()" :disabled="busy()" class="px-4 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Convert to ts-cloud</button>
       </div>

@@ -20,6 +20,21 @@ const dailyChartSvg = renderDailySpendChart(snap)
 const sankeySvg = renderSpendSankey(snap)
 const wasteItems = snap.posture.filter(p => (p.monthlySavingsCents ?? 0) > 0)
 const projectedUsd = Math.round(snap.totals.projectedSpendCents / 100)
+const initialWasteUsd = Math.round(wasteItems.reduce((s, w) => s + (w.monthlySavingsCents || 0), 0) / 100)
+const initialAfterWasteUsd = Math.max(0, projectedUsd - initialWasteUsd)
+const initialBudgetUsd = Math.max(1, Number(budget.monthlyBudgetUsd || 1000))
+const initialBudgetUsagePct = Math.min(150, Math.round((initialAfterWasteUsd / initialBudgetUsd) * 100))
+const spendSeedJson = JSON.stringify({
+  projectedUsd,
+  budget: {
+    monthlyBudgetUsd: initialBudgetUsd,
+    budgetAlertPct: Number(budget.budgetAlertPct || 80),
+    hardCapEnabled: Boolean(budget.hardCapEnabled),
+    autoHibernateOnCap: Boolean(budget.autoHibernateOnCap),
+    currency: budget.currency || 'USD',
+  },
+  waste: wasteItems.map(w => ({ id: w.id, cents: w.monthlySavingsCents || 0 })),
+}).replace(/</g, '\\u003c')
 </script>
 
 <script client>
@@ -28,10 +43,39 @@ const alertPct = state(80)
 const hardCapEnabled = state(false)
 const autoHibernateOnCap = state(false)
 const currency = state<'USD' | 'EUR' | 'GBP'>('USD')
-const savedBudgetNotice = state('')
+const activeTab = state<'overview' | 'savings' | 'guardrails'>('overview')
+const arbitrageReport = state<any>(null)
+const anomalyReport = state<any>(null)
+const sleepSchedule = state<any>(null)
+
+async function loadCrossCloudArbitrage() {
+  const res = await fetch('/api/finops/arbitrage')
+  if (res.ok)
+    arbitrageReport.set(await res.json())
+}
+
+async function runSpendAnomalyCheck() {
+  const res = await apiFetch('/api/finops/anomaly-check', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ dailySpendCents: [320, 340, 310, 330, 480] }),
+  })
+  if (res.ok)
+    anomalyReport.set(await res.json())
+}
+
+async function planStagingSleep() {
+  const res = await apiFetch('/api/finops/staging-sleep', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sleepCron: '0 20 * * 1-5', wakeCron: '0 7 * * 1-5', estimatedMonthlyCents: 6000 }),
+  })
+  if (res.ok)
+    sleepSchedule.set(await res.json())
+}
 const selectedSavings = state<string[]>([])
 const wasteLookup = state<Array<{ id: string, cents: number }>>([])
-const baseProjectedUsd = state(808)
+const baseProjectedUsd = state(0)
 
 const rates: Record<'USD' | 'EUR' | 'GBP', number> = { USD: 1, EUR: 0.92, GBP: 0.79 }
 const symbols: Record<'USD' | 'EUR' | 'GBP', string> = { USD: '$', EUR: '€', GBP: '£' }
@@ -41,7 +85,38 @@ function fmtMoney(usdAmount: number): string {
   return `${symbols[c]}${Math.round(usdAmount * rates[c]).toLocaleString()}`
 }
 
+function fireToast(text: string) {
+  try {
+    (globalThis as any).window?.dispatchEvent?.(new CustomEvent('ihq:toast', { detail: { text } }))
+  }
+  catch {}
+}
+
 onMount(async () => {
+  try {
+    const seedEl = (globalThis as any).document?.getElementById?.('ihq-spend-seed')
+    const seedTxt = seedEl?.getAttribute?.('data-seed')
+    if (seedTxt) {
+      const seed = JSON.parse(seedTxt)
+      if (typeof seed.projectedUsd === 'number')
+        baseProjectedUsd.set(seed.projectedUsd)
+      if (seed.budget) {
+        budgetUsd.set(Number(seed.budget.monthlyBudgetUsd || 1000))
+        alertPct.set(Number(seed.budget.budgetAlertPct || 80))
+        hardCapEnabled.set(Boolean(seed.budget.hardCapEnabled))
+        autoHibernateOnCap.set(Boolean(seed.budget.autoHibernateOnCap))
+        if (seed.budget.currency)
+          currency.set(seed.budget.currency)
+      }
+      if (Array.isArray(seed.waste) && seed.waste.length) {
+        wasteLookup.set(seed.waste)
+        selectedSavings.set(seed.waste.map((w: any) => w.id))
+      }
+      return
+    }
+  }
+  catch {}
+
   try {
     const res = await fetch('/api/spend')
     if (res.ok) {
@@ -96,13 +171,13 @@ async function saveBudget() {
     }),
   })
   if (res.ok) {
-    savedBudgetNotice.set(`Saved ${fmtMoney(budgetUsd())}/mo cap (alert ${alertPct()}%, hard cap ${hardCapEnabled() ? 'ON' : 'OFF'}, auto-hibernate ${autoHibernateOnCap() ? 'ON' : 'OFF'})`)
-    setTimeout(() => savedBudgetNotice.set(''), 3200)
+    fireToast(`Saved ${fmtMoney(budgetUsd())}/mo cap (alert ${alertPct()}%)`)
   }
 }
 </script>
 
 @section('content')
+<div id="ihq-spend-seed" hidden style="display:none" data-seed="{{ spendSeedJson }}"></div>
 <div class="flex flex-col gap-4">
   <!-- 3-Up Provider Summary Strip + Currency/CSV Controls -->
   <div class="grid gap-3 grid-cols-1 sm:grid-cols-3">
@@ -139,27 +214,34 @@ async function saveBudget() {
   </div>
 
   <div class="flex flex-wrap gap-2 items-center justify-between">
-    <div class="inline-flex p-0.5 bg-surface border border-line rounded-control">
-      <button type="button" @click="currency.set('USD')" class="px-2.5 py-1 font-mono text-xs rounded" :class="currency() === 'USD' ? 'bg-accent-solid text-accent-ink' : 'text-fg-muted'">USD</button>
-      <button type="button" @click="currency.set('EUR')" class="px-2.5 py-1 font-mono text-xs rounded" :class="currency() === 'EUR' ? 'bg-accent-solid text-accent-ink' : 'text-fg-muted'">EUR</button>
-      <button type="button" @click="currency.set('GBP')" class="px-2.5 py-1 font-mono text-xs rounded" :class="currency() === 'GBP' ? 'bg-accent-solid text-accent-ink' : 'text-fg-muted'">GBP</button>
+    <div role="tablist" aria-label="Spend views" class="inline-flex flex-wrap gap-1 p-1 bg-surface/90 border border-line rounded-control select-none">
+      <button type="button" role="tab" :aria-selected="activeTab() === 'overview' ? 'true' : 'false'" @click="activeTab.set('overview')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'overview' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">Overview</button>
+      <button type="button" role="tab" :aria-selected="activeTab() === 'savings' ? 'true' : 'false'" @click="activeTab.set('savings')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'savings' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">Savings &amp; Arbitrage</button>
+      <button type="button" role="tab" :aria-selected="activeTab() === 'guardrails' ? 'true' : 'false'" @click="activeTab.set('guardrails')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'guardrails' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">Budget &amp; Caps</button>
     </div>
-    <a href="/api/export/spend.csv" download="infrahq-monthly-spend.csv" class="inline-flex gap-1.5 items-center px-3 py-1.5 font-semibold text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control">
-      <i class="h-3.5 w-3.5 i-hugeicons-download-01"></i> Export CSV
-    </a>
+    <div class="flex gap-2 items-center">
+      <div class="inline-flex p-0.5 bg-surface border border-line rounded-control">
+        <button type="button" @click="currency.set('USD')" class="px-2.5 py-1 font-mono text-xs rounded" :class="currency() === 'USD' ? 'bg-accent-solid text-accent-ink' : 'text-fg-muted'">USD</button>
+        <button type="button" @click="currency.set('EUR')" class="px-2.5 py-1 font-mono text-xs rounded" :class="currency() === 'EUR' ? 'bg-accent-solid text-accent-ink' : 'text-fg-muted'">EUR</button>
+        <button type="button" @click="currency.set('GBP')" class="px-2.5 py-1 font-mono text-xs rounded" :class="currency() === 'GBP' ? 'bg-accent-solid text-accent-ink' : 'text-fg-muted'">GBP</button>
+      </div>
+      <a href="/api/export/spend.csv" download="infrahq-monthly-spend.csv" class="inline-flex gap-1.5 items-center px-3 py-1.5 font-semibold text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control">
+        <i class="h-3.5 w-3.5 i-hugeicons-download-01"></i> CSV
+      </a>
+    </div>
   </div>
 
-  <div class="p-5 bg-panel border border-line rounded-panel">
+  <div :show="activeTab() === 'guardrails'" class="p-5 bg-panel border border-line rounded-panel ihq-tab-panel">
     <div class="flex flex-wrap gap-6 items-start justify-between">
       <div class="flex-1 min-w-[260px]">
         <div class="flex items-center justify-between mb-1.5">
-          <h2 class="font-semibold text-fg-strong text-sm">Monthly Budget &amp; Anti-Surprise-Bill Circuit Breaker</h2>
-          <span class="font-mono text-xs" :class="budgetUsagePct() >= alertPct() ? 'text-danger' : 'text-success'" :text="`${budgetUsagePct()}% of ${fmtMoney(budgetUsd())}/mo`"></span>
+          <h2 class="font-semibold text-fg-strong text-sm">Monthly Budget &amp; Circuit Breaker</h2>
+          <span class="font-mono tabular-nums text-xs" :class="budgetUsagePct() >= alertPct() ? 'text-danger' : 'text-success'" :text="`${budgetUsagePct()}% of ${fmtMoney(budgetUsd())}/mo`">{{ initialBudgetUsagePct }}% of ${{ initialBudgetUsd.toLocaleString() }}/mo</span>
         </div>
         <div class="overflow-hidden h-2.5 w-full bg-surface border border-line rounded-pill">
-          <div class="h-full transition-all" :class="budgetUsagePct() >= alertPct() ? 'bg-danger' : 'bg-accent-solid'" :style="`width: ${Math.min(100, budgetUsagePct())}%`"></div>
+          <div class="h-full transition-[width]" :class="budgetUsagePct() >= alertPct() ? 'bg-danger' : 'bg-accent-solid'" style="width: {{ Math.min(100, initialBudgetUsagePct) }}%" :style="`width: ${Math.min(100, budgetUsagePct())}%`"></div>
         </div>
-        <p class="mt-2 text-fg-muted text-xs">Projected after selected optimizations: <strong class="font-mono text-fg-strong" :text="`${fmtMoney(newProjectedUsd())}/mo`">${{ projectedUsd }}/mo</strong> (Annualized savings: <strong class="font-mono text-success" :text="`${fmtMoney(simulatedMonthlySavingsUsd() * 12)}/yr`"></strong>)</p>
+        <p class="mt-2 text-fg-muted text-xs">Projected after selected optimizations: <strong class="font-mono tabular-nums text-fg-strong" :text="`${fmtMoney(newProjectedUsd())}/mo`">${{ initialAfterWasteUsd }}/mo</strong> (Annualized savings: <strong class="font-mono tabular-nums text-success" :text="`${fmtMoney(simulatedMonthlySavingsUsd() * 12)}/yr`">${{ (initialWasteUsd * 12).toLocaleString() }}/yr</strong>)</p>
         <div class="flex flex-wrap gap-4 mt-3">
           <label class="flex gap-2 items-center text-fg-muted text-xs cursor-pointer">
             <input type="checkbox" :checked="hardCapEnabled()" @change="hardCapEnabled.set($event.target.checked)" />
@@ -183,7 +265,6 @@ async function saveBudget() {
         <button type="button" @click="saveBudget()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Save Guardrail</button>
       </div>
     </div>
-    <p :show="savedBudgetNotice() !== ''" class="mt-2 font-mono text-success text-xs" :text="savedBudgetNotice()"></p>
   </div>
 
   <div class="grid gap-4 grid-cols-1 md:grid-cols-4">
@@ -212,20 +293,20 @@ async function saveBudget() {
     </div>
   </div>
 
-  <div class="grid gap-5 grid-cols-1 lg:grid-cols-2">
+  <div :show="activeTab() === 'overview'" class="grid gap-5 grid-cols-1 lg:grid-cols-2 ihq-tab-panel">
     <div class="p-4 bg-panel border border-line rounded-panel">
       <h2 class="mb-3 font-semibold text-fg-strong text-sm">Daily Spend</h2>
-      <div class="p-3 bg-surface/60 border border-line rounded-control">{!! dailyChartSvg !!}</div>
+      <div class="aspect-[720/230] p-3 bg-surface/60 border border-line rounded-control">{!! dailyChartSvg !!}</div>
     </div>
     <div class="p-4 bg-panel border border-line rounded-panel">
       <h2 class="mb-3 font-semibold text-fg-strong text-sm">Cost Flow</h2>
-      <div class="p-3 bg-surface/60 border border-line rounded-control">{!! sankeySvg !!}</div>
+      <div class="aspect-[720/240] p-3 bg-surface/60 border border-line rounded-control">{!! sankeySvg !!}</div>
     </div>
   </div>
 
-  <div class="overflow-hidden bg-panel border border-line rounded-panel">
+  <div :show="activeTab() === 'overview'" class="overflow-hidden bg-panel border border-line rounded-panel ihq-tab-panel">
     <div class="flex items-center justify-between px-5 py-4 border-b border-line">
-      <h2 class="font-semibold text-fg-strong text-sm">Live Spend Breakdown by Provider &amp; Service</h2>
+      <h2 class="font-semibold text-fg-strong text-sm">Spend by Provider &amp; Service</h2>
       <span class="font-mono text-fg-muted text-xs">{{ snap.source === 'live' ? 'LIVE CLOUD BILLING' : 'BASELINE' }} · {{ snap.spend.length }} line items</span>
     </div>
     <div class="overflow-x-auto">
@@ -252,9 +333,9 @@ async function saveBudget() {
     </div>
   </div>
 
-  <div class="overflow-hidden bg-panel border border-line rounded-panel">
+  <div :show="activeTab() === 'savings'" class="overflow-hidden bg-panel border border-line rounded-panel ihq-tab-panel">
     <div class="flex flex-wrap gap-2 items-center justify-between px-5 py-4 border-b border-line">
-      <h2 class="font-semibold text-fg-strong text-sm">Interactive Waste Savings Simulator</h2>
+      <h2 class="font-semibold text-fg-strong text-sm">Waste Savings Simulator</h2>
       <span class="font-bold font-mono tabular-nums text-sm text-success" :text="`Selected: ${fmtMoney(simulatedMonthlySavingsUsd())}/mo (${fmtMoney(simulatedMonthlySavingsUsd() * 12)}/yr)`">{{ formatUsdCents(snap.totals.potentialSavingsCents) }} / month recoverable</span>
     </div>
     <div class="divide-line divide-y">
@@ -273,6 +354,35 @@ async function saveBudget() {
           <span class="font-bold font-mono tabular-nums text-sm text-success">Save {{ formatUsdCents(item.monthlySavingsCents || 0) }}/mo</span>
         </label>
       @endforeach
+    </div>
+  </div>
+
+  <!-- Round 11: Cross-Cloud Arbitrage, Spend Anomaly & Staging Sleep Scheduler (#985) -->
+  <div :show="activeTab() === 'savings' || activeTab() === 'guardrails'" class="p-5 bg-panel border border-line rounded-panel ihq-tab-panel">
+    <div class="flex flex-wrap gap-3 items-center justify-between mb-3">
+      <div>
+        <h2 class="font-semibold text-fg-strong text-sm">Arbitrage, Anomalies &amp; Staging Sleep</h2>
+        <p class="text-fg-muted text-xs">Surface live AWS/GCP to Hetzner ARM64 right-sizing savings, burn-rate spikes, and automated off-hours hibernation.</p>
+      </div>
+      <div class="flex flex-wrap gap-1.5">
+        <button type="button" @click="loadCrossCloudArbitrage()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Analyze Arbitrage</button>
+        <button type="button" @click="runSpendAnomalyCheck()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Check Anomaly</button>
+        <button type="button" @click="planStagingSleep()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Schedule Staging Sleep</button>
+      </div>
+    </div>
+    <p :show="anomalyReport() !== null" class="mb-2 font-mono text-xs" :class="anomalyReport()?.anomalyDetected ? 'text-danger' : 'text-success'" :text="`Burn deviation: ${anomalyReport()?.deviationPct || 0}% · Projected $${anomalyReport()?.projectedMonthlyUsd || 0}/mo`"></p>
+    <p :show="sleepSchedule() !== null" class="mb-2 font-mono text-success text-xs" :text="`Staging sleep ${sleepSchedule()?.sleepCron || ''} / wake ${sleepSchedule()?.wakeCron || ''} saves ~${sleepSchedule()?.estimatedSavingsPct || 0}% ($${sleepSchedule()?.estimatedMonthlySavingsUsd || 0}/mo)`"></p>
+    <div :show="arbitrageReport() !== null" class="flex flex-col gap-2">
+      <p class="font-mono text-success text-xs" :text="`Total cross-cloud arbitrage savings: $${arbitrageReport()?.totalPotentialSavingsUsd || 0}/mo`"></p>
+      <template :for="(rec, idx) in (arbitrageReport()?.recommendations || [])" :key="idx">
+        <div class="flex flex-wrap gap-2 items-center justify-between p-3 bg-surface border border-line rounded-control">
+          <div>
+            <p class="font-semibold text-fg-strong text-xs" :text="`${rec.resourceName} (${rec.currentProvider.toUpperCase()} -> ${rec.suggestedTarget})`"></p>
+            <p class="text-fg-muted text-xs" :text="rec.rationale"></p>
+          </div>
+          <span class="font-mono font-semibold text-success text-xs" :text="`Save $${rec.estimatedMonthlySavingsUsd}/mo`"></span>
+        </div>
+      </template>
     </div>
   </div>
 </div>

@@ -107,6 +107,7 @@ const palettePages = [
   { label: 'Overview', hint: 'Fleet map, live telemetry & alerts', href: '/dashboard', shortcut: 'G O', kind: 'page' },
   { label: 'Topology', hint: 'Multi-cloud service graph', href: '/dashboard/topology', shortcut: '', kind: 'page' },
   { label: 'Deploys', hint: 'Git deploys, previews & rollbacks', href: '/dashboard/deployments', shortcut: 'G D', kind: 'page' },
+  { label: 'Zero-Downtime (Envoyer)', hint: 'Multi-server atomic symlink releases, hooks & heartbeats', href: '/dashboard/deployments?tab=envoyer', shortcut: '', kind: 'page' },
   { label: 'Jobs', hint: 'Background queues & DLQ', href: '/dashboard/jobs', shortcut: '', kind: 'page' },
   { label: 'Servers', hint: 'BYOC boxes, sites, daemons & DBs', href: '/dashboard/servers', shortcut: 'G S', kind: 'page' },
   { label: 'Compute', hint: 'EC2, GCE, Hetzner SSH/SSM', href: '/dashboard/compute', shortcut: '', kind: 'page' },
@@ -124,6 +125,7 @@ const palettePages = [
   { label: 'Clouds', hint: 'AWS, GCP & Hetzner accounts & alerts', href: '/dashboard/accounts', shortcut: '', kind: 'page' },
   { label: 'Team', hint: 'Workspaces, members & RBAC roles', href: '/dashboard/team', shortcut: '', kind: 'page' },
   { label: 'Agency', hint: 'Multi-client portals & markup billing', href: '/dashboard/agency', shortcut: '', kind: 'page' },
+  { label: 'API Playground', hint: 'Interactive Core, Cloud, Vapor & Forge specs', href: '/docs/api', shortcut: '', kind: 'page' },
   { label: 'Cost Compare', hint: 'AWS vs GCP vs Hetzner calculator', href: '/tools/cloud-cost-compare', shortcut: '', kind: 'page' },
 ]
 
@@ -131,6 +133,10 @@ const paletteActions = [
   { id: 'act-refresh', label: 'Refresh live clouds', hint: 'Force re-sync AWS, GCP & Hetzner', shortcut: 'R' },
   { id: 'act-theme', label: 'Toggle dark / light theme', hint: 'Switch dashboard appearance', shortcut: '> theme' },
   { id: 'act-sidebar', label: 'Toggle compact sidebar', hint: 'Collapse or expand icon rail', shortcut: '[' },
+  { id: 'act-copy-cloud', label: 'Copy Laravel Cloud API URL', hint: 'export LARAVEL_CLOUD_API_URL=.../api/cloud', shortcut: '> cloud' },
+  { id: 'act-copy-vapor', label: 'Copy Laravel Vapor API URL', hint: 'export VAPOR_API_URL=.../api/vapor', shortcut: '> vapor' },
+  { id: 'act-copy-forge', label: 'Copy Laravel Forge API Base', hint: 'export FORGE_API_BASE=.../api/forge/', shortcut: '> forge' },
+  { id: 'act-envoyer', label: 'Open Zero-Downtime (Envoyer)', hint: 'Atomic releases, deployment hooks & heartbeats', shortcut: '> envoyer' },
   { id: 'act-usd', label: 'Currency: USD ($)', hint: 'Display costs in US Dollars', shortcut: '> usd' },
   { id: 'act-eur', label: 'Currency: EUR (€)', hint: 'Display costs in Euros', shortcut: '> eur' },
   { id: 'act-gbp', label: 'Currency: GBP (£)', hint: 'Display costs in British Pounds', shortcut: '> gbp' },
@@ -239,6 +245,24 @@ async function runPaletteItem(item: any) {
     else if (item.id === 'act-refresh') {
       await refreshLiveClouds(true)
     }
+    else if (item.id === 'act-envoyer') {
+      navigate('/dashboard/deployments?tab=envoyer')
+    }
+    else if (item.id === 'act-copy-cloud' || item.id === 'act-copy-vapor' || item.id === 'act-copy-forge') {
+      const origin = (globalThis as any).location?.origin || 'https://infrahq.org'
+      const snippet = item.id === 'act-copy-cloud'
+        ? `export LARAVEL_CLOUD_API_URL="${origin}/api/cloud"`
+        : item.id === 'act-copy-vapor'
+          ? `export VAPOR_API_URL="${origin}/api/vapor"`
+          : `export FORGE_API_BASE="${origin}/api/forge/"`
+      try {
+        await (globalThis as any).navigator?.clipboard?.writeText?.(snippet)
+        pushToast(`Copied ${snippet}`)
+      }
+      catch {
+        pushToast(snippet)
+      }
+    }
     return
   }
   if (item.href)
@@ -270,16 +294,18 @@ onMount(async () => {
       requestAnimationFrame(() => docEl.classList.add('ihq-ready'))
     }
     const seedEl = doc?.getElementById?.('ihq-layout-seed')
-    if (seedEl?.textContent) {
-      const seeded = JSON.parse(seedEl.textContent)
+    const seedTxt = seedEl?.getAttribute?.('data-seed')
+    if (seedTxt) {
+      const seeded = JSON.parse(seedTxt)
       if (seeded?.summary)
         liveSummary.set(seeded.summary)
       if (Array.isArray(seeded?.pinnedServers) && seeded.pinnedServers.length > 0 && liveResources().length === 0)
         liveResources.set(seeded.pinnedServers)
     }
     const overviewSeedEl = doc?.getElementById?.('ihq-overview-seed')
-    if (overviewSeedEl?.textContent) {
-      const ov = JSON.parse(overviewSeedEl.textContent)
+    const overviewTxt = overviewSeedEl?.getAttribute?.('data-seed')
+    if (overviewTxt) {
+      const ov = JSON.parse(overviewTxt)
       if (Array.isArray(ov?.resources) && ov.resources.length > 0) {
         liveResources.set(ov.resources)
         return
@@ -318,9 +344,31 @@ onMount(async () => {
       }
     }
   }
-  catch {
-    // non-fatal sidebar telemetry hydration
+  catch {}
+  let fleetSse: any = null
+  try {
+    const ES = (globalThis as any).EventSource
+    if (typeof ES === 'function') {
+      fleetSse = new ES('/api/events/stream')
+      fleetSse.addEventListener('fleet.updated', () => {
+        void refreshLiveClouds(false)
+      })
+      fleetSse.addEventListener('deploy.completed', (ev: any) => {
+        try {
+          const d = JSON.parse(ev.data || '{}')
+          pushToast(`Deployment ${d.id || ''} completed`)
+        }
+        catch {}
+      })
+    }
   }
+  catch {}
+  onDestroy(() => {
+    try {
+      fleetSse?.close?.()
+    }
+    catch {}
+  })
 })
 
 useEventListener('keydown', (e: KeyboardEvent) => {
@@ -423,6 +471,32 @@ useEventListener('keydown', (e: KeyboardEvent) => {
         .ihq-main-shell.ihq-collapsed, html.ihq-sidebar-collapsed .ihq-main-shell { padding-left: 64px; }
       }
       .ihq-seg-active { background: var(--ihq-color-accent-soft); color: var(--ihq-color-accent-soft-ink); font-weight: 600; }
+      @keyframes ihqFadeSlide { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+      @keyframes ihqToastIn { from { opacity: 0; transform: translateY(10px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
+      @keyframes ihqModalIn { from { opacity: 0; transform: translateY(-6px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
+      @keyframes ihqBackdropIn { from { opacity: 0; } to { opacity: 1; } }
+      @keyframes ihqDrawerIn { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: translateX(0); } }
+      @keyframes ihqPopoverIn { from { opacity: 0; transform: translateY(-4px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
+      @keyframes ihqPulseLive { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.88); } }
+      @keyframes ihqStepReveal { from { opacity: 0; transform: translateX(-4px); } to { opacity: 1; transform: translateX(0); } }
+      @keyframes ihqShimmer { from { transform: translateX(-100%); } to { transform: translateX(220%); } }
+      .ihq-tab-panel { animation: ihqFadeSlide 180ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+      .ihq-toast-enter { animation: ihqToastIn 200ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+      .ihq-modal-pop { animation: ihqModalIn 160ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+      .ihq-backdrop-fade { animation: ihqBackdropIn 140ms ease-out both; }
+      .ihq-drawer-panel { animation: ihqDrawerIn 200ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+      .ihq-popover-pop { animation: ihqPopoverIn 140ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+      .ihq-pulse-live { animation: ihqPulseLive 2.2s ease-in-out infinite; }
+      .ihq-step-reveal { animation: ihqStepReveal 180ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+      .ihq-shimmer-bar { position: relative; overflow: hidden; }
+      .ihq-shimmer-bar::after { content: ''; position: absolute; inset: 0; width: 45%; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent); animation: ihqShimmer 1.35s ease-in-out infinite; }
+      .ihq-btn { transition: transform 110ms cubic-bezier(0.2, 0, 0, 1), background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease; }
+      .ihq-btn:active:not(:disabled) { transform: scale(0.98); }
+      .ihq-card-hover { transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease; }
+      @media (prefers-reduced-motion: reduce) {
+        .ihq-tab-panel, .ihq-toast-enter, .ihq-modal-pop, .ihq-backdrop-fade, .ihq-drawer-panel, .ihq-popover-pop, .ihq-pulse-live, .ihq-step-reveal, .ihq-shimmer-bar::after { animation: none !important; }
+        .ihq-btn, .ihq-card-hover, .ihq-sidebar, .ihq-main-shell { transition: none !important; }
+      }
       body:has(#stacks-debugbar) #stacks-debugbar { left: 224px !important; }
       body:has(.ihq-sidebar.ihq-collapsed) #stacks-debugbar { left: 64px !important; }
       body:has(#stacks-debugbar) main { padding-bottom: 56px; }
@@ -430,7 +504,7 @@ useEventListener('keydown', (e: KeyboardEvent) => {
     </style>
   </head>
   <body class="min-h-[100dvh] antialiased font-sans text-fg bg-page">
-    <script type="application/json" id="ihq-layout-seed">{!! layoutSeedJson !!}</script>
+    <div id="ihq-layout-seed" hidden style="display:none" data-seed="{{ layoutSeedJson }}"></div>
     <!-- Slim Collapsible Sidebar (strict 12px rail, 0-CLS SSR seeded live servers + borderless footer) -->
     <aside
       class="hidden lg:flex fixed inset-y-0 left-0 z-20 flex-col bg-content border-line border-r select-none ihq-sidebar"
@@ -551,7 +625,7 @@ useEventListener('keydown', (e: KeyboardEvent) => {
           </button>
 
           <!-- Compact 9-Dot HQ Switcher Popover -->
-          <div :show="hqMenuOpen()" class="grid absolute bottom-10 left-0 z-30 gap-1 grid-cols-2 p-2 w-64 bg-panel border border-line rounded-panel shadow-xl">
+          <div :show="hqMenuOpen()" class="grid absolute bottom-10 left-0 z-30 gap-1 grid-cols-2 p-2 w-64 bg-panel border border-line rounded-panel shadow-xl ihq-popover-pop">
             @foreach(hqSwitcherApps as app)
               <a href="{{ app.href }}" target="_blank" rel="noopener" @click="hqMenuOpen.set(false)" class="flex gap-2 items-center px-2 py-1.5 text-xs hover:bg-surface rounded-control">
                 <i class="{{ app.icon }} h-3.5 w-3.5 text-fg-muted shrink-0"></i>
@@ -612,7 +686,7 @@ useEventListener('keydown', (e: KeyboardEvent) => {
         <div class="flex gap-2 items-center shrink-0 ihq-no-drag">
           <!-- Unified Live Cloud Status + Inline Refresh Button (SSR-seeded counts = 0 horizontal CLS) -->
           <div class="hidden md:flex gap-2 items-center pl-2.5 pr-1 py-1 font-mono tabular-nums text-[11px] bg-surface/90 border border-line rounded-control" :title="`Source: ${liveSummary().source} · ${liveSummary().syncedLabel} (Press R to refresh)`">
-            <span class="h-1.5 w-1.5 rounded-full {{ layoutSnap.source === 'live' ? 'bg-success' : 'bg-fg-subtle' }}" :class="liveSummary().source === 'live' ? 'bg-success' : 'bg-fg-subtle'"></span>
+            <span class="h-1.5 w-1.5 rounded-full {{ layoutSnap.source === 'live' ? 'bg-success ihq-pulse-live' : 'bg-fg-subtle' }}" :class="liveSummary().source === 'live' ? 'bg-success ihq-pulse-live' : 'bg-fg-subtle'"></span>
             <a href="/dashboard?provider=aws" class="inline-flex gap-1 items-center text-fg-muted whitespace-nowrap hover:text-fg-strong">
               <span class="h-1.5 w-1.5 bg-amber-500 rounded-full"></span>
               <span :text="`AWS ${liveSummary().awsCount || {{ layoutSnap.byProvider.aws.resources }}}`">AWS {{ layoutSnap.byProvider.aws.resources }}</span>
@@ -644,13 +718,13 @@ useEventListener('keydown', (e: KeyboardEvent) => {
             <button
               type="button"
               @click="newMenuOpen.set(!newMenuOpen())"
-              class="inline-flex gap-1 items-center px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control shadow-xs"
+              class="inline-flex gap-1 items-center px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control shadow-xs ihq-btn"
             >
               <i class="h-3.5 w-3.5 i-hugeicons-add-01"></i>
               <span>New</span>
               <i class="h-3 w-3 opacity-80 i-hugeicons-arrow-down-01"></i>
             </button>
-            <div :show="newMenuOpen()" class="absolute right-0 top-10 z-30 p-1.5 w-48 bg-panel border border-line rounded-panel shadow-xl">
+            <div :show="newMenuOpen()" class="absolute right-0 top-10 z-30 p-1.5 w-48 bg-panel border border-line rounded-panel shadow-xl ihq-popover-pop">
               <a href="/dashboard/deployments" @click="newMenuOpen.set(false)" class="flex gap-2 items-center px-2.5 py-2 text-fg-strong text-xs hover:bg-surface rounded-control">
                 <i class="h-3.5 w-3.5 text-fg-muted i-hugeicons-rocket-01"></i> Deploy Repo
               </a>
@@ -669,8 +743,8 @@ useEventListener('keydown', (e: KeyboardEvent) => {
       </header>
 
       <!-- Command Palette v2 (Auto-focused + Live Resources + Pages + > Actions) -->
-      <div :show="paletteOpen()" role="dialog" aria-modal="true" aria-label="Command palette" class="flex fixed inset-0 z-50 items-start justify-center pt-20 px-4 bg-black/50 backdrop-blur-sm" @click.self="paletteOpen.set(false)">
-        <div class="overflow-hidden max-w-lg w-full bg-panel border border-line rounded-panel shadow-2xl">
+      <div :show="paletteOpen()" role="dialog" aria-modal="true" aria-label="Command palette" class="flex fixed inset-0 z-50 items-start justify-center pt-20 px-4 bg-black/50 backdrop-blur-sm ihq-backdrop-fade" @click.self="paletteOpen.set(false)">
+        <div class="overflow-hidden max-w-lg w-full bg-panel border border-line rounded-panel shadow-2xl ihq-modal-pop">
           <div class="flex gap-2 items-center px-4 py-3 border-b border-line">
             <i class="h-4 w-4 text-fg-muted i-hugeicons-search-01"></i>
             <input
@@ -703,8 +777,8 @@ useEventListener('keydown', (e: KeyboardEvent) => {
       </div>
 
       <!-- Keyboard Shortcuts Modal -->
-      <div :show="shortcutsOpen()" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" class="flex fixed inset-0 z-50 items-center justify-center px-4 bg-black/50 backdrop-blur-sm" @click.self="shortcutsOpen.set(false)">
-        <div class="p-5 max-w-md w-full bg-panel border border-line rounded-panel shadow-2xl">
+      <div :show="shortcutsOpen()" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" class="flex fixed inset-0 z-50 items-center justify-center px-4 bg-black/50 backdrop-blur-sm ihq-backdrop-fade" @click.self="shortcutsOpen.set(false)">
+        <div class="p-5 max-w-md w-full bg-panel border border-line rounded-panel shadow-2xl ihq-modal-pop">
           <div class="flex items-center justify-between mb-3">
             <h2 class="font-semibold text-fg-strong text-sm">Shortcuts</h2>
             <button type="button" @click="shortcutsOpen.set(false)" class="px-1.5 py-0.5 font-mono text-[10px] text-fg-muted bg-surface border border-line rounded">ESC</button>
@@ -727,11 +801,14 @@ useEventListener('keydown', (e: KeyboardEvent) => {
       <!-- Global Toast Stack -->
       <div class="flex bottom-16 fixed right-4 z-50 lg:bottom-4 flex-col gap-2 pointer-events-none">
         <template :for="t in toasts()" :key="t.id">
-          <div class="px-3.5 py-2 font-mono text-fg-strong text-xs bg-panel border border-line rounded-control shadow-lg" :text="t.text"></div>
+          <div class="flex gap-2 items-center px-3.5 py-2 font-mono text-fg-strong text-xs bg-panel border border-line rounded-control shadow-lg ihq-toast-enter">
+            <span class="shrink-0 h-1.5 w-1.5 bg-success rounded-full"></span>
+            <span :text="t.text"></span>
+          </div>
         </template>
       </div>
 
-      <main id="main" class="flex-1 pb-20 px-4 py-3.5 sm:px-5 lg:pb-6 w-full">
+      <main id="main" class="flex-1 pb-24 px-4 py-3.5 sm:px-5 lg:pb-14 w-full">
         @yield('content')
       </main>
 

@@ -47,6 +47,30 @@ const uptimePct = ((snap.totals.running / totalCount) * 100).toFixed(1)
 const budgetCapUsd = Math.max(1, Number(budget.monthlyBudgetUsd || 1000))
 const budgetPct = Math.min(100, Math.round((snap.totals.projectedSpendCents / 100 / budgetCapUsd) * 100))
 const postureSegments = Math.max(1, Math.min(5, Math.round(snap.totals.postureScore / 20)))
+const overviewSeedJson = JSON.stringify({
+  resources: snap.resources.map(r => ({
+    id: r.id,
+    name: r.name,
+    provider: r.provider,
+    kind: r.kind,
+    status: r.status,
+    region: r.region,
+    city: r.city,
+    ipv4: r.ipv4,
+    instanceType: r.instanceType,
+    diskGb: r.diskGb,
+    vcpus: r.vcpus,
+    memoryGb: r.memoryGb,
+    cpuPct: r.cpuPct,
+    memPct: r.memPct,
+    cpuHistory: r.cpuHistory,
+    monthlyCents: r.monthlyCents,
+    sshCommand: r.sshCommand,
+    consoleUrl: r.consoleUrl,
+  })),
+  alerts: snap.alerts,
+  posture: snap.posture,
+}).replace(/</g, '\\u003c')
 </script>
 
 <script client>
@@ -206,6 +230,22 @@ onMount(() => {
     searchQuery.set(q)
   if (ins)
     inspectedId.set(ins)
+
+  try {
+    const seedEl = (globalThis as any).document?.getElementById?.('ihq-overview-seed')
+    const seedTxt = seedEl?.getAttribute?.('data-seed')
+    if (seedTxt) {
+      const seed = JSON.parse(seedTxt)
+      if (Array.isArray(seed.resources) && seed.resources.length > 0)
+        resources.set(seed.resources)
+      if (Array.isArray(seed.alerts))
+        alerts.set(seed.alerts)
+      if (Array.isArray(seed.posture))
+        postureFindings.set(seed.posture)
+      return
+    }
+  }
+  catch {}
   void fetchOverview()
 })
 
@@ -294,9 +334,10 @@ function compareHrefFor(node: any): string {
 </script>
 
 @section('content')
+<div id="ihq-overview-seed" hidden style="display:none" data-seed="{{ overviewSeedJson }}"></div>
 <div class="flex flex-col gap-3.5">
   <!-- Balanced 4-Up KPI Strip (right half filled with crisp micro-visuals, zero dead space!) -->
-  <div class="grid gap-3 grid-cols-2 lg:grid-cols-4">
+  <div class="grid gap-3 grid-cols-2 lg:grid-cols-4 select-none">
     <!-- KPI 1: Fleet + 3-Cloud Proportion Bar -->
     <div class="flex gap-3 items-center justify-between p-3.5 bg-panel border border-line rounded-panel">
       <div class="min-w-0">
@@ -427,8 +468,8 @@ function compareHrefFor(node: any): string {
     </div>
 
     <div class="overflow-x-auto">
-      <table class="w-full text-left text-xs">
-        <thead class="text-[10px] text-fg-muted tracking-[0.06em] uppercase bg-surface/60 border-b border-line">
+      <table class="w-full text-left text-xs table-fixed">
+        <thead class="text-[10px] text-fg-muted tracking-[0.06em] uppercase bg-surface/60 border-b border-line select-none">
           <tr>
             <th class="px-4 py-2 w-[32%] hover:text-fg-strong cursor-pointer" @click="toggleSort('name')">Resource</th>
             <th class="px-3 py-2 w-[11%] hover:text-fg-strong cursor-pointer" @click="toggleSort('provider')">Cloud</th>
@@ -441,20 +482,21 @@ function compareHrefFor(node: any): string {
         <tbody class="divide-line divide-y">
           @foreach(rows as r, idx)
             <tr
+              @if(idx >= 8) style="display: none" @endif
               @click="inspectNode('{{ r.id }}')"
               :show="({{ idx }} < visibleLimit()) && (providerFilter() === 'all' || providerFilter() === '{{ r.provider }}') && matchesKindGroup('{{ r.kind }}', kindGroup()) && (regionFilter() === 'all' || regionFilter() === '{{ r.region }}') && (statusFilter() === 'all' || statusFilter() === '{{ r.status }}') && (!searchQuery().trim() || '{{ r.name }} {{ r.provider }} {{ r.kind }} {{ r.region }} {{ r.city }} {{ r.ipv4 }} {{ r.instanceType }}'.toLowerCase().includes(searchQuery().trim().toLowerCase()))"
               class="hover:bg-surface/60 transition-colors cursor-pointer group"
               :class="inspectedId() === '{{ r.id }}' ? 'bg-accent-soft/40' : ''"
             >
               <td class="px-4" :class="compactMode() ? 'py-1.5' : 'py-2'">
-                <div class="flex gap-2 items-center min-w-0">
+                <div class="flex relative gap-2 items-center pr-12 min-w-0">
                   <span class="h-1.5 w-1.5 rounded-full shrink-0 {{ r.status === 'running' ? 'bg-success' : r.status === 'degraded' ? 'bg-danger' : 'bg-fg-subtle' }}"></span>
                   <span class="font-medium text-fg-strong truncate">{{ r.name }}</span>
                   @if(r.sshCommand)
                     <button
                       type="button"
                       @click="copyConnectCommand('{{ r.connectCmd }}', '{{ r.id }}', $event)"
-                      class="hidden group-hover:inline-flex shrink-0 ml-auto px-1.5 py-0.5 font-mono text-[10px] text-fg-muted hover:text-fg-strong bg-panel border border-line rounded"
+                      class="inline-flex absolute right-0 px-1.5 py-0.5 font-mono text-[10px] text-fg-muted hover:text-fg-strong bg-panel border border-line rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none group-hover:pointer-events-auto"
                       :text="copiedId() === '{{ r.id }}' ? '✓ Copied' : 'SSH'"
                     >SSH</button>
                   @endif
@@ -511,7 +553,7 @@ function compareHrefFor(node: any): string {
         <h2 class="font-semibold text-fg-strong text-sm">Regions</h2>
         <span class="font-mono text-[11px] text-fg-muted">{{ uniqueRegionsCount }} active · click pin to filter</span>
       </div>
-      <div @click="onMapClick($event)" class="p-2 bg-surface/50 border border-line rounded-control">
+      <div @click="onMapClick($event)" class="aspect-[960/352] p-2 bg-surface/50 border border-line rounded-control">
         {!! worldMapSvg !!}
       </div>
     </div>
@@ -520,7 +562,7 @@ function compareHrefFor(node: any): string {
         <h2 class="font-semibold text-fg-strong text-sm">Daily Spend</h2>
         <a href="/dashboard/spend" class="font-medium text-accent text-xs hover:underline">Breakdown &rarr;</a>
       </div>
-      <div class="p-2 bg-surface/50 border border-line rounded-control">
+      <div class="aspect-[720/230] p-2 bg-surface/50 border border-line rounded-control">
         {!! dailySpendSvg !!}
       </div>
       <div class="grid gap-2 grid-cols-3 mt-2.5 tabular-nums text-xs">
@@ -547,7 +589,7 @@ function compareHrefFor(node: any): string {
         <h2 class="font-semibold text-fg-strong text-sm">CPU Telemetry</h2>
         <span class="font-mono text-[11px] text-fg-muted">24h · 80% threshold</span>
       </div>
-      <div class="p-2 bg-surface/50 border border-line rounded-control">
+      <div class="aspect-[720/220] p-2 bg-surface/50 border border-line rounded-control">
         {!! telemetrySvg !!}
       </div>
     </div>
@@ -557,6 +599,25 @@ function compareHrefFor(node: any): string {
         <span class="px-2 py-0.5 font-mono tabular-nums text-[11px] text-fg-muted bg-surface rounded-pill" :text="`${openAlertsCount()} open`">{{ snap.totals.openAlerts }} open</span>
       </div>
       <div class="flex flex-col gap-1.5">
+        <div :show="alerts().length === 0" class="flex flex-col gap-1.5">
+          @foreach(snap.alerts as a)
+            <div class="flex gap-3 items-start justify-between p-2.5 bg-surface/60 rounded-control">
+              <div class="min-w-0">
+                <div class="flex gap-1.5 items-center">
+                  <span class="shrink-0 h-1.5 w-1.5 rounded-full {{ a.severity === 'critical' ? 'bg-danger' : 'bg-accent-solid' }}"></span>
+                  <span class="font-medium text-fg-strong text-xs truncate">{{ a.title }}</span>
+                </div>
+                <p class="mt-0.5 pl-3 font-mono text-[10px] text-fg-muted">{{ a.provider.toUpperCase() }} · {{ a.resourceName || '' }} · {{ a.status }}</p>
+              </div>
+              @if(a.status !== 'resolved')
+                <div class="flex gap-1 shrink-0">
+                  <span class="px-2 py-0.5 text-[11px] text-fg-muted bg-panel border border-line rounded">Ack</span>
+                  <span class="px-2 py-0.5 font-medium text-[11px] text-accent-ink bg-accent-solid rounded">Resolve</span>
+                </div>
+              @endif
+            </div>
+          @endforeach
+        </div>
         <template :for="a in alerts()" :key="a.id">
           <div class="flex gap-3 items-start justify-between p-2.5 bg-surface/60 rounded-control">
             <div class="min-w-0">

@@ -1,8 +1,15 @@
 @extends('layouts/dashboard')
 
 <script server>
+import { getTeamJobsOverview } from '../../../app/Jobs/JobDispatcher'
+
 const pageTitle = 'Background Jobs & Dead-Letter Queue'
 const navActive = '/dashboard/jobs'
+const initialJobs = getTeamJobsOverview('team-default')
+const jobsSeedJson = JSON.stringify({
+  jobs: initialJobs.jobs || [],
+  counts: initialJobs.counts || { queued: 0, running: 0, completed: 0, dlq: 0 },
+}).replace(/</g, '\\u003c')
 </script>
 
 <script client>
@@ -35,11 +42,22 @@ async function retryJob(id: string) {
 }
 
 onMount(() => {
+  try {
+    const raw = (globalThis as any).document?.getElementById?.('ihq-jobs-seed')?.getAttribute?.('data-seed')
+    if (raw) {
+      const seed = JSON.parse(raw)
+      jobs.set(seed.jobs || [])
+      counts.set(seed.counts || { queued: 0, running: 0, completed: 0, dlq: 0 })
+      return
+    }
+  }
+  catch {}
   loadJobs()
 })
 </script>
 
 @section('content')
+<div id="ihq-jobs-seed" hidden style="display:none" data-seed="{{ jobsSeedJson }}"></div>
 <div class="flex flex-col gap-6">
   <div class="flex flex-wrap gap-4 items-end justify-between">
     <button type="button" @click="loadJobs()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Refresh Queues</button>

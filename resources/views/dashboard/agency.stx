@@ -1,8 +1,16 @@
 @extends('layouts/dashboard')
 
 <script server>
+import { getFleetSnapshot } from '../../../app/Services/InfraInventoryService'
+
 const pageTitle = 'Agency & MSP Multi-Client Portal'
 const navActive = '/dashboard/agency'
+const agencySnap = await getFleetSnapshot()
+const agencySeedJson = JSON.stringify({
+  baseCloudUsd: Math.max(50, Math.round((agencySnap.totals.projectedSpendCents || 42000) / 100)),
+  markupPct: 25,
+  retainerUsd: 500,
+}).replace(/</g, '\\u003c')
 </script>
 
 <script client>
@@ -15,6 +23,7 @@ const clientTotalUsd = derived(() => baseCloudUsd() + markupUsd() + retainerUsd(
 </script>
 
 @section('content')
+<div id="ihq-agency-seed" hidden style="display:none" data-seed="{{ agencySeedJson }}"></div>
 <div class="flex flex-col gap-8">
 
   <div class="grid gap-6 grid-cols-1 lg:grid-cols-2">

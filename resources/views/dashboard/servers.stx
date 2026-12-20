@@ -6,10 +6,29 @@ import { getForgeInventory } from '../../../app/Services/ForgeServerService'
 const pageTitle = 'Servers, Sites, Daemons & Databases (Forge)'
 const navActive = '/dashboard/servers'
 const initialForge = getForgeInventory()
+const serversSeedJson = JSON.stringify({
+  servers: initialForge.servers,
+  sites: initialForge.sites,
+  daemons: initialForge.daemons,
+  cronJobs: initialForge.cronJobs,
+  databases: initialForge.databases,
+  backups: initialForge.backups,
+  recipes: initialForge.recipes,
+}).replace(/</g, '\\u003c')
 </script>
 
 <script client>
 const servers = state<any[]>([])
+const activeTab = state<'fleet' | 'sites' | 'security'>('fleet')
+function selectServerTab(tab: 'fleet' | 'sites' | 'security') {
+  activeTab.set(tab)
+  try {
+    const u = new URL((globalThis as any).location.href)
+    u.searchParams.set('tab', tab)
+    ;(globalThis as any).history?.replaceState?.({}, '', u.toString())
+  }
+  catch {}
+}
 const sites = state<any[]>([])
 const daemons = state<any[]>([])
 const cronJobs = state<any[]>([])
@@ -18,6 +37,35 @@ const backups = state<any[]>([])
 const recipes = state<any[]>([])
 const notice = state('')
 const generatedScript = state('')
+const provisioningBusy = state(false)
+const provisioningStage = state(0)
+const provisioningLabel = state('')
+
+function emitToast(text: string) {
+  try {
+    ;(globalThis as any).window?.dispatchEvent?.(new CustomEvent('ihq:toast', { detail: { text } }))
+  }
+  catch {}
+}
+
+function waitMs(ms: number) {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+const estimatedMonthlyUsd = derived(() => {
+  const v = Math.max(1, Number(srvVcpus()) || 4)
+  const r = Math.max(2, Number(srvRam()) || 16)
+  const p = srvProvider()
+  if (p === 'hetzner')
+    return Math.round(v * 2.2 + r * 0.75)
+  if (p === 'aws')
+    return Math.round(v * 14 + r * 3.5)
+  if (p === 'gcp')
+    return Math.round(v * 12 + r * 3.1)
+  if (p === 'digitalocean')
+    return Math.round(v * 8 + r * 2.2)
+  return 0
+})
 
 // Provision server form
 const srvName = state('')
@@ -37,6 +85,53 @@ const remoteCmd = state('buddy doctor')
 const remoteOutput = state('')
 const meshPeers = state<any[]>([])
 const broadcastPlan = state<any>(null)
+const pantryDriftReport = state<any>(null)
+const sshRecordings = state<any[]>([])
+const firewallDrift = state<any>(null)
+
+async function runPantryFleetDriftAudit() {
+  const payload = servers().map(s => ({ id: s.id, name: s.name, installed: { php: '8.3.0', bun: '1.3.10', postgresql: '17.4' } }))
+  const res = await apiFetch('/api/pantry/drift-audit', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ servers: payload.length ? payload : [{ id: 'srv-1', name: 'web-01', installed: { php: '8.2.0', bun: '1.3.10' } }] }),
+  })
+  if (res.ok)
+    pantryDriftReport.set(await res.json())
+}
+
+async function runBackupDrillPlan() {
+  const res = await apiFetch('/api/backups/drill-plan', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ engine: dbEngine(), dbName: dbName() || 'production', bucket: 'infrahq-backups' }),
+  })
+  if (res.ok) {
+    const data = await res.json()
+    generatedScript.set(`${data.backupScript}\n\n# === Weekly Restore Verification Drill ===\n${data.restoreVerificationScript}`)
+  }
+}
+
+async function loadSshAuditRecordings() {
+  const res = await fetch('/api/ssh/recordings')
+  if (res.ok)
+    sshRecordings.set((await res.json()).recordings || [])
+}
+
+async function runFirewallDriftDiff() {
+  const res = await apiFetch('/api/security/firewall-drift', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      serverName: targetServerId(),
+      provider: 'hetzner',
+      desiredPorts: [22, 80, 443, 51820],
+      liveOpenRules: [{ port: 22, cidr: '0.0.0.0/0' }, { port: 80, cidr: '0.0.0.0/0' }, { port: 443, cidr: '0.0.0.0/0' }, { port: 5432, cidr: '0.0.0.0/0' }],
+    }),
+  })
+  if (res.ok)
+    firewallDrift.set(await res.json())
+}
 
 async function loadMeshPeers() {
   const res = await fetch('/api/mesh')
@@ -106,25 +201,42 @@ async function refreshForge() {
 }
 
 async function handleProvisionServer() {
-  if (!srvName().trim())
+  if (!srvName().trim() || provisioningBusy())
     return
-  const res = await apiFetch('/api/servers', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      name: srvName().trim(),
-      provider: srvProvider(),
-      region: srvRegion().trim(),
-      vcpus: srvVcpus(),
-      memoryGb: srvRam(),
-    }),
-  })
-  const body = await res.json()
-  if (body.ok) {
-    srvName.set('')
-    generatedScript.set(body.data.hardeningScript || '')
-    notice.set(`Provisioned ${body.data.server.name} (${body.data.server.provider.toUpperCase()} ${body.data.server.ipv4}) · Est $${(body.data.server.monthlyCents / 100).toFixed(0)}/mo`)
-    await refreshForge()
+  const host = srvName().trim()
+  provisioningBusy.set(true)
+  provisioningLabel.set(`Provisioning ${host} (${srvProvider().toUpperCase()} ${srvRegion()})`)
+  provisioningStage.set(1)
+  try {
+    const reqPromise = apiFetch('/api/servers', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: host,
+        provider: srvProvider(),
+        region: srvRegion().trim(),
+        vcpus: srvVcpus(),
+        memoryGb: srvRam(),
+      }),
+    }).then(r => r.json())
+    await waitMs(110)
+    provisioningStage.set(2)
+    await waitMs(110)
+    provisioningStage.set(3)
+    const body = await reqPromise
+    await waitMs(100)
+    provisioningStage.set(4)
+    if (body.ok) {
+      srvName.set('')
+      generatedScript.set(body.data.hardeningScript || '')
+      const msg = `Provisioned ${body.data.server.name} (${body.data.server.provider.toUpperCase()} ${body.data.server.ipv4}) · Est $${(body.data.server.monthlyCents / 100).toFixed(0)}/mo`
+      notice.set(msg)
+      emitToast(msg)
+      await refreshForge()
+    }
+  }
+  finally {
+    provisioningBusy.set(false)
   }
 }
 
@@ -201,23 +313,147 @@ async function handleRunRemoteCmd() {
   remoteOutput.set(body.ok ? body.receipt.output : (body.error || 'Command rejected'))
 }
 
+async function handleProvisionPantryStack(framework: string) {
+  if (provisioningBusy())
+    return
+  const hostName = srvName().trim() || `${framework}-prod-${Date.now().toString(36).slice(-3)}`
+  provisioningBusy.set(true)
+  provisioningLabel.set(`1-Click Pantry ${framework.toUpperCase()} -> ${hostName}`)
+  provisioningStage.set(1)
+  try {
+    const reqPromise = apiFetch('/api/stacks/provision', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        framework,
+        name: hostName,
+        domain: `${hostName}.infrahq.app`,
+        provider: srvProvider(),
+        region: srvRegion(),
+        vcpus: srvVcpus(),
+        memoryGb: srvRam(),
+      }),
+    }).then(r => r.json())
+    await waitMs(110)
+    provisioningStage.set(2)
+    await waitMs(110)
+    provisioningStage.set(3)
+    const body = await reqPromise
+    await waitMs(100)
+    provisioningStage.set(4)
+    if (body.ok && body.data) {
+      generatedScript.set([
+        `# === Pantry deps.yaml (${framework.toUpperCase()}) ===`,
+        body.data.depsYaml,
+        `# === Zero-Downtime Atomic Deploy Script ===`,
+        body.data.atomicDeployScript,
+      ].join('\n\n'))
+      const msg = `Provisioned Pantry ${framework} stack (${body.data.server.name} + ${body.data.daemons.length} daemons + ${body.data.crons.length} crons)`
+      notice.set(msg)
+      emitToast(msg)
+      await refreshForge()
+    }
+  }
+  finally {
+    provisioningBusy.set(false)
+  }
+}
+
 onMount(() => {
+  try {
+    const qTab = new URL((globalThis as any).location.href).searchParams.get('tab')
+    if (qTab === 'fleet' || qTab === 'sites' || qTab === 'security')
+      activeTab.set(qTab)
+  }
+  catch {}
+  try {
+    const raw = (globalThis as any).document?.getElementById?.('ihq-servers-seed')?.getAttribute?.('data-seed')
+    if (raw) {
+      const seed = JSON.parse(raw)
+      servers.set(seed.servers || [])
+      sites.set(seed.sites || [])
+      daemons.set(seed.daemons || [])
+      cronJobs.set(seed.cronJobs || [])
+      databases.set(seed.databases || [])
+      backups.set(seed.backups || [])
+      recipes.set(seed.recipes || [])
+      loadMeshPeers()
+      return
+    }
+  }
+  catch {}
   refreshForge()
   loadMeshPeers()
 })
 </script>
 
 @section('content')
-<div class="flex flex-col gap-8">
-  <div class="flex flex-wrap gap-4 items-end justify-between">
-    <span class="px-2.5 py-1 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">{{ initialForge.servers.length }} servers · {{ initialForge.sites.length }} sites · {{ initialForge.databases.length }} databases</span>
+<div id="ihq-servers-seed" hidden style="display:none" data-seed="{{ serversSeedJson }}"></div>
+<div class="flex flex-col gap-5">
+  <div class="flex flex-wrap gap-3 items-center justify-between">
+    <div role="tablist" aria-label="Server views" class="inline-flex flex-wrap gap-1 p-1 bg-surface/90 border border-line rounded-control select-none">
+      <button type="button" role="tab" :aria-selected="activeTab() === 'fleet' ? 'true' : 'false'" @click="selectServerTab('fleet')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'fleet' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">Servers</button>
+      <button type="button" role="tab" :aria-selected="activeTab() === 'sites' ? 'true' : 'false'" @click="selectServerTab('sites')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'sites' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">Sites, Workers &amp; Data</button>
+      <button type="button" role="tab" :aria-selected="activeTab() === 'security' ? 'true' : 'false'" @click="selectServerTab('security')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'security' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">Access, Drift &amp; Recipes</button>
+    </div>
+    <span class="px-2.5 py-1 font-mono tabular-nums text-fg-muted text-xs bg-surface border border-line rounded-control" :text="`${servers().length || {{ initialForge.servers.length }}} servers · ${sites().length || {{ initialForge.sites.length }}} sites · ${databases().length || {{ initialForge.databases.length }}} databases`">{{ initialForge.servers.length }} servers · {{ initialForge.sites.length }} sites · {{ initialForge.databases.length }} databases</span>
   </div>
 
-  <div :show="notice() !== ''" class="px-4 py-2.5 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
+  <div :show="activeTab() === 'fleet'" class="flex flex-wrap gap-1.5 items-center select-none ihq-tab-panel">
+    <span class="mr-1 font-mono text-[10px] text-fg-muted tracking-[0.06em] uppercase">Pantry Quick Stack</span>
+    <button type="button" :disabled="provisioningBusy()" @click="handleProvisionPantryStack('laravel')" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control ihq-btn">Laravel</button>
+    <button type="button" :disabled="provisioningBusy()" @click="handleProvisionPantryStack('wordpress')" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control ihq-btn">WordPress</button>
+    <button type="button" :disabled="provisioningBusy()" @click="handleProvisionPantryStack('rails')" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control ihq-btn">Rails 8</button>
+    <button type="button" :disabled="provisioningBusy()" @click="handleProvisionPantryStack('stacks')" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control ihq-btn">Stacks</button>
+    <button type="button" :disabled="provisioningBusy()" @click="handleProvisionPantryStack('nextjs')" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control ihq-btn">Next.js</button>
+    <button type="button" :disabled="provisioningBusy()" @click="handleProvisionPantryStack('fastapi')" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control ihq-btn">FastAPI</button>
+    <button type="button" :disabled="provisioningBusy()" @click="handleProvisionPantryStack('go')" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control ihq-btn">Go</button>
+  </div>
 
-  <div class="grid gap-6 grid-cols-1 lg:grid-cols-12">
+  <!-- Live Animated Provisioning Stepper (GPU scaleX progress bar, appears smoothly on provision) -->
+  <div :show="provisioningStage() > 0" class="p-3.5 bg-panel border border-line rounded-panel ihq-step-reveal">
+    <div class="flex flex-wrap gap-2 items-center justify-between mb-2">
+      <span class="inline-flex gap-2 items-center font-medium text-fg-strong text-xs">
+        <span class="h-2 w-2 rounded-full" :class="provisioningBusy() ? 'bg-accent-solid ihq-pulse-live' : 'bg-success'"></span>
+        <span :text="provisioningLabel()"></span>
+      </span>
+      <span class="font-mono text-[11px]" :class="provisioningBusy() ? 'text-accent' : 'text-success'" :text="provisioningBusy() ? 'Provisioning...' : 'Ready'"></span>
+    </div>
+    <div class="overflow-hidden mb-2.5 h-1.5 w-full bg-surface rounded-pill">
+      <div
+        class="h-full origin-left bg-success rounded-pill transition-transform duration-300"
+        :class="provisioningBusy() ? 'ihq-shimmer-bar' : ''"
+        :style="`transform: scaleX(${provisioningStage() / 4})`"
+      ></div>
+    </div>
+    <div class="grid gap-2 grid-cols-2 sm:grid-cols-4 font-mono text-[11px]">
+      <div class="flex gap-1.5 items-center" :class="provisioningStage() >= 1 ? 'text-fg-strong' : 'text-fg-muted'">
+        <span class="h-1.5 w-1.5 rounded-full" :class="provisioningStage() >= 1 ? 'bg-success' : 'bg-line'"></span>
+        <span>1. BYOC Spec</span>
+      </div>
+      <div class="flex gap-1.5 items-center" :class="provisioningStage() >= 2 ? 'text-fg-strong' : 'text-fg-muted'">
+        <span class="h-1.5 w-1.5 rounded-full" :class="provisioningStage() >= 2 ? 'bg-success' : 'bg-line'"></span>
+        <span>2. Pantry Runtime</span>
+      </div>
+      <div class="flex gap-1.5 items-center" :class="provisioningStage() >= 3 ? 'text-fg-strong' : 'text-fg-muted'">
+        <span class="h-1.5 w-1.5 rounded-full" :class="provisioningStage() >= 3 ? 'bg-success' : 'bg-line'"></span>
+        <span>3. CIS / UFW Hardening</span>
+      </div>
+      <div class="flex gap-1.5 items-center" :class="provisioningStage() >= 4 ? 'text-fg-strong' : 'text-fg-muted'">
+        <span class="h-1.5 w-1.5 rounded-full" :class="provisioningStage() >= 4 ? 'bg-success' : 'bg-line'"></span>
+        <span>4. rpx &amp; Ready</span>
+      </div>
+    </div>
+  </div>
+
+  <div :show="notice() !== ''" role="status" aria-live="polite" class="px-4 py-2.5 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control ihq-step-reveal" :text="notice()"></div>
+
+  <div :show="activeTab() === 'fleet'" class="grid gap-6 grid-cols-1 lg:grid-cols-12 ihq-tab-panel">
     <div class="lg:col-span-5 p-5 bg-panel border border-line rounded-panel">
-      <h2 class="mb-3 font-semibold text-fg-strong text-sm">1-Click BYOC Server Provisioner</h2>
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="font-semibold text-fg-strong text-sm">Provision Server</h2>
+        <span class="px-2 py-0.5 font-mono tabular-nums text-[11px] text-fg-muted bg-surface border border-line rounded-pill" :text="estimatedMonthlyUsd() === 0 ? 'BYOC $0/mo' : `Est. ~$${estimatedMonthlyUsd()}/mo`">Est. ~$21/mo</span>
+      </div>
       <div class="flex flex-col gap-3">
         <input type="text" placeholder="Server hostname (e.g. prod-eu-worker-2)" :value="srvName()" @input="srvName.set($event.target.value)" class="px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control" />
         <div class="grid gap-2 grid-cols-2">
@@ -240,13 +476,13 @@ onMount(() => {
             <input type="number" min="2" max="256" :value="srvRam()" @input="srvRam.set(Number($event.target.value) || 16)" class="px-3 py-1.5 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
           </div>
         </div>
-        <button type="button" @click="handleProvisionServer()" class="px-4 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Provision Hardened Server</button>
+        <button type="button" :disabled="provisioningBusy()" @click="handleProvisionServer()" class="px-4 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control ihq-btn" :text="provisioningBusy() ? 'Provisioning...' : 'Provision Hardened Server'">Provision Hardened Server</button>
       </div>
 
       <div class="mt-5 pt-4 border-line border-t">
         <h3 class="mb-2 font-semibold text-fg-strong text-xs tracking-wider uppercase">Safe Remote CLI Runner</h3>
         <div class="flex gap-2">
-          <input type="text" :value="remoteCmd()" @input="remoteCmd.set($event.target.value)" placeholder="buddy doctor | buddy migrate --diff | uptime" class="flex-1 px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          <input type="text" :value="remoteCmd()" @input="remoteCmd.set($event.target.value)" placeholder="pantry services | php artisan optimize | wp cache flush | bin/rails about" class="flex-1 px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
           <button type="button" @click="handleRunRemoteCmd()" class="px-3 py-1.5 font-semibold text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Run</button>
         </div>
         <pre :show="remoteOutput() !== ''" class="overflow-x-auto mt-2 p-3 font-mono text-[11px] text-fg-strong bg-surface border border-line rounded-control" :text="remoteOutput()"></pre>
@@ -257,7 +493,7 @@ onMount(() => {
       <h2 class="font-semibold text-fg-strong text-sm">Managed Fleet Servers</h2>
       <div class="flex flex-col gap-2.5">
         <template :for="srv in servers()" :key="srv.id">
-          <div @click="targetServerId.set(srv.id)" class="flex flex-wrap gap-3 items-center justify-between p-3.5 bg-surface/70 border rounded-control cursor-pointer" :class="targetServerId() === srv.id ? 'border-accent' : 'border-line'">
+          <div @click="targetServerId.set(srv.id)" class="flex flex-wrap gap-3 items-center justify-between p-3.5 bg-surface/70 border rounded-control cursor-pointer ihq-card-hover" :class="targetServerId() === srv.id ? 'border-accent bg-surface' : 'border-line hover:border-line-strong'">
             <div>
               <div class="flex gap-2 items-center">
                 <span class="px-2 py-0.5 font-mono text-[10px] uppercase bg-panel border border-line rounded-pill" :text="srv.provider"></span>
@@ -278,7 +514,7 @@ onMount(() => {
     </div>
   </div>
 
-  <div class="grid gap-6 grid-cols-1 lg:grid-cols-3">
+  <div :show="activeTab() === 'sites'" class="grid gap-6 grid-cols-1 lg:grid-cols-3 ihq-tab-panel">
     <div class="p-5 bg-panel border border-line rounded-panel">
       <h2 class="mb-3 font-semibold text-fg-strong text-sm">Sites &amp; Auto-SSL (rpx)</h2>
       <div class="flex gap-2 mb-3">
@@ -319,15 +555,15 @@ onMount(() => {
 
     <div class="p-5 bg-panel border border-line rounded-panel">
       <h2 class="mb-3 font-semibold text-fg-strong text-sm">Managed Databases &amp; Verified R2 Backups</h2>
-      <div class="flex gap-2 mb-3">
-        <input type="text" placeholder="orders-pg-eu" :value="dbName()" @input="dbName.set($event.target.value)" class="flex-1 px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control" />
-        <select :value="dbEngine()" @change="dbEngine.set($event.target.value)" class="px-2 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">
+      <div class="flex flex-wrap gap-2 mb-3">
+        <input type="text" placeholder="orders-pg-eu" :value="dbName()" @input="dbName.set($event.target.value)" class="flex-1 min-w-0 px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        <select :value="dbEngine()" @change="dbEngine.set($event.target.value)" class="shrink-0 px-2 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">
           <option value="postgres">Postgres</option>
           <option value="valkey">Valkey</option>
           <option value="mysql">MySQL</option>
           <option value="sqlite-litestream">SQLite+Litestream</option>
         </select>
-        <button type="button" @click="handleCreateDb()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Add</button>
+        <button type="button" @click="handleCreateDb()" class="shrink-0 px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control ihq-btn">Add</button>
       </div>
       <div class="flex flex-col gap-2">
         <template :for="db in databases()" :key="db.id || db.name">
@@ -346,10 +582,10 @@ onMount(() => {
     </div>
   </div>
 
-  <div class="p-5 bg-panel border border-line rounded-panel">
+  <div :show="activeTab() === 'security'" class="p-5 bg-panel border border-line rounded-panel ihq-tab-panel">
     <div class="flex flex-wrap gap-3 items-center justify-between mb-3">
       <div>
-        <h2 class="font-semibold text-fg-strong text-sm">Zero-Trust Ephemeral SSH CA, WireGuard Mesh &amp; Rolling Fleet Broadcast</h2>
+        <h2 class="font-semibold text-fg-strong text-sm">Access &amp; WireGuard Mesh</h2>
         <p class="mt-0.5 text-fg-muted text-xs">Mint 4-hour audited SSH certificates, connect multi-cloud nodes on 10.99.x.x WireGuard mesh, or download a client profile for HQ VPN.</p>
       </div>
       <div class="flex flex-wrap gap-2">
@@ -366,8 +602,30 @@ onMount(() => {
     </div>
   </div>
 
-  <div class="p-5 bg-panel border border-line rounded-panel">
-    <h2 class="mb-3 font-semibold text-fg-strong text-sm">Reusable Team Provisioning Recipes</h2>
+  <div :show="activeTab() === 'security'" class="p-5 bg-panel border border-line rounded-panel ihq-tab-panel">
+    <div class="flex flex-wrap gap-3 items-center justify-between mb-3">
+      <div>
+        <h2 class="font-semibold text-fg-strong text-sm">Runtime Drift, SSH Audit &amp; Firewall</h2>
+        <p class="mt-0.5 text-fg-muted text-xs">Audit PHP/Ruby/Bun versions across servers, generate encrypted DB restore drills, inspect SSH recordings, and flag exposed DB ports.</p>
+      </div>
+      <div class="flex flex-wrap gap-1.5">
+        <button type="button" @click="runPantryFleetDriftAudit()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Audit Pantry Drift</button>
+        <button type="button" @click="runBackupDrillPlan()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">DB Restore Drill</button>
+        <button type="button" @click="runFirewallDriftDiff()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Firewall Drift Diff</button>
+        <button type="button" @click="loadSshAuditRecordings()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">SSH .cast Logs</button>
+      </div>
+    </div>
+    <p :show="pantryDriftReport() !== null" class="mb-2 font-mono text-xs text-fg-strong" :text="`Scanned ${pantryDriftReport()?.scannedServers || 0} server(s) · ${pantryDriftReport()?.driftedCount || 0} drifted · ${pantryDriftReport()?.highSeverityCount || 0} high severity`"></p>
+    <pre :show="firewallDrift() !== null" class="overflow-x-auto mb-2 p-2.5 font-mono text-[11px] text-danger bg-danger/10 border border-danger/30 rounded-control" :text="firewallDrift()?.hardeningScript || ''"></pre>
+    <div :show="sshRecordings().length > 0" class="flex flex-col gap-1.5">
+      <template :for="rec in sshRecordings()" :key="rec.id">
+        <p class="px-2.5 py-1.5 font-mono text-[11px] text-fg-muted bg-surface border border-line rounded" :text="`${rec.id} · ${rec.serverId} · ${rec.actorEmail} · $ ${rec.command} (${rec.durationSec}s)`"></p>
+      </template>
+    </div>
+  </div>
+
+  <div :show="activeTab() === 'security'" class="p-5 bg-panel border border-line rounded-panel ihq-tab-panel">
+    <h2 class="mb-3 font-semibold text-fg-strong text-sm">Provisioning Recipes</h2>
     <div class="grid gap-3 grid-cols-1 md:grid-cols-2">
       <template :for="rec in recipes()" :key="rec.name">
         <div class="flex flex-col gap-2 justify-between p-4 bg-surface/70 border border-line rounded-control">

@@ -1,8 +1,16 @@
 @extends('layouts/dashboard')
 
 <script server>
+import { INFRA_PLAN_LIST } from '../../../app/Billing/limits'
+import { getWorkspaceBillingSnapshot } from '../../../app/Services/BillingService'
+
 const pageTitle = 'Billing, Quotas & Subscriptions'
 const navActive = '/dashboard/billing'
+const initialBilling = getWorkspaceBillingSnapshot('team-default')
+const billingSeedJson = JSON.stringify({
+  billing: initialBilling,
+  plans: INFRA_PLAN_LIST,
+}).replace(/</g, '\\u003c')
 </script>
 
 <script client>
@@ -51,11 +59,24 @@ async function upgradePlan(planId: string) {
 }
 
 onMount(() => {
+  try {
+    const raw = (globalThis as any).document?.getElementById?.('ihq-billing-seed')?.getAttribute?.('data-seed')
+    if (raw) {
+      const seed = JSON.parse(raw)
+      billing.set(seed.billing || null)
+      plans.set(seed.plans || [])
+      if (seed.billing?.subscription?.currency)
+        currency.set(seed.billing.subscription.currency)
+      return
+    }
+  }
+  catch {}
   loadBilling()
 })
 </script>
 
 @section('content')
+<div id="ihq-billing-seed" hidden style="display:none" data-seed="{{ billingSeedJson }}"></div>
 <div class="flex flex-col gap-6">
   <div class="flex flex-wrap gap-4 items-end justify-between">
     <select :value="currency()" @change="currency.set($event.target.value)" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control">
