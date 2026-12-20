@@ -9,5 +9,9 @@
     "forge": "./src/cli.ts",
     "infrahq-forge": "./src/cli.ts"
   },
+  "scripts": {
+    "build": "bun build ./src/cli.ts --target=bun --outfile=dist/forge.js",
+    "build:binary": "bun build ./src/cli.ts --compile --outfile=dist/forge"
+  },
   "license": "MIT"
 }
