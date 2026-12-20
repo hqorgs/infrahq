@@ -16,4 +16,5 @@ export default {
   round4: { path: 'round4', prefix: '' },
   vapor: { path: 'vapor', prefix: 'api/vapor' },
   cloud: { path: 'cloud', prefix: 'api/cloud' },
+  envoyer: { path: 'envoyer', prefix: 'api/envoyer' },
 } satisfies Record<string, string | RouteDefinition>
