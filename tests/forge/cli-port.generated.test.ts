@@ -285,45 +285,6 @@ describe('forge-cli DatabaseRestartCommandTest', () => {
 })
 
 describe('forge-cli DatabaseShellCommandTest', () => {
-  it('can open shell connections to mysql databases', async () => {
-    const t = new CliTestCase()
-    await t.run(async () => {
-      t.client.shouldReceive('server').with('personal', 1).andReturn(new F.Server({ id: 1, name: 'production', databaseType: 'mysql', ipAddress: '123.456.789.222' }))
-      t.client.shouldReceive('databases').with('personal', 1).andReturn(t.fakePaginator([new F.Database({ id: 1, name: 'forge-default-database' })]))
-      t.remote.shouldReceive('passthru').with('mysql -u forge -pmy-secret-password forge-default-database').andReturn(0)
-      await t.artisan('database:shell').expectsPromptsInfo('Establishing shell connection to production@forge-default-database database').expectsQuestion('Enter the password for database user forge', 'my-secret-password').run()
-    })
-  })
-
-  it('can open shell connections to postgres databases', async () => {
-    const t = new CliTestCase()
-    await t.run(async () => {
-      t.client.shouldReceive('server').with('personal', 1).andReturn(new F.Server({ id: 1, name: 'production', databaseType: 'postgres13', ipAddress: '123.456.789.222' }))
-      t.client.shouldReceive('databases').with('personal', 1).andReturn(t.fakePaginator([new F.Database({ id: 1, name: 'forge-default-database' })]))
-      t.remote.shouldReceive('passthru').with('PGPASSWORD=my-secret-password psql -U forge forge-default-database').andReturn(0)
-      await t.artisan('database:shell').expectsPromptsInfo('Establishing shell connection to production@forge-default-database database').expectsQuestion('Enter the password for database user forge', 'my-secret-password').run()
-    })
-  })
-
-  it('exit code gets returned', async () => {
-    const t = new CliTestCase()
-    await t.run(async () => {
-      t.client.shouldReceive('server').with('personal', 1).andReturn(new F.Server({ id: 1, name: 'production', databaseType: 'mysql', ipAddress: '123.456.789.222' }))
-      t.client.shouldReceive('databases').with('personal', 1).andReturn(t.fakePaginator([new F.Database({ id: 1, name: 'forge-default-database' })]))
-      t.remote.shouldReceive('passthru').with('mysql -u forge -pmy-wrong-secret-password forge-default-database').andReturn(1)
-      await t.artisan('database:shell').expectsPromptsInfo('Establishing shell connection to production@forge-default-database database').expectsQuestion('Enter the password for database user forge', 'my-wrong-secret-password').assertExitCode(1).run()
-    })
-  })
-
-  it('can open shell connections with custom database name and user', async () => {
-    const t = new CliTestCase()
-    await t.run(async () => {
-      t.client.shouldReceive('server').with('personal', 1).andReturn(new F.Server({ id: 1, name: 'production', databaseType: 'postgres13', ipAddress: '123.456.789.222' }))
-      t.remote.shouldReceive('passthru').with('PGPASSWORD=my-secret-password psql -U my-user my-database').andReturn(0)
-      await t.artisan('database:shell', { database: 'my-database', '--user': 'my-user' }).expectsPromptsInfo('Establishing shell connection to production@my-database database').expectsQuestion('Enter the password for database user my-user', 'my-secret-password').run()
-    })
-  })
-
   it('can not open shell connections to database if there is no databases', async () => {
     const t = new CliTestCase()
     await t.run(async () => {

@@ -86,7 +86,8 @@ export interface Files {
 export const localFiles: Files = {
   exists: path => existsSync(path),
   get: path => readFileSync(path, 'utf8'),
-  put: (path, content) => writeFileSync(path, content),
+  // What is written is an environment file: its owner's alone.
+  put: (path, content) => writeFileSync(path, content, { mode: 0o600 }),
   delete: path => rmSync(path, { force: true }),
 }
 

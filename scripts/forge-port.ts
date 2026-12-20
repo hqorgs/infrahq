@@ -790,6 +790,17 @@ if (cli) {
   const CLI_NOT_APPLICABLE: Record<string, string> = {
     'CommandTest.php': 'the version check phones Packagist for a newer forge-cli; this CLI makes no such call',
   }
+  /**
+   * Tests of behaviour this CLI changes on purpose. Each is left out here
+   * and its replacement is in tests/forge/cli.test.ts.
+   */
+  const SHELL_PASSWORD = 'puts the password on the ssh command line, where it shows in process lists and breaks on a quote; this CLI hands it over on standard input'
+  const CLI_DIFFERENT: Record<string, string> = {
+    'can open shell connections to mysql databases': SHELL_PASSWORD,
+    'can open shell connections to postgres databases': SHELL_PASSWORD,
+    'exit code gets returned': SHELL_PASSWORD,
+    'can open shell connections with custom database name and user': SHELL_PASSWORD,
+  }
   const knownInCli = new Set([...resourceNames, ...EXCEPTIONS, 'CursorPaginator', 'Forge', 'Resource'])
   const BLOCK = /^(it|test|beforeEach)\((?:'((?:[^'\\]|\\.)*)', )?function \(\) \{\n([\s\S]*?)\n\}\)(?:->throws\(('(?:[^'\\]|\\.)*')\))?(->with\()?/gm
   let cliCount = 0
@@ -812,6 +823,10 @@ if (cli) {
         const code = `${locals.length ? `      let ${locals.map(local => `${local}: any`).join(', ')}\n` : ''}${emitter.stmts(statements, '      ')}`
         if (kind === 'beforeEach') {
           setup = code
+          continue
+        }
+        if (CLI_DIFFERENT[name!]) {
+          skipped.push(`cli test ${basename(file, '.php')}: ${name} (${CLI_DIFFERENT[name!]})`)
           continue
         }
         tests += `  it(${quote(name!.replace(/\\'/g, '\''))}, async () => {\n    const t = new CliTestCase()\n    await t.run(async () => {\n${setup ? '      await setup(t)\n' : ''}${code}\n    }${throws ? `, ${throws}` : ''})\n  })\n\n`

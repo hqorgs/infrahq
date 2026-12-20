@@ -6,7 +6,8 @@
 import type { CommandDefinition, Invocation } from './app'
 import { spawnSync } from 'node:child_process'
 import { userInfo } from 'node:os'
-import { basename } from 'node:path'
+import { basename, dirname, join } from 'node:path'
+import { shellWord } from './remote'
 import { abort, abortIf, PhpVersion } from './support'
 
 const EMPTY_LOGS = 'The requested logs could not be found or they are empty.'
@@ -103,8 +104,15 @@ export const commands: CommandDefinition[] = [
     async handle(command) {
       const { config, forge, io } = command.ctx
       const url = command.option('url')
-      if (url)
-        config.set('base', `${String(url).replace(/\/+$/, '').replace(/\/api\/forge$/, '')}/api/forge/`)
+      if (url) {
+        let parsed: URL | null = null
+        try {
+          parsed = new URL(String(url))
+        }
+        catch {}
+        abortIf(!parsed || !['http:', 'https:'].includes(parsed.protocol), 1, `"${url}" is not an address. Give it in full, such as https://infra.example.com.`)
+        config.set('base', `${parsed!.origin}${parsed!.pathname.replace(/\/+$/, '').replace(/\/api\/forge$/, '')}/api/forge/`)
+      }
       const token = command.option('token') ?? await io.password('Please enter your Forge API token')
       abortIf(!token, 1, 'An API token is required.')
       config.set('token', token)
@@ -119,7 +127,10 @@ export const commands: CommandDefinition[] = [
     signature: 'logout',
     description: 'Logout from InfraHQ',
     async handle(command) {
-      command.ctx.config.flush()
+      // The address stays: logging in again goes to the same InfraHQ, not to
+      // a default one that would be handed this instance's token.
+      for (const key of ['token', 'organization', 'server'])
+        command.ctx.config.forget(key)
       command.ctx.io.info('Logged out successfully')
     },
   },
@@ -345,9 +356,10 @@ export const commands: CommandDefinition[] = [
       const { forge, io, remote } = command.ctx
       const siteId = Number(await command.askForSite('Which site would you like to tinker with'))
       const site = await forge.organizationSite!(command.currentOrganization(), siteId)
+      abortIf(!site.phpVersion, 1, 'This site does not run PHP.')
       io.info('Establishing tinker connection')
       const directory = `/home/${site.user}/${site.name}${site.zeroDowntimeDeployments ? '/current' : ''}`
-      return remote.passthru(`cd ${directory} && ${PhpVersion.of(site.phpVersion).binary()} artisan tinker`)
+      return remote.passthru(`cd ${shellWord(directory)} && ${PhpVersion.of(site.phpVersion).binary()} artisan tinker`)
     },
   },
   {
@@ -441,7 +453,19 @@ export const commands: CommandDefinition[] = [
       io.info(`Establishing shell connection to ${server.name}@${database} database`)
       const password = await io.password(`Enter the password for database user ${user}`)
       abortIf(password === '', 1, 'Password can not be empty.')
-      return remote.passthru(engine === 'mysql' ? `mysql -u ${user} -p${password} ${database}` : `PGPASSWORD=${password} psql -U ${user} ${database}`)
+      // The password goes to the server on standard input, into a file only
+      // its owner can read, and from there into the client's environment. It
+      // is on no command line, here or there, where anyone listing processes
+      // would see it, and no character in it can change the command.
+      const [stored, lines] = await remote.exec('umask 077 && file=$(mktemp /tmp/forge-db.XXXXXXXX) && cat > "$file" && echo "$file"', password)
+      const file = lines.at(-1) ?? ''
+      abortIf(stored !== 0 || !/^\/tmp\/forge-db\.\w+$/.test(file), 1, 'Unable to hand the password to the server.')
+      const variable = engine === 'mysql' ? 'MYSQL_PWD' : 'PGPASSWORD'
+      const client = engine === 'mysql'
+        ? `mysql -u ${shellWord(user)} ${shellWord(String(database))}`
+        // Over TCP: a database user is not a Unix user, and the socket expects one.
+        : `psql -h 127.0.0.1 -U ${shellWord(user)} ${shellWord(String(database))}`
+      return remote.passthru(`${variable}="$(cat ${file})"; rm -f ${file}; export ${variable}; exec ${client}`)
     },
   },
   {
@@ -451,7 +475,8 @@ export const commands: CommandDefinition[] = [
       const server = await ensureDatabaseExists(command)
       const engine = databaseEngine(server.databaseType)
       abortIf(engine === null, 1, `Checking the status of [${server.databaseType}] databases is not supported.`)
-      await serviceIsRunning(command, engine!)
+      // The service is postgresql, not postgres.
+      await serviceIsRunning(command, engine === 'postgres' ? 'postgresql' : engine!)
       command.ctx.io.info('The database is up and running')
     },
   },
@@ -552,6 +577,7 @@ export const commands: CommandDefinition[] = [
       const server = await command.currentServer()
       let localName: string
       let publicKey: string
+      const given = key
       if (key) {
         [localName, publicKey] = keys.get(key)
       }
@@ -561,8 +587,11 @@ export const commands: CommandDefinition[] = [
       }
       io.info(`Adding key ${localName} with the name ${name} to server ${server.name}`)
       await forge.createSshKey!(command.currentOrganization(), server.id, { key: publicKey.trim(), name, username })
-      const privateKey = `${keys.keysPath()}/${basename(localName, '.pub')}`
+      // The private half sits beside the public key that was given, wherever that is.
+      const privateKey = given?.includes('/') ? join(dirname(given), basename(localName, '.pub')) : `${keys.keysPath()}/${basename(localName, '.pub')}`
       remote.resolvePrivateKeyUsing(() => privateKey)
+      // Checked as the user the key was added for.
+      remote.connectAs(username)
 
       await io.spin(async () => {
         // The key takes a moment to reach the server.
@@ -588,8 +617,9 @@ export const commands: CommandDefinition[] = [
       if (command.argument('server') !== null)
         await command.call('server:switch', { server: command.argument('server') })
       const key = command.option('key')
+      // A connection of its own, or one left open by an earlier command would answer for the key.
       if (key)
-        remote.resolvePrivateKeyUsing(() => String(key))
+        remote.resolvePrivateKeyUsing(() => String(key), { share: false })
       await io.spin(() => remote.ensureSshIsConfigured(), 'Establishing secure connection')
       io.info('SSH key based secure authentication is configured')
     },

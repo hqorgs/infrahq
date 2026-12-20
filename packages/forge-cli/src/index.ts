@@ -7,11 +7,11 @@
  *
  * Settings live in ~/.infrahq-forge/config.json, apart from the Forge CLI's
  * own, so both can be installed side by side. FORGE_API_TOKEN and
- * FORGE_API_BASE are read as the Forge CLI reads them.
+ * FORGE_API_BASE are read as the Forge CLI reads them; INFRAHQ_API_TOKEN is
+ * a token meant for InfraHQ alone.
  */
 import type { CliContext, ForgeClient } from './app'
 import type { CliIO } from './io'
-import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { DEFAULT_BASE_URL, FailedActionException, ForbiddenException, Forge, NotFoundException, ValidationException } from '../../sdk/src/forge/index'
@@ -19,7 +19,7 @@ import { Application } from './app'
 import { commands } from './commands'
 import { TerminalIO } from './io'
 import { KeyRepository, RemoteRepository } from './remote'
-import { abort, CliAbort, ConfigRepository, localFiles, systemClock } from './support'
+import { abort, abortIf, CliAbort, ConfigRepository, localFiles, systemClock } from './support'
 
 export { Application, Invocation, parseArguments, parseSignature, VERSION } from './app'
 export type { CliContext, CommandDefinition, ForgeClient, Parameters } from './app'
@@ -37,14 +37,49 @@ export function apiBase(config: ConfigRepository, env: Env): string {
   return `${(env.FORGE_API_BASE || config.get<string>('base') || DEFAULT_BASE_URL).replace(/\/+$/, '')}/`
 }
 
-/** The message a JSON error body carries, or the body itself. */
+/** The message a JSON error body carries, or the body itself, kept to a few lines. */
 function messageOf(body: string, fallback: string): string {
   try {
     return JSON.parse(body)?.message || fallback
   }
   catch {
-    return body || fallback
+    // A proxy's error page is HTML: say so rather than print it.
+    if (/^\s*</.test(body))
+      return fallback
+    return body.slice(0, 500) || fallback
   }
+}
+
+/** The token to send, and where it may go. */
+function tokenFor(config: ConfigRepository, env: Env): string | null {
+  const saved = config.get<string>('token')
+  if (saved)
+    return saved
+  if (env.INFRAHQ_API_TOKEN)
+    return env.INFRAHQ_API_TOKEN
+  if (env.FORGE_API_TOKEN) {
+    // A token in FORGE_API_TOKEN may well be a Laravel Forge token. It is
+    // only sent once an address has been chosen for it, never to a default.
+    abortIf(!env.FORGE_API_BASE && !config.get<string>('base'), 1, 'FORGE_API_TOKEN is set but no InfraHQ address is. Set FORGE_API_BASE (or run login --url), or give an InfraHQ token as INFRAHQ_API_TOKEN.')
+    return env.FORGE_API_TOKEN
+  }
+  return null
+}
+
+/** Why a request never got an answer: the name did not resolve, the connection was refused, the certificate was wrong. */
+function networkReason(error: Error, base: string): string | null {
+  const cause = (error as Error & { cause?: { code?: string, message?: string } }).cause
+  if (!cause && !/fetch failed|unable to connect|ECONNREFUSED|ENOTFOUND|certificate/i.test(error.message))
+    return null
+  const host = (() => {
+    try {
+      return new URL(base).host
+    }
+    catch {
+      return base
+    }
+  })()
+  return `Could not reach ${host}: ${cause?.code ?? cause?.message ?? error.message}.`
 }
 
 /**
@@ -55,10 +90,11 @@ function messageOf(body: string, fallback: string): string {
 export function authenticatedClient(client: any, config: ConfigRepository, env: Env): ForgeClient {
   return new Proxy({}, {
     get: (_, method: string) => async (...parameters: unknown[]) => {
-      const token = config.get<string>('token') ?? env.FORGE_API_TOKEN ?? null
+      const token = tokenFor(config, env)
       if (!token)
         abort(1, 'Please authenticate using the \'login\' command before proceeding.')
-      client.setApiKey(token, { baseUrl: apiBase(config, env) })
+      const base = apiBase(config, env)
+      client.setApiKey(token, { baseUrl: base })
       try {
         return await client[method](...parameters)
       }
@@ -73,7 +109,16 @@ export function authenticatedClient(client: any, config: ConfigRepository, env: 
         }
         if (error instanceof ForbiddenException || error instanceof FailedActionException)
           abort(1, messageOf(error.message, 'This action is not allowed.'))
-        throw error instanceof Error ? new Error(messageOf(error.message, 'The request failed.')) : error
+        const status = (error as { status?: number }).status
+        if (status === 401)
+          abort(1, 'Your API Token is invalid.')
+        if (error instanceof Error) {
+          const unreachable = networkReason(error, base)
+          if (unreachable)
+            abort(1, unreachable)
+          throw new Error(messageOf(error.message, status ? `The request failed with status ${status}.` : 'The request failed.'))
+        }
+        throw error
       }
     },
   }) as ForgeClient
@@ -91,8 +136,8 @@ export function createContext(options: ContextOptions = {}): CliContext {
   const env = options.env ?? process.env
   const home = options.home ?? env.FORGE_CLI_HOME ?? join(homedir(), '.infrahq-forge')
   const config = new ConfigRepository(join(home, 'config.json'))
+  // Made when ssh first needs it, so a command that never connects never writes.
   const sockets = join(home, 'sockets')
-  mkdirSync(sockets, { recursive: true, mode: 0o700 })
   return {
     io: options.io ?? new TerminalIO(),
     config,
