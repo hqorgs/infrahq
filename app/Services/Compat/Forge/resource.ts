@@ -8,11 +8,13 @@
  */
 import type { ForgeCall, ForgeHandler, ForgeItem, ForgeList } from './engine'
 import type { ForgeRow, ForgeScope } from './store'
-import { recordEvent, serverOf, siteOf } from './context'
+import type { ServerCtx } from './context'
+import { recordEvent, serverById, serverOf, siteOf } from './context'
 import { idParam, rowList } from './engine'
 import { decodeCursor, invalidField, notFound } from './http'
 import { on } from './registry'
-import { deleteRecord, findRecord, findRecordByName, insertRecord, listRecords, pageRecords, updateRecord } from './store'
+import { act, isLinked } from './remote'
+import { deleteRecord, findRecord, findRecordByName, insertRecord, listRecords, pageRecords, patchRecord, updateRecord } from './store'
 
 export interface Scoped {
   /** Where records of this resource live. */
@@ -53,6 +55,16 @@ export interface ResourceSpec {
   update?: (call: ForgeCall, row: ForgeRow, scoped: Scoped) => Draft
   /** Runs after a row is created. */
   created?: (call: ForgeCall, row: ForgeRow, scoped: Scoped) => void
+  /**
+   * What creating and removing one does on a linked server: each returns the
+   * script, or nothing when there is none to run. A resource created with the
+   * status `installed` reads `installing` until its script has run, and
+   * `failed` if it did not succeed.
+   */
+  remote?: {
+    created?: (call: ForgeCall, row: ForgeRow, server: ServerCtx) => (() => string) | undefined
+    removed?: (call: ForgeCall, row: ForgeRow, server: ServerCtx) => (() => string) | undefined
+  }
   /** Runs before a row is deleted. Throw to refuse. */
   removing?: (call: ForgeCall, row: ForgeRow, scoped: Scoped) => void
   /** Runs after a row is deleted. */
@@ -158,7 +170,7 @@ export function resource(spec: ResourceSpec): ResourceApi {
     })
     spec.created?.(call, row, scoped)
     if (spec.label && scoped.serverId)
-      recordEvent(call, scoped.serverId, `Creating ${spec.label}${row.name ? ` ${row.name}` : ''}.`, '', scoped.siteId)
+      announce(call, scoped, `Creating ${spec.label}${row.name ? ` ${row.name}` : ''}.`, row, spec.remote?.created, true)
     return item(call, row, scoped)
   }
 
@@ -182,7 +194,7 @@ export function resource(spec: ResourceSpec): ResourceApi {
     deleteRecord(row)
     spec.removed?.(call, row, scoped)
     if (spec.label && scoped.serverId)
-      recordEvent(call, scoped.serverId, `Removing ${spec.label}${row.name ? ` ${row.name}` : ''}.`, '', scoped.siteId)
+      announce(call, scoped, `Removing ${spec.label}${row.name ? ` ${row.name}` : ''}.`, row, spec.remote?.removed, false)
   }
 
   if (spec.ops.includes('l'))
@@ -197,6 +209,29 @@ export function resource(spec: ResourceSpec): ResourceApi {
     on(`DELETE ${route}/{${param}}`, remove)
 
   return { find, item, scoped: scopedOf }
+}
+
+/** Record the event, and on a linked server run what the resource says goes with it. */
+function announce(
+  call: ForgeCall,
+  scoped: Scoped,
+  description: string,
+  row: ForgeRow,
+  build: ((call: ForgeCall, row: ForgeRow, server: ServerCtx) => (() => string) | undefined) | undefined,
+  tracked: boolean,
+): void {
+  if (!build)
+    return recordEvent(call, scoped.serverId, description, '', scoped.siteId)
+  const server = serverById(call.org.teamId, scoped.serverId)
+  const script = isLinked(server) ? build(call, row, server) : undefined
+  const track = tracked && row.status === 'installed'
+  const handed = act(call, server, description, script && {
+    siteId: scoped.siteId,
+    script,
+    done: track ? result => void patchRecord(row.id, { status: result.ok ? 'installed' : 'failed' }) : undefined,
+  })
+  if (handed && track)
+    updateRecord(row, { status: 'installing' })
 }
 
 function withoutName(body: Record<string, any>): Record<string, any> {

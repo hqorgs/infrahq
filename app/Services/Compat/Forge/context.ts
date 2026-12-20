@@ -384,6 +384,19 @@ export function recordEvent(call: ForgeCall, serverId: number, description: stri
   })
 }
 
+/** A site as the scripts that run on its server take it. */
+export function remoteSite(site: SiteCtx): { domain: string, user: string, webDirectory: string, php: string | null } {
+  const data = site.row.data
+  const php = String(data.php_version ?? site.server.row.data.php_version ?? '').match(/^php(\d)(\d)$/)
+  const serves = data.type !== 'static-html' && data.type !== 'other' && data.type !== 'custom'
+  return {
+    domain: site.native.domain,
+    user: data.user || 'forge',
+    webDirectory: data.web_directory ?? '/public',
+    php: php && serves ? `${php[1]}.${php[2]}` : null,
+  }
+}
+
 export function scopeOfServer(server: ServerCtx): ForgeScope {
   return { serverId: server.id }
 }
