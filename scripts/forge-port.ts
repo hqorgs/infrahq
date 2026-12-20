@@ -1,7 +1,7 @@
 /**
  * Ports Laravel's Forge SDK (laravel/forge-sdk, MIT) to TypeScript.
  *
- *   bun scripts/forge-sdk-port.ts <path to a forge-sdk checkout>
+ *   bun scripts/forge-port.ts <forge-sdk checkout> [forge-cli checkout]
  *
  * The SDK is a few hundred small methods that each build a URL and unwrap a
  * response, plus the tests that pin every one of those requests. Rather than
@@ -10,6 +10,8 @@
  *   packages/sdk/src/forge/methods.ts    one method per SDK method, same name and arguments
  *   packages/sdk/src/forge/resources.ts  the resource classes and their helpers
  *   tests/forge/sdk-port.generated.test.ts  the SDK's own test suite
+ *   tests/forge/cli-port.generated.test.ts  the Forge CLI's test suite (laravel/forge-cli, MIT),
+ *                                           run against packages/forge-cli
  *
  * It understands the straight-line subset of PHP those files are written in.
  * Anything outside it is reported and left out, never guessed at; methods the
@@ -384,6 +386,7 @@ const SIGNATURES: Record<string, string[]> = {
   transformCollection: ['collection', 'class', 'organizationSlug', 'serverId', 'siteId', 'extra', 'included'],
   CursorPaginator: ['items', 'nextCursor', 'perPage', 'forge', 'uri', 'class', 'organizationSlug', 'serverId', 'siteId', 'extra', 'query'],
   makePaginator: ['items', 'nextCursor', 'perPage', 'forge', 'uri', 'class', 'organizationSlug'],
+  expectsSearch: ['question', 'answer', 'search', 'answers'],
 }
 
 /** Calls that answer at once; every other call on the SDK is a request. */
@@ -391,7 +394,7 @@ const SYNC = new Set(['newResource', 'transformCollection', 'normalizeIntegratio
 
 const FUNCTIONS: Record<string, string> = { is_array: 'php.isArray', count: 'php.count', json_encode: 'php.jsonEncode', json_decode: 'php.jsonDecode', iterator_to_array: 'await php.collect', array_key_exists: 'php.keyExists', isset: 'php.isset', is_null: 'php.isNull', array_map: 'php.map', array_keys: 'php.keys', array_values: 'php.values', is_string: 'php.isString', is_int: 'php.isInt', in_array: 'php.inArray', array_column: 'php.column', method_exists: 'php.methodExists', property_exists: 'php.propertyExists', strtotime: 'php.strtotime', date: 'php.date', get_class: 'php.getClass', array_merge: 'php.merge', is_bool: 'php.isBool', str_contains: 'php.strContains', empty: 'php.empty' }
 
-type Mode = 'client' | 'resource' | 'test'
+type Mode = 'client' | 'resource' | 'test' | 'cli'
 
 /** The SDK's method names by their lower-case spelling. */
 const METHOD_NAMES = new Map<string, string>()
@@ -404,12 +407,14 @@ class Emitter {
   private cls(name: string): string {
     let short = name.split('\\').pop()!
     // The SDK's tests subclass Forge only to reach a protected method that is public here.
-    if (short === 'TestableForge')
+    if (short === 'TestableForge' || short === 'ForgeClient')
       short = 'Forge'
+    if (short === 'Exception' && this.mode === 'cli')
+      return 'Error'
     this.classes.add(short)
     if (!this.known.has(short))
       throw new Unsupported(`class ${short}`)
-    if (this.mode === 'test')
+    if (this.mode === 'test' || this.mode === 'cli')
       return `F.${short}`
     return this.mode === 'client' && short !== 'CursorPaginator' && short !== 'LogKey' ? `R.${short}` : short
   }
@@ -423,7 +428,8 @@ class Emitter {
       const slot = arg.name ? order.indexOf(arg.name) : index
       if (slot < 0)
         throw new Unsupported(`named argument ${arg.name}`)
-      slots[slot] = this.expr(arg.v)
+      // A paginator of nothing in particular: PHP passes an empty class name.
+      slots[slot] = order[slot] === 'class' && arg.v.t === 'lit' && arg.v.v === '' ? this.cls('Resource') : this.expr(arg.v)
     })
     return Array.from(slots, slot => slot ?? 'undefined').join(', ')
   }
@@ -439,25 +445,30 @@ class Emitter {
           return `{ ${e.items.map(item => `${item.k!.t === 'lit' ? key(String(item.k!.v)) : `[${this.expr(item.k!)}]`}: ${this.expr(item.v)}`).join(', ')} }`
         return `[${e.items.map(item => this.expr(item.v)).join(', ')}]`
       case 'var':
-        return e.n === 'this' ? (this.mode === 'test' ? 't' : 'this') : safe(e.n)
+        return e.n === 'this' ? (this.mode === 'test' || this.mode === 'cli' ? 't' : 'this') : safe(e.n)
       case 'prop':
+        if (this.mode === 'cli' && e.n === 'app' && e.on.t === 'var' && e.on.n === 'this')
+          throw new Unsupported('reaches into the Laravel container')
         // An enum case's backing value: the port's enums are their values.
         if (e.n === 'value' && this.mode === 'client')
           return this.expr(e.on)
         return `${this.expr(e.on)}.${e.n}`
       case 'idx':
-        if (this.mode === 'test')
+        if (this.mode === 'test' || this.mode === 'cli')
           return `php.at(${this.expr(e.on)}, ${this.expr(e.key)})`
         return e.key.t === 'lit' && typeof e.key.v === 'string' && /^[A-Z_]\w*$/i.test(e.key.v) ? `${this.expr(e.on)}?.${e.key.v}` : `${this.expr(e.on)}?.[${this.expr(e.key)}]`
       case 'call': {
         if (!e.on) {
-          const fn = FUNCTIONS[e.n]
+          const fn = (this.mode === 'cli' ? CLI_FUNCTIONS[e.n] : undefined) ?? FUNCTIONS[e.n]
           if (!fn)
             throw new Unsupported(`function ${e.n}()`)
           return `${fn}(${e.args.map(arg => this.expr(arg.v)).join(', ')})`
         }
         if (e.n === 'getMessage')
           return `${this.expr(e.on)}.message`
+        // Mock set-up and command expectations are plain chained calls; only running the command waits.
+        if (this.mode === 'cli')
+          return `${this.expr(e.on)}.${e.n}(${this.args(e.n, e.args)})`
         // PHP does not care about the case of a method name; JavaScript does.
         const name = METHOD_NAMES.get(e.n.toLowerCase()) ?? e.n
         const call = `${this.expr(e.on)}.${name}(${this.args(e.n, e.args)})`
@@ -467,6 +478,12 @@ class Emitter {
       case 'static':
         if (e.n === 'class')
           return this.cls(e.cls)
+        if (e.args && this.mode === 'cli' && e.cls === 'File' && e.n === 'shouldReceive')
+          return `t.files.shouldReceive(${this.args(e.n, e.args)})`
+        if (e.args && this.mode === 'cli' && e.cls === 'Mockery' && e.n === 'mock')
+          return `t.mock(${this.args(e.n, e.args)})`
+        if (e.args && this.mode === 'cli' && e.cls === 'Mockery' && e.n === 'type')
+          return 't.any()'
         if (e.args)
           throw new Unsupported(`static call ${e.cls}::${e.n}()`)
         return `${this.cls(e.cls)}.${e.n}`
@@ -520,9 +537,11 @@ class Emitter {
     const inner = `${indent}  `
     switch (s.t) {
       case 'expr':
+        if (this.mode === 'cli' && runsCommand(s.v))
+          return `${indent}await ${this.expr(s.v)}.run()`
         return `${indent}${this.expr(s.v).replace(/^\((await [\s\S]*)\)$/, '$1')}`
       case 'assign':
-        if (s.to.t === 'idx' && this.mode === 'test')
+        if (s.to.t === 'idx' && this.mode !== 'client' && this.mode !== 'resource')
           throw new Unsupported('assignment into an array')
         return `${indent}${this.expr(s.to)} ${s.op === '.=' ? '+=' : s.op} ${this.expr(s.v)}`
       case 'return':
@@ -535,6 +554,13 @@ class Emitter {
         return `${indent}if (${this.expr(s.c)}) {\n${this.stmts(s.body, inner)}\n${indent}}${s.otherwise ? `\n${indent}else {\n${this.stmts(s.otherwise, inner)}\n${indent}}` : ''}`
     }
   }
+}
+
+const CLI_FUNCTIONS: Record<string, string> = { expect: 'expect', fakePaginator: 't.fakePaginator', getcwd: 'process.cwd' }
+
+/** Whether a statement is `$this->artisan(...)` with its expectations chained on. */
+function runsCommand(e: Expr): boolean {
+  return e.t === 'call' && !!e.on && (e.n === 'artisan' && e.on.t === 'var' && e.on.n === 'this' || runsCommand(e.on))
 }
 
 const RESERVED = new Set(['default', 'delete', 'class', 'function', 'new', 'package', 'export', 'import', 'in', 'var', 'let', 'const', 'enum'])
@@ -616,13 +642,14 @@ function tsDefault(fallback: string | undefined, type: string): string {
 // ---------------------------------------------------------------------------
 
 const sdk = process.argv[2]
+const cli = process.argv[3]
 if (!sdk)
-  throw new Error('usage: bun scripts/forge-sdk-port.ts <path to a forge-sdk checkout>')
+  throw new Error('usage: bun scripts/forge-port.ts <forge-sdk checkout> [forge-cli checkout]')
 
 const root = join(import.meta.dir, '..')
 const read = (path: string): string => readFileSync(join(sdk, path), 'utf8')
 const BANNER = `/**
- * Generated by scripts/forge-sdk-port.ts from laravel/forge-sdk (MIT License,
+ * Generated by scripts/forge-port.ts from laravel/forge-sdk (MIT License,
  * Copyright (c) Mohamed Said, Copyright (c) Taylor Otwell). Do not edit by
  * hand: change the generator and run it again.
  */`
@@ -755,5 +782,51 @@ for (const file of ['ForgeSDKTest.php', 'CursorPaginatorTest.php', 'JsonApiRespo
 writeFileSync(join(root, 'tests/forge/sdk-port.generated.test.ts'), testsOut)
 
 console.log(`forge-sdk port: ${methodCount} methods, ${resourceNames.size} resources, ${testCount} tests`)
+
+// The Forge CLI's tests ---------------------------------------------------------
+
+if (cli) {
+  /** Tests of things this CLI leaves out on purpose. */
+  const CLI_NOT_APPLICABLE: Record<string, string> = {
+    'CommandTest.php': 'the version check phones Packagist for a newer forge-cli; this CLI makes no such call',
+  }
+  const knownInCli = new Set([...resourceNames, ...EXCEPTIONS, 'CursorPaginator', 'Forge', 'Resource'])
+  const BLOCK = /^(it|test|beforeEach)\((?:'((?:[^'\\]|\\.)*)', )?function \(\) \{\n([\s\S]*?)\n\}\)(?:->throws\(('(?:[^'\\]|\\.)*')\))?(->with\()?/gm
+  let cliCount = 0
+  let cliOut = `${BANNER.replace('laravel/forge-sdk', 'laravel/forge-cli').replace('Mohamed Said, Copyright (c) Taylor Otwell', 'Taylor Otwell')}\n/* eslint-disable */\nimport { describe, expect, it } from 'bun:test'\nimport * as F from '../../packages/sdk/src/forge'\nimport { php } from '../../packages/sdk/src/forge/php'\nimport { CliTestCase } from './cli-port.harness'\n`
+  for (const file of readdirSync(join(cli, 'tests/Feature')).filter(name => name.endsWith('.php')).sort()) {
+    const source = readFileSync(join(cli, 'tests/Feature', file), 'utf8')
+    if (CLI_NOT_APPLICABLE[file]) {
+      skipped.push(`cli test file ${file} (${CLI_NOT_APPLICABLE[file]})`)
+      continue
+    }
+    let setup = ''
+    let tests = ''
+    for (const [, kind, name, body, throws, dataset] of source.matchAll(BLOCK)) {
+      try {
+        if (dataset)
+          throw new Unsupported('dataset')
+        const emitter = new Emitter('cli', knownInCli)
+        const statements = parseBody(body!)
+        const locals = [...emitter.locals(statements)]
+        const code = `${locals.length ? `      let ${locals.map(local => `${local}: any`).join(', ')}\n` : ''}${emitter.stmts(statements, '      ')}`
+        if (kind === 'beforeEach') {
+          setup = code
+          continue
+        }
+        tests += `  it(${quote(name!.replace(/\\'/g, '\''))}, async () => {\n    const t = new CliTestCase()\n    await t.run(async () => {\n${setup ? '      await setup(t)\n' : ''}${code}\n    }${throws ? `, ${throws}` : ''})\n  })\n\n`
+        cliCount++
+      }
+      catch (error) {
+        if (!(error instanceof Unsupported))
+          throw error
+        skipped.push(`cli test ${basename(file, '.php')}: ${name ?? kind} (${error.message})`)
+      }
+    }
+    cliOut += `\ndescribe('forge-cli ${basename(file, '.php')}', () => {\n${setup ? `  const setup = async (t: CliTestCase) => {\n${setup}\n  }\n\n` : ''}${tests}})\n`
+  }
+  writeFileSync(join(root, 'tests/forge/cli-port.generated.test.ts'), cliOut)
+  console.log(`forge-cli port: ${cliCount} tests`)
+}
 if (skipped.length)
   console.log(`not ported (${skipped.length}):\n  ${skipped.join('\n  ')}`)
