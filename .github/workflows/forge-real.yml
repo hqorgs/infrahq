@@ -1,0 +1,57 @@
+name: Forge on a real server
+
+# Uses the Forge API and the forge binary against a real Ubuntu machine over
+# real SSH: the runner itself, which is thrown away afterwards. Everything is
+# checked on the machine (nginx answering, cron firing, supervisor running,
+# Postgres accepting the login), not in InfraHQ's own records.
+#
+# To run it for work that is not on main yet, push a branch named
+# forge-real/<anything>.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, 'forge-real/**']
+    paths:
+      - app/Services/Compat/Forge/**
+      - packages/forge-cli/**
+      - packages/sdk/**
+      - scripts/forge-real.ts
+      - .github/workflows/forge-real.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: forge-real-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  real:
+    name: As ${{ matrix.user }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # root is how a fresh VPS is reached; a sudo user is how a cloud image is.
+        user: [root, runner]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Make this runner a server that accepts SSH
+        run: |
+          dpkg -s openssh-server >/dev/null 2>&1 || { sudo apt-get update -qq; sudo apt-get install -y -qq openssh-server >/dev/null; }
+          echo 'PermitRootLogin prohibit-password' | sudo tee /etc/ssh/sshd_config.d/00-forge-real.conf >/dev/null
+          sudo systemctl restart ssh
+          sudo systemctl is-active ssh
+      - name: Run the Forge API and CLI against it
+        env:
+          FORGE_REAL_HOST: 127.0.0.1
+          FORGE_REAL_USER: ${{ matrix.user }}
+          FORGE_REAL_ADMIN: sudo
+        run: bun scripts/forge-real.ts
