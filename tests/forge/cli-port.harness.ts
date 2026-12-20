@@ -299,7 +299,7 @@ export class CliTestCase {
   constructor() {
     this.client.shouldReceive('setApiKey').zeroOrMoreTimes()
     // Bookkeeping the commands do on the connection, which the Forge CLI keeps inside its mock.
-    for (const method of ['reset', 'resolveServerUsing', 'resolvePrivateKeyUsing'])
+    for (const method of ['reset', 'resolveServerUsing', 'resolvePrivateKeyUsing', 'connectAs'])
       this.remote.shouldReceive(method).zeroOrMoreTimes().byDefault()
   }
 
