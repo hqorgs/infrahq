@@ -14,4 +14,5 @@ export default {
   // Laravel Forge compatible API: FORGE_API_BASE=https://<host>/api/forge/
   forge: { path: 'forge', prefix: 'api/forge' },
   round4: { path: 'round4', prefix: '' },
+  vapor: { path: 'vapor', prefix: 'api/vapor' },
 } satisfies Record<string, string | RouteDefinition>

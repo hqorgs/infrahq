@@ -36,6 +36,13 @@ const navActive = '/compare/laravel-vapor'
       </tbody>
     </table>
   </div>
+  <div class="p-5 bg-surface border border-line rounded-panel">
+    <p class="font-mono text-accent text-xs uppercase">Drop-In `laravel/vapor-cli` &amp; `vapor-core` Compatible</p>
+    <p class="mt-1 text-fg-muted text-sm">Point the official Vapor CLI and `vapor.yml` directly at InfraHQ's 65+ Vapor-compatible endpoints:</p>
+    <pre class="overflow-x-auto mt-3 p-3 font-mono text-fg-strong text-xs bg-panel border border-line rounded-control">export VAPOR_API_URL="https://infrahq.org/api/vapor"
+export VAPOR_API_TOKEN="&lt;your-infrahq-token&gt;"
+vapor deploy production</pre>
+  </div>
   <a href="/tools/config-converter" class="self-start px-4 py-2 font-semibold text-accent-ink text-sm bg-accent-solid rounded-control">Convert your vapor.yml to ts-cloud</a>
 </section>
 @endsection
