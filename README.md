@@ -40,6 +40,7 @@ publishes a separate static copy without the server entry.
 | `./buddy typecheck` | Type check `app/`, `config/`, `resources/` and `routes/` |
 | `./buddy lint` | Lint, and `./buddy lint:fix` to fix what can be fixed |
 | `./buddy upgrade` | Move to the latest Stacks release |
+| `bun run forge <command>` | The Laravel Forge CLI's commands, against InfraHQ |
 | `./buddy list` | Every other command |
 
 ## Where things live
@@ -52,5 +53,11 @@ publishes a separate static copy without the server entry.
   it upgrades with the `stacks` dependency. Override any default by creating the
   same path under `app/` or `resources/`, or run `./buddy publish:defaults` to
   commit a copy of the whole tree instead.
+
+## Coming from Laravel Forge
+
+InfraHQ speaks the Forge API at `/api/forge`, ships a TypeScript port of the
+Forge SDK in `@infrahq/sdk`, and has a drop-in `forge` CLI. See
+[docs/forge-compatibility.md](docs/forge-compatibility.md).
 
 Read more at [stacksjs.com/docs](https://stacksjs.com/docs).
