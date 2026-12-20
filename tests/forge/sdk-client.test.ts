@@ -3,7 +3,10 @@
  * ported by hand, and the client run against the real API: the same calls a
  * Forge SDK user makes, answered by InfraHQ.
  */
+import type { ForgeFetch } from '../../packages/sdk/src/forge'
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { createHmac } from 'node:crypto'
+import { InfraHqClient, verifyStandardWebhookV2Signature } from '../../packages/sdk/src/index'
 import { CursorPaginator, Forge, LogKey, NotFoundException, Server, Site, TimeoutException, ValidationException } from '../../packages/sdk/src/forge'
 import { BASE, bootForgeApi, forge as send, ORG, shutdownForgeApi, TOKEN } from './harness'
 
@@ -109,5 +112,54 @@ describe('the Forge client against the InfraHQ API', () => {
       expect(error).toBeInstanceOf(ValidationException)
       expect((error as ValidationException).errors().errors.provider).toEqual(['The provider field is required.'])
     }
+  })
+})
+
+describe('the SDK, where it does more than Laravel\'s', () => {
+  const answer = (status: number, body: string, headers: Record<string, string> = {}): ForgeFetch => async () => new Response(status === 204 ? null : body, { status, headers })
+
+  it('keeps the token out of anything that is serialised or logged', async () => {
+    const client = new Forge('secret-token-123', answer(200, JSON.stringify({ data: { id: '7', type: 'servers', attributes: { name: 'web-1' } } })))
+    const server = await client.server('acme', 7)
+    expect(server.name).toBe('web-1')
+    for (const text of [JSON.stringify(server), JSON.stringify(client), Bun.inspect(server), Bun.inspect(client), JSON.stringify(new InfraHqClient({ apiKey: 'secret-token-123' }))])
+      expect(text).not.toContain('secret-token-123')
+  })
+
+  it('says where a redirect points instead of following it without the token', async () => {
+    const client = new Forge('t', answer(301, '', { location: 'https://infra.example.com/api/forge/orgs' }))
+    const error = await client.organizations().then(() => null, (reason: unknown) => reason) as Error & { status?: number }
+    expect(error.message).toBe('The API answered with a redirect to https://infra.example.com/api/forge/orgs. Use that address as the base URL.')
+    expect(error.status).toBe(301)
+  })
+
+  it('puts the status and body on every error it throws', async () => {
+    const failed = async (status: number, body: string): Promise<Error & { status?: number, body?: string }> =>
+      new Forge('t', answer(status, body)).organizations().then(() => { throw new Error('no error') }, (reason: any) => reason)
+    expect(await failed(404, '{"message":"Not Found."}')).toBeInstanceOf(NotFoundException)
+    expect((await failed(404, '')).status).toBe(404)
+    expect((await failed(403, 'no')).status).toBe(403)
+    const gateway = await failed(502, '<html>Bad Gateway</html>')
+    expect(gateway.status).toBe(502)
+    expect(gateway.body).toBe('<html>Bad Gateway</html>')
+    expect((await failed(500, '')).message).toBe('The request failed with status 500.')
+  })
+
+  it('reports a plain client\'s failure by its status, JSON or not', async () => {
+    const client = new InfraHqClient({ apiKey: 't', fetchImpl: (async () => new Response('<html>Bad Gateway</html>', { status: 502 })) as unknown as typeof fetch })
+    const error = await client.getOverview().then(() => null, (reason: unknown) => reason) as Error & { status?: number }
+    expect(error.message).toBe('InfraHQ HTTP 502')
+    expect(error.status).toBe(502)
+    const empty = new InfraHqClient({ apiKey: 't', fetchImpl: (async () => new Response(null, { status: 204 })) as unknown as typeof fetch })
+    expect(await empty.getOverview()).toBe('')
+  })
+
+  it('answers false for a signature with a character outside ASCII, rather than throwing', () => {
+    const now = 1_800_000_000
+    const valid = { rawBody: '{}', webhookId: 'msg_1', webhookTimestamp: String(now), secret: 'whsec', nowSec: now }
+    const right = createHmac('sha256', 'whsec').update(`msg_1.${now}.{}`).digest('base64')
+    expect(verifyStandardWebhookV2Signature({ ...valid, webhookSignature: `v1,${right}` })).toBe(true)
+    // As many characters as the right one, and more bytes.
+    expect(verifyStandardWebhookV2Signature({ ...valid, webhookSignature: `v1,é${right.slice(1)}` })).toBe(false)
   })
 })
