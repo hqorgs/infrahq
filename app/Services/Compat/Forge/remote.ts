@@ -576,8 +576,14 @@ export function act(call: ForgeCall, server: ServerCtx, description: string, act
     try {
       action.done?.(result)
     }
-    catch {
-      // What happened on the server is already recorded on the event.
+    catch (error) {
+      // What happened on the server is already recorded on the event. What
+      // the task was tracking still has to leave `installing`, or it would
+      // read that way for ever.
+      if (action.unfinished)
+        settleUnfinished(action.unfinished)
+      patchRecord(event.id, { data: { output: `${String(getRecordById(event.id)?.data.output ?? '')}
+InfraHQ could not record the result: ${error instanceof Error ? error.message : String(error)}` } })
     }
   })
   return event.id
@@ -659,6 +665,14 @@ let recovered = false
  *
  * Runs once per process, on the first request. Returns how many tasks it closed.
  */
+/** Put what a task was tracking into the state its note names: failed, as a rule. */
+function settleUnfinished(note: Unfinished): void {
+  for (const record of note.records ?? [])
+    patchRecord(record.id, { status: record.status, data: record.data })
+  if (note.deployment)
+    updateDeploymentStatus(note.deployment.id, { status: 'failed', finishedAt: new Date().toISOString() }, note.deployment.teamId)
+}
+
 export function recoverInterrupted(again = false): number {
   if (recovered && !again)
     return 0
@@ -667,11 +681,7 @@ export function recoverInterrupted(again = false): number {
   for (const event of recordsInStatus('event', ['queued', 'running'])) {
     if (mine.has(event.id))
       continue
-    const note = (event.data.unfinished ?? {}) as Unfinished
-    for (const record of note.records ?? [])
-      patchRecord(record.id, { status: record.status, data: record.data })
-    if (note.deployment)
-      updateDeploymentStatus(note.deployment.id, { status: 'failed', finishedAt: new Date().toISOString() }, note.deployment.teamId)
+    settleUnfinished((event.data.unfinished ?? {}) as Unfinished)
     const was = event.status === 'running' ? 'while this was running' : 'before this started'
     patchRecord(event.id, {
       status: null,

@@ -8,7 +8,8 @@
  */
 import type { RemoteResult, RemoteTarget } from '../../app/Services/Compat/Forge/remote'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
-import { addressClass, Captured, QUEUE_LIMIT, recoverInterrupted, remoteSettled, setRemoteRunner } from '../../app/Services/Compat/Forge/remote'
+import { act, addressClass, Captured, QUEUE_LIMIT, recoverInterrupted, remoteSettled, setRemoteRunner } from '../../app/Services/Compat/Forge/remote'
+import { serverById } from '../../app/Services/Compat/Forge/context'
 import * as scripts from '../../app/Services/Compat/Forge/remote-scripts'
 import { getRecordById, insertRecord, patchRecord } from '../../app/Services/Compat/Forge/store'
 import { bootForgeApi, forge, makeServer, org, shutdownForgeApi, TEAM } from './harness'
@@ -620,6 +621,26 @@ describe('linked servers', () => {
     expect((await forge('PUT', base, { name: `relinked-${id}` })).status).toBeLessThan(300)
     await remoteSettled()
     expect(getRecordById(id)!.data.link).toBe('connected')
+  })
+
+  it('settles what a task tracked even when recording its result fails', async () => {
+    const { id } = await linkedServer()
+    const server = serverById(TEAM, id)
+    const command = insertRecord({ teamId: TEAM, kind: 'command', serverId: id, siteId: 0, name: 'true', status: 'running', data: { output: '' } })
+    answer = () => ({ output: 'done' })
+    const call = { org: { teamId: TEAM }, ctx: { actorEmail: 'ops@example.com' } } as unknown as Parameters<typeof act>[0]
+    const event = act(call, server, 'Running true.', {
+      script: () => 'true',
+      unfinished: { records: [{ id: command.id, status: 'failed' }] },
+      done: () => {
+        throw new Error('the database is locked')
+      },
+    })
+    await remoteSettled()
+    // Not left reading `running` for ever.
+    expect(getRecordById(command.id)!.status).toBe('failed')
+    expect(getRecordById(event)!.status).toBeNull()
+    expect(getRecordById(event)!.data.output).toContain('InfraHQ could not record the result: the database is locked')
   })
 
   it('turns away changes to a server that already has a long line waiting', async () => {
