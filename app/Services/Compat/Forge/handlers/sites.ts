@@ -20,6 +20,7 @@ import { invalid, invalidField } from '../http'
 import { on } from '../registry'
 import { act, isLinked, readRemote } from '../remote'
 import * as scripts from '../remote-scripts'
+import { siteNginx } from '../site-config'
 import { deleteRecord, deleteScope, findRecord, insertRecord, listRecords, patchRecord, seal, unseal, updateRecord } from '../store'
 
 const DOMAIN = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i
@@ -55,7 +56,8 @@ function createSite(call: ForgeCall, server: ServerCtx, domain: string, data: Re
     throw invalidField(call.body.domain !== undefined ? 'domain' : 'name', 'The name has already been taken.')
 
   const { site: native } = attachSiteToServer(server.native.id, { domain: name, proxyEngine: 'nginx', sslMode: 'none' }, call.ctx)
-  const row = insertRecord({ teamId: call.org.teamId, kind: 'site', nativeId: native.id, serverId: server.id, data })
+  // The site's directory on a linked server keeps this name for good.
+  const row = insertRecord({ teamId: call.org.teamId, kind: 'site', nativeId: native.id, serverId: server.id, data: { ...data, root_name: name } })
   insertRecord({
     teamId: call.org.teamId,
     kind: 'domain',
@@ -68,7 +70,7 @@ function createSite(call: ForgeCall, server: ServerCtx, domain: string, data: Re
   const site: SiteCtx = { id: row.id, row, native, server }
   if (isLinked(server)) {
     // The configuration nginx is given is the one this API then shows.
-    const config = scripts.nginxConfig(remoteSite(site))
+    const { config } = siteNginx(call.org.teamId, site)
     updateRecord(row, { data: { nginx_config: config } })
     act(call, server, `Creating site ${name}.`, { siteId: row.id, script: () => scripts.addSite(remoteSite(site), config) })
   }
@@ -161,9 +163,9 @@ on('PUT @$%', (call) => {
   // version and web directory; one whose configuration was edited is left alone.
   const follows = isLinked(site.server) && !site.row.data.nginx_edited && (body.directory !== undefined || body.php_version !== undefined || body.type !== undefined)
   if (follows) {
-    const config = scripts.nginxConfig(remoteSite(site))
+    const { config, prepare } = siteNginx(call.org.teamId, site)
     updateRecord(site.row, { data: { nginx_config: config } })
-    act(call, site.server, `Updating site ${site.native.domain}.`, { siteId: site.id, script: () => scripts.addSite(remoteSite(site), config) })
+    act(call, site.server, `Updating site ${site.native.domain}.`, { siteId: site.id, script: () => `${scripts.addSite(remoteSite(site), config, prepare)}` })
   }
   else {
     recordEvent(call, site.server.id, `Updating site ${site.native.domain}.`, '', site.id)

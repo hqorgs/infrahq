@@ -396,7 +396,10 @@ export function remoteSite(site: SiteCtx): { domain: string, user: string, webDi
   const php = String(data.php_version ?? site.server.row.data.php_version ?? '').match(/^php(\d)(\d)$/)
   const serves = data.type !== 'static-html' && data.type !== 'other' && data.type !== 'custom'
   return {
-    domain: site.native.domain,
+    // The name the site was made with, which its directory and its files on
+    // the server are called by. It stays put when another domain becomes
+    // the primary one.
+    domain: data.root_name ?? site.native.domain,
     user: data.user || 'forge',
     webDirectory: data.web_directory ?? '/public',
     php: php && serves ? `${php[1]}.${php[2]}` : null,

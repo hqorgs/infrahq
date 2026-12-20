@@ -7,6 +7,7 @@
  * is a few lines saying what is particular to it.
  */
 import type { ForgeCall, ForgeHandler, ForgeItem, ForgeList } from './engine'
+import type { RemoteResult } from './remote'
 import type { ForgeRow, ForgeScope } from './store'
 import type { ServerCtx } from './context'
 import { recordEvent, serverById, serverOf, siteOf } from './context'
@@ -31,6 +32,9 @@ export interface Draft {
   data?: Record<string, any>
   parentId?: number
 }
+
+/** The script for a change, or the script with something to do once it has run. */
+export type RemoteHook = (call: ForgeCall, row: ForgeRow, server: ServerCtx) => (() => string) | { script: () => string, done?: (result: RemoteResult) => void } | undefined
 
 export interface ResourceSpec {
   /** `forge_records.kind`. */
@@ -62,8 +66,9 @@ export interface ResourceSpec {
    * `failed` if it did not succeed.
    */
   remote?: {
-    created?: (call: ForgeCall, row: ForgeRow, server: ServerCtx) => (() => string) | undefined
-    removed?: (call: ForgeCall, row: ForgeRow, server: ServerCtx) => (() => string) | undefined
+    created?: RemoteHook
+    updated?: RemoteHook
+    removed?: RemoteHook
   }
   /** Runs before a row is deleted. Throw to refuse. */
   removing?: (call: ForgeCall, row: ForgeRow, scoped: Scoped) => void
@@ -184,7 +189,7 @@ export function resource(spec: ResourceSpec): ResourceApi {
     const draft: Draft = spec.update ? spec.update(call, row, scoped) : { name: call.body.name, data: withoutName(call.body) }
     updateRecord(row, draft)
     if (spec.label && scoped.serverId)
-      recordEvent(call, scoped.serverId, `Updating ${spec.label}${row.name ? ` ${row.name}` : ''}.`, '', scoped.siteId)
+      announce(call, scoped, `Updating ${spec.label}${row.name ? ` ${row.name}` : ''}.`, row, spec.remote?.updated, false)
     return item(call, row, scoped)
   }
 
@@ -217,18 +222,23 @@ function announce(
   scoped: Scoped,
   description: string,
   row: ForgeRow,
-  build: ((call: ForgeCall, row: ForgeRow, server: ServerCtx) => (() => string) | undefined) | undefined,
+  build: RemoteHook | undefined,
   tracked: boolean,
 ): void {
   if (!build)
     return recordEvent(call, scoped.serverId, description, '', scoped.siteId)
   const server = serverById(call.org.teamId, scoped.serverId)
-  const script = isLinked(server) ? build(call, row, server) : undefined
+  const built = isLinked(server) ? build(call, row, server) : undefined
+  const task = typeof built === 'function' ? { script: built } : built
   const track = tracked && row.status === 'installed'
-  const handed = act(call, server, description, script && {
+  const handed = act(call, server, description, task && {
     siteId: scoped.siteId,
-    script,
-    done: track ? result => void patchRecord(row.id, { status: result.ok ? 'installed' : 'failed' }) : undefined,
+    script: task.script,
+    done: (result) => {
+      if (track)
+        patchRecord(row.id, { status: result.ok ? 'installed' : 'failed' })
+      task.done?.(result)
+    },
     unfinished: track ? { records: [{ id: row.id, status: 'failed' }] } : undefined,
   })
   if (handed && track)

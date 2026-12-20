@@ -16,6 +16,7 @@ import { on } from '../registry'
 import { act, isLinked } from '../remote'
 import * as scripts from '../remote-scripts'
 import { resource } from '../resource'
+import { reconfigure, siteTask } from '../site-config'
 import { deleteRecord, findRecord, getRecordById, insertRecord, listRecords, patchRecord, seal, timestamp, unseal, updateRecord } from '../store'
 import { createIntegrationProcess, createSchedulerJob, removeJob, removeProcess } from './processes'
 import { isCron } from './schedule'
@@ -31,6 +32,11 @@ function domainRows(call: ForgeCall, site: SiteCtx): ForgeRow[] {
 
 function syncAliases(call: ForgeCall, site: SiteCtx): void {
   updateRecord(site.row, { data: { aliases: domainRows(call, site).filter(row => row.data.type !== 'primary').map(row => row.name) } })
+}
+
+/** What a change to one of a site's parts does on a linked server: its configuration is written again. */
+function rewritten(call: ForgeCall): ReturnType<typeof siteTask> {
+  return siteTask(call.org.teamId, siteOf(call))
 }
 
 const domains = resource({
@@ -59,6 +65,8 @@ const domains = resource({
       allow_wildcard_subdomains: call.body.allow_wildcard_subdomains ?? row.data.allow_wildcard_subdomains,
     },
   }),
+  // On a linked server a name is one the site really answers to.
+  remote: { created: rewritten, updated: rewritten },
 })
 
 on('DELETE @$%/domains/{domainRecord}', (call) => {
@@ -66,11 +74,15 @@ on('DELETE @$%/domains/{domainRecord}', (call) => {
   const { row } = domains.find(call)
   if (row.data.type === 'primary')
     throw conflict('The primary domain of a site cannot be removed. Mark another domain as primary first.')
-  for (const certificate of listRecords(call.org.teamId, 'certificate', { siteId: site.id, parentId: row.id }))
+  const certificates = listRecords(call.org.teamId, 'certificate', { siteId: site.id, parentId: row.id })
+  for (const certificate of certificates)
     deleteRecord(certificate)
   deleteRecord(row)
   syncAliases(call, site)
-  recordEvent(call, site.server.id, `Removing domain ${row.name}.`, '', site.id)
+  // nginx stops naming the certificates before their files go.
+  reconfigure(call, site, `Removing domain ${row.name}.`)
+  for (const certificate of certificates)
+    forgetCertificate(call, site, row, certificate)
 })
 
 on('GET @$%/domains/{domainRecord}/configurations', (call) => {
@@ -105,7 +117,7 @@ on('POST @$%/domains/{domainRecord}/actions', (call) => {
       throw conflict('The primary domain of a site cannot be disabled.')
     updateRecord(row, { status: action === 'enable' ? 'enabled' : 'disabled' })
   }
-  recordEvent(call, site.server.id, `Updating domain ${row.name} (${action}).`, '', site.id)
+  reconfigure(call, site, `Updating domain ${row.name} (${action}).`)
 })
 
 on('GET @$%/domains/{domainRecord}/nginx', (call) => {
@@ -166,8 +178,72 @@ function activate(call: ForgeCall, site: SiteCtx, domain: ForgeRow, active: Forg
   const managed = secured.some(row => row.data.type === 'letsencrypt')
   updateSite(site.native.id, {
     sslMode: secured.length === 0 ? 'none' : managed ? 'letsencrypt' : 'custom',
-    sslExpiresAt: secured.length ? new Date(Date.now() + 90 * 86_400_000).toISOString() : undefined,
+    // The date the certificate itself gives, where the server has read it.
+    sslExpiresAt: secured.length ? (secured.map(row => row.data.expires_at).filter(Boolean).sort()[0] ?? new Date(Date.now() + 90 * 86_400_000).toISOString()) : undefined,
   }, call.org.teamId)
+}
+
+/**
+ * Put a new certificate on a linked server. It reads `installing` until the
+ * server has it, and `failed` if it could not be had: a key that is not the
+ * certificate's, a name Let's Encrypt could not reach. Returns whether the
+ * server was given anything to do.
+ */
+function installCertificate(call: ForgeCall, site: SiteCtx, domain: ForgeRow, row: ForgeRow, source: ForgeRow | null): boolean {
+  if (!isLinked(site.server) || row.data.type === 'csr')
+    return false
+  const target = remoteSite(site)
+  const name = domain.name!
+  const type = row.data.type as string
+  let files: { certificate: string, key: string }
+  let script: () => string
+  if (type === 'letsencrypt' && row.data.verification_method === 'http-01') {
+    files = scripts.letsEncryptPaths(name)
+    const names = domain.data.www_redirect_type && domain.data.www_redirect_type !== 'none' ? [name, `www.${name}`] : [name]
+    script = () => scripts.letsEncrypt(target, names, { keyType: row.data.key_type, preferredChain: row.data.preferred_chain })
+  }
+  else if (type === 'letsencrypt') {
+    files = scripts.letsEncryptPaths(name)
+    script = () => 'echo "A dns-01 certificate needs a DNS provider to answer for the domain, which is not something InfraHQ does on this server yet. Use http-01, or install an existing certificate."\nexit 1\n'
+  }
+  else if (source?.data.server_files) {
+    files = scripts.certificatePaths(target.domain, row.id)
+    script = () => scripts.copyCertificate(target.domain, row.id, source.data.server_files)
+  }
+  else if (row.data.certificate && row.data.key_sealed) {
+    files = scripts.certificatePaths(target.domain, row.id)
+    script = () => scripts.installCertificate(target.domain, row.id, String(row.data.certificate), unseal(row.data.key_sealed))
+  }
+  else {
+    files = scripts.certificatePaths(target.domain, row.id)
+    script = () => 'echo "The certificate this one copies is not on the server."\nexit 1\n'
+  }
+  const handed = act(call, site.server, `Installing certificate for ${name}.`, {
+    siteId: site.id,
+    timeoutMs: 5 * 60_000,
+    script,
+    done: (result) => {
+      const expires = scripts.CERTIFICATE_EXPIRES.exec(result.output)?.[1]
+      const until = expires ? new Date(expires) : null
+      patchRecord(row.id, {
+        status: result.ok ? 'installed' : 'failed',
+        data: result.ok ? { server_files: files, expires_at: until && !Number.isNaN(until.getTime()) ? until.toISOString() : null } : {},
+      })
+    },
+    unfinished: { records: [{ id: row.id, status: 'failed' }] },
+  })
+  if (handed)
+    updateRecord(row, { status: 'installing' })
+  return Boolean(handed)
+}
+
+/** Take a removed certificate's files off a linked server. */
+function forgetCertificate(call: ForgeCall, site: SiteCtx, domain: ForgeRow, row: ForgeRow): void {
+  if (!isLinked(site.server) || !row.data.server_files)
+    return
+  const target = remoteSite(site)
+  const managed = row.data.type === 'letsencrypt' ? domain.name! : null
+  act(call, site.server, `Removing certificate files for ${domain.name}.`, { siteId: site.id, script: () => scripts.removeCertificate(target.domain, row.id, managed) })
 }
 
 on('GET @$%/certificates', (call) => {
@@ -240,12 +316,19 @@ on('POST @$%/domains/{domainRecord}/certificates', (call) => {
     siteId: site.id,
     parentId: domain.id,
     status: 'installed',
-    data: { ...data, active: false },
+    // Where a copy came from on the server is the source's business, not the copy's.
+    data: { ...data, active: false, server_files: null, expires_at: null },
   })
+  const source = type === 'clone' ? findRecord(call.org.teamId, 'certificate', body.clone?.certificate_id ?? 0) : null
+  const onServer = installCertificate(call, site, domain, row, source)
   // A signing request has nothing to serve until it comes back signed.
-  if (body.enable && type !== 'csr')
+  if (body.enable && type !== 'csr') {
     activate(call, site, domain, row)
-  recordEvent(call, site.server.id, `Installing certificate for ${domain.name}.`, '', site.id)
+    if (onServer)
+      reconfigure(call, site, `Activating certificate for ${domain.name}.`)
+  }
+  if (!onServer)
+    recordEvent(call, site.server.id, `Installing certificate for ${domain.name}.`, '', site.id)
   // Read back: activating rewrites the row.
   return certificateItem(findRecord(call.org.teamId, 'certificate', row.id)!)
 })
@@ -263,7 +346,9 @@ on('DELETE @$%/domains/{domainRecord}/certificates/{certificate}', (call) => {
   deleteRecord(row)
   if (wasActive)
     activate(call, site, domain, null)
-  recordEvent(call, site.server.id, `Removing certificate for ${domain.name}.`, '', site.id)
+  // nginx stops naming the certificate before its files go.
+  reconfigure(call, site, `Removing certificate for ${domain.name}.`)
+  forgetCertificate(call, site, domain, row)
 })
 
 on('POST @$%/domains/{domainRecord}/certificates/{certificate}/actions', (call) => {
@@ -278,7 +363,7 @@ on('POST @$%/domains/{domainRecord}/certificates/{certificate}/actions', (call) 
   else if (row.data.active) {
     activate(call, site, domain, null)
   }
-  recordEvent(call, site.server.id, `${call.body.action === 'enable' ? 'Activating' : 'Deactivating'} certificate for ${domain.name}.`, '', site.id)
+  reconfigure(call, site, `${call.body.action === 'enable' ? 'Activating' : 'Deactivating'} certificate for ${domain.name}.`)
 })
 
 // ---------------------------------------------------------------------------
@@ -528,6 +613,7 @@ const redirects = resource({
       throw invalidField('from', 'The from has already been taken.')
     return { status: 'installed', data: { from: call.body.from, to: call.body.to, type: call.body.type, position: existing.length + 1 } }
   },
+  remote: { created: rewritten, removed: rewritten },
 })
 
 function orderedRedirects(call: ForgeCall, site: SiteCtx): ForgeRow[] {
@@ -557,7 +643,7 @@ on('PUT @$%/redirect-rules/reorder', (call) => {
   // Rules left out keep their relative order, after the ones that were named.
   const order = [...ids, ...[...rows.keys()].filter(id => !ids.includes(id))]
   order.forEach((id, index) => updateRecord(rows.get(id)!, { data: { position: index + 1 } }))
-  recordEvent(call, site.server.id, `Reordering redirect rules of ${site.native.domain}.`, '', site.id)
+  reconfigure(call, site, `Reordering redirect rules of ${site.native.domain}.`)
 })
 
 function csvCell(value: string): string {
@@ -662,7 +748,7 @@ on('POST @$%/redirect-rules/import', (call) => {
   let position = existing.length
   for (const rule of accepted)
     insertRecord({ teamId: call.org.teamId, kind: 'redirect-rule', ...scope, status: 'installed', data: { ...rule, position: ++position } })
-  recordEvent(call, site.server.id, `Importing ${accepted.length} redirect rules to ${site.native.domain}.`, '', site.id)
+  reconfigure(call, site, `Importing ${accepted.length} redirect rules to ${site.native.domain}.`)
   return { imported: accepted.length, invalid: invalidRows, duplicates }
 })
 
@@ -692,6 +778,7 @@ resource({
     data: { path: call.body.path === undefined ? row.data.path : call.body.path, credentials: sealedCredentials(call.body.credentials, row.data.credentials) },
   }),
   attrs: row => ({ name: row.name, path: row.data.path, status: row.status, created_at: row.createdAt, updated_at: row.updatedAt }),
+  remote: { created: rewritten, updated: rewritten, removed: rewritten },
 })
 
 // ---------------------------------------------------------------------------
