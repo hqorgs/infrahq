@@ -36,6 +36,12 @@ const navActive = '/compare/laravel-forge'
       </tbody>
     </table>
   </div>
+  <div class="p-5 bg-surface border border-line rounded-panel">
+    <p class="font-mono text-accent text-xs uppercase">Drop-In `laravel/forge-cli` &amp; `forge-sdk` Compatible</p>
+    <p class="mt-1 text-fg-muted text-sm">Point Forge SDK integrations directly at InfraHQ's Pantry-managed Forge API v1:</p>
+    <pre class="overflow-x-auto mt-3 p-3 font-mono text-fg-strong text-xs bg-panel border border-line rounded-control">export FORGE_API_URL="https://infrahq.org/api/forge/v1"
+export FORGE_API_TOKEN="&lt;your-infrahq-token&gt;"</pre>
+  </div>
   <div class="flex flex-wrap gap-3">
     <a href="/dashboard/servers" class="px-4 py-2 font-semibold text-accent-ink text-sm bg-accent-solid rounded-control">Open BYOC Server Provisioner</a>
     <a href="/templates" class="px-4 py-2 font-semibold text-fg-strong text-sm bg-panel border border-line rounded-control">Browse Deploy Templates</a>

@@ -1,31 +1,78 @@
 @extends('layouts/default')
 
 <script server>
-const pageTitle = 'InfraHQ OpenAPI 3.1 Reference & Interactive Playground'
+const pageTitle = 'InfraHQ OpenAPI 3.1 & Multi-SDK Compatibility Playground'
 const canonicalPath = '/docs/api'
 </script>
 
 <script client>
+const activeSpec = state<'core' | 'cloud' | 'vapor' | 'forge' | 'envoyer'>('core')
 const spec = state<any>(null)
 const filter = state('')
+const tryResult = state('')
+
+const specTabs = [
+  { id: 'core', label: 'Core InfraHQ', url: '/api/openapi.json', prefix: '/api', envHint: 'Authorization: Bearer ihq_pat_...' },
+  { id: 'cloud', label: 'Laravel Cloud', url: '/api/cloud/openapi.json', prefix: '/api/cloud', envHint: 'export LARAVEL_CLOUD_API_URL="https://infrahq.org/api/cloud"' },
+  { id: 'vapor', label: 'Laravel Vapor', url: '/api/vapor/openapi.json', prefix: '/api/vapor', envHint: 'export VAPOR_API_URL="https://infrahq.org/api/vapor"' },
+  { id: 'forge', label: 'Laravel Forge', url: '/api/forge/openapi.json', prefix: '/api/forge', envHint: 'export FORGE_API_BASE="https://infrahq.org/api/forge/"' },
+  { id: 'envoyer', label: 'Laravel Envoyer', url: '/api/envoyer/openapi.json', prefix: '/api/envoyer', envHint: 'POST https://infrahq.org/api/envoyer/projects/{id}/deployments' },
+] as const
+
+const activeTabMeta = derived(() => specTabs.find(t => t.id === activeSpec()) || specTabs[0])
+
+async function loadSpec(id: 'core' | 'cloud' | 'vapor' | 'forge' | 'envoyer') {
+  activeSpec.set(id)
+  tryResult.set('')
+  const meta = specTabs.find(t => t.id === id) || specTabs[0]
+  try {
+    const res = await fetch(meta.url)
+    if (res.ok)
+      spec.set(await res.json())
+  }
+  catch {}
+}
 
 const endpoints = derived(() => {
-  const paths = spec()?.paths || {}
+  const s = spec()
   const q = filter().trim().toLowerCase()
-  return Object.entries(paths)
-    .flatMap(([path, methods]: [string, any]) =>
-      Object.entries(methods).map(([method, meta]: [string, any]) => ({
-        method: method.toUpperCase(),
-        path,
-        summary: meta.summary || '',
-      })))
-    .filter(e => !q || `${e.method} ${e.path} ${e.summary}`.toLowerCase().includes(q))
+  const rows: Array<{ method: string, path: string, summary: string }> = []
+
+  if (s?.paths) {
+    for (const [path, methods] of Object.entries(s.paths as Record<string, any>)) {
+      for (const [method, meta] of Object.entries(methods || {})) {
+        rows.push({ method: method.toUpperCase(), path, summary: (meta as any)?.summary || '' })
+      }
+    }
+  }
+  else if (Array.isArray(s?.endpoints)) {
+    for (const line of s.endpoints as string[]) {
+      const [methodsPart, pathPart] = line.split(/\s+/, 2)
+      rows.push({ method: methodsPart || 'GET', path: pathPart || '/', summary: s.service || 'Drop-in compatibility endpoint' })
+    }
+  }
+
+  return rows.filter(e => !q || `${e.method} ${e.path} ${e.summary}`.toLowerCase().includes(q))
 })
 
-onMount(async () => {
-  const res = await fetch('/api/openapi.json')
-  if (res.ok)
-    spec.set(await res.json())
+async function tryGetEndpoint(path: string) {
+  const full = `${activeTabMeta().prefix}${path.startsWith('/') ? path : `/${path}`}`
+  if (full.includes('{')) {
+    tryResult.set(`Parameterized route: replace {id} and run:\ncurl -sS "${full}" -H "Authorization: Bearer $INFRAHQ_TOKEN"`)
+    return
+  }
+  try {
+    const res = await fetch(full)
+    const txt = await res.text()
+    tryResult.set(`HTTP ${res.status} ${full}\n${txt.slice(0, 1200)}`)
+  }
+  catch (err) {
+    tryResult.set(`Request failed: ${String(err)}`)
+  }
+}
+
+onMount(() => {
+  void loadSpec('core')
 })
 </script>
 
@@ -33,23 +80,52 @@ onMount(async () => {
 <section class="flex flex-col gap-6 mx-auto px-4 py-14 sm:px-6 max-w-5xl">
   <div class="flex flex-wrap gap-4 items-end justify-between">
     <div>
-      <p class="font-mono text-accent text-xs tracking-wider uppercase">OpenAPI 3.1 + MCP 2025-03-26</p>
-      <h1 class="mt-1 font-bold text-3xl text-fg-strong tracking-tight">InfraHQ API Reference</h1>
-      <p class="mt-1 text-fg-muted text-sm">Authenticate with `Authorization: Bearer ihq_pat_...` or exchange GitHub Actions OIDC tokens via `POST /api/auth/oidc/exchange`.</p>
+      <p class="font-mono text-accent text-xs tracking-wider uppercase">OpenAPI 3.1 + JSON:API 1.0 + MCP 2025-03-26</p>
+      <h1 class="mt-1 font-bold text-3xl text-fg-strong tracking-tight">InfraHQ Multi-Spec API Playground</h1>
+      <p class="mt-1 text-fg-muted text-sm">Browse and live-test the Core InfraHQ API alongside drop-in Laravel Cloud, Laravel Vapor, Laravel Forge, and Laravel Envoyer compatibility APIs.</p>
     </div>
-    <a href="/api/openapi.json" class="px-3.5 py-2 font-mono text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Raw openapi.json</a>
+    <div class="flex flex-wrap gap-2">
+      <a href="/api/openapi.json" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Core openapi.json</a>
+      <a href="/api/cloud/openapi.json" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Cloud openapi.json</a>
+      <a href="/api/envoyer/openapi.json" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Envoyer openapi.json</a>
+    </div>
   </div>
 
-  <input type="search" placeholder="Filter endpoints (e.g. deploy, server, mcp, billing, audit)..." :value="filter()" @input="filter.set($event.target.value)" class="px-3.5 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
+  <div class="flex flex-wrap gap-1.5 p-1 bg-surface border border-line rounded-control">
+    <template :for="tab in specTabs" :key="tab.id">
+      <button
+        type="button"
+        @click="loadSpec(tab.id)"
+        class="px-3 py-1.5 font-medium text-xs rounded-control transition-colors"
+        :class="activeSpec() === tab.id ? 'bg-panel text-fg-strong shadow-xs border border-line' : 'text-fg-muted hover:text-fg-strong'"
+        :text="tab.label"
+      ></button>
+    </template>
+  </div>
+
+  <div class="flex flex-wrap gap-2 items-center justify-between px-3.5 py-2.5 font-mono text-xs bg-panel border border-line rounded-control">
+    <code class="text-fg-strong" :text="activeTabMeta().envHint"></code>
+    <span class="text-fg-muted" :text="`${endpoints().length} endpoints`"></span>
+  </div>
+
+  <input type="search" placeholder="Filter endpoints (e.g. deploy, environment, server, cache, webhook, mcp)..." :value="filter()" @input="filter.set($event.target.value)" class="px-3.5 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
+
+  <pre :show="tryResult() !== ''" class="overflow-x-auto p-3.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" :text="tryResult()"></pre>
 
   <div class="flex flex-col gap-2">
     <template :for="ep in endpoints()" :key="`${ep.method} ${ep.path}`">
       <div class="flex flex-wrap gap-3 items-center justify-between p-3.5 bg-panel border border-line rounded-control">
-        <div class="flex gap-3 items-center">
-          <span class="px-2 py-0.5 w-16 font-mono font-semibold text-[11px] text-accent-soft-ink text-center bg-accent-soft rounded" :text="ep.method"></span>
-          <code class="font-mono text-fg-strong text-xs" :text="`/api${ep.path}`"></code>
+        <div class="flex gap-3 items-center min-w-0">
+          <span class="shrink-0 px-2 py-0.5 min-w-16 font-mono font-semibold text-[11px] text-accent-soft-ink text-center bg-accent-soft rounded" :text="ep.method"></span>
+          <code class="font-mono text-fg-strong text-xs truncate" :text="`${activeTabMeta().prefix}${ep.path}`"></code>
+          <span class="text-fg-muted text-xs truncate" :text="ep.summary"></span>
         </div>
-        <span class="text-fg-muted text-xs" :text="ep.summary"></span>
+        <button
+          :show="ep.method.includes('GET')"
+          type="button"
+          @click="tryGetEndpoint(ep.path)"
+          class="px-2.5 py-1 font-mono text-[11px] text-fg-strong bg-surface hover:bg-accent-soft border border-line rounded-control"
+        >Try GET</button>
       </div>
     </template>
   </div>

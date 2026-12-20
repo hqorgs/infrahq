@@ -8,6 +8,18 @@ const navActive = '/changelog'
 
 const releases = [
   {
+    version: 'v1.5.0',
+    date: '2026-12-19',
+    title: 'Drop-In Laravel Cloud, Vapor, Forge, Vercel & Netlify APIs, 12 Pantry Runtimes & 20/20 Zero-CLS',
+    highlights: [
+      'Drop-in compatibility APIs: Laravel Cloud JSON:API 1.0 (/api/cloud), Laravel Vapor CLI & vapor-core (/api/vapor), Laravel Forge v1 (/api/forge/v1), Vercel (/api/vercel) & Netlify (/api/netlify)',
+      '12 Pantry-native polyglot runtimes (Laravel, WordPress, Rails 8, Stacks, Next.js, Nuxt, Astro, Django, FastAPI, Go, Rust, Phoenix) with fleet drift/CVE auditing and rolling canary upgrades',
+      '20/20 (100%) Zero-CLS SSR-hydrated dashboard views, multiplexed SSE EventStream (/api/events/stream), and interactive multi-spec /docs/api Playground',
+      'Enterprise Security Control Center: pre-deploy secret leak scanner, SAML/OIDC SSO + SCIM, WAF OWASP packs, 2-person approval quorum, asciinema .cast SSH audit logs, and SOC 2/HIPAA evidence export',
+      'Production /healthz, /readyz, Prometheus /metrics, Terraform HCL export, keyless OIDC CI workflows, public /status/{slug} pages, and 1-command self-host install.sh',
+    ],
+  },
+  {
     version: 'v1.4.0',
     date: '2026-12-18',
     title: 'Model-Driven Migrations, BugHQ-Grade STX Mobile, 1-Click HQ Stack & Self-Dogfooding',
