@@ -387,6 +387,11 @@ function getDb(): Database {
 
   const db = new Database(dbPath)
   db.exec('PRAGMA journal_mode = WAL;')
+  // With a write-ahead log, NORMAL syncs at checkpoints rather than on every
+  // commit. The file cannot be corrupted by a crash; only a power cut can
+  // lose the last commits. INFRAHQ_SQLITE_SYNCHRONOUS=FULL restores a sync per write.
+  db.exec(`PRAGMA synchronous = ${/^(?:OFF|NORMAL|FULL|EXTRA)$/i.test(process.env.INFRAHQ_SQLITE_SYNCHRONOUS ?? '') ? process.env.INFRAHQ_SQLITE_SYNCHRONOUS : 'NORMAL'};`)
+  db.exec('PRAGMA busy_timeout = 5000;')
   applyGeneratedModelMigrations(db)
 
   ensureColumnMigrations(db)
