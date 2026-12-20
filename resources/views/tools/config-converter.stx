@@ -29,7 +29,7 @@ const busy = state(false)
 async function convertNow() {
   busy.set(true)
   try {
-    const res = await fetch('/api/tools/convert-config', {
+    const res = await apiFetch('/api/tools/convert-config', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ format: format(), content: rawConfig() }),

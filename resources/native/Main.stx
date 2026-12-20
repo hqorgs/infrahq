@@ -106,7 +106,7 @@ function connectCommandFor(r: FleetResource): string {
 
 async function copyText(text: string, label: string): Promise<void> {
   try {
-    await fetch('/api/desktop/copy', {
+    await apiFetch('/api/desktop/copy', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ text }),
@@ -120,7 +120,7 @@ async function copyText(text: string, label: string): Promise<void> {
 
 async function openTerminal(cmd: string): Promise<void> {
   try {
-    const res = await fetch('/api/desktop/open-ssh', {
+    const res = await apiFetch('/api/desktop/open-ssh', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ command: cmd }),
@@ -135,7 +135,7 @@ async function openTerminal(cmd: string): Promise<void> {
 
 async function resolveAlert(id: string): Promise<void> {
   try {
-    await fetch(`/api/alerts/${encodeURIComponent(id)}/resolve`, { method: 'POST' })
+    await apiFetch(`/api/alerts/${encodeURIComponent(id)}/resolve`, { method: 'POST' })
     alerts.set(alerts().map(a => a.id === id ? { ...a, status: 'resolved' } : a))
     showToast(`Resolved alert ${id}`)
   }
@@ -146,7 +146,7 @@ async function resolveAlert(id: string): Promise<void> {
 
 async function markPostureFixed(id: string): Promise<void> {
   try {
-    const res = await fetch(`/api/posture/${encodeURIComponent(id)}/status`, {
+    const res = await apiFetch(`/api/posture/${encodeURIComponent(id)}/status`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ status: 'fixed' }),
@@ -165,7 +165,7 @@ async function markPostureFixed(id: string): Promise<void> {
 
 async function probeSelectedResource(r: FleetResource): Promise<void> {
   try {
-    const res = await fetch(`/api/resources/${encodeURIComponent(r.id)}/action`, {
+    const res = await apiFetch(`/api/resources/${encodeURIComponent(r.id)}/action`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ action: 'healthcheck' }),

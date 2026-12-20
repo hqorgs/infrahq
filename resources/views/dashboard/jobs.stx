@@ -27,7 +27,7 @@ async function loadJobs() {
 }
 
 async function retryJob(id: string) {
-  const res = await fetch(`/api/jobs/${encodeURIComponent(id)}/retry`, { method: 'POST' })
+  const res = await apiFetch(`/api/jobs/${encodeURIComponent(id)}/retry`, { method: 'POST' })
   if (res.ok) {
     notice.set(`Re-queued job ${id}`)
     await loadJobs()

@@ -62,7 +62,7 @@ const copiedInstall = state(false)
 async function runMcpDemo(tool: string) {
   mcpBusy.set(true)
   try {
-    const res = await fetch('/api/public/mcp-demo', {
+    const res = await apiFetch('/api/public/mcp-demo', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: {} } }),

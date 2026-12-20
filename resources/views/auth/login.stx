@@ -21,7 +21,7 @@ async function submitLogin() {
   }
   submitting.set(true)
   try {
-    const res = await fetch('/api/auth/login', {
+    const res = await apiFetch('/api/auth/login', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ email: email().trim(), password: password() }),
@@ -44,7 +44,7 @@ async function submitLogin() {
 
 async function startPasskeyLogin() {
   errorMsg.set('')
-  const res = await fetch('/api/auth/passkey/challenge', {
+  const res = await apiFetch('/api/auth/passkey/challenge', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ email: email().trim() || undefined }),

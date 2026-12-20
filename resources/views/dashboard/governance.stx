@@ -17,7 +17,7 @@ const syncPlan = state<any>(null)
 const licenseResult = state<any>(null)
 
 async function evaluatePolicies() {
-  const res = await fetch('/api/policy/evaluate', {
+  const res = await apiFetch('/api/policy/evaluate', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -37,7 +37,7 @@ async function evaluatePolicies() {
 }
 
 async function previewSecretsSync() {
-  const res = await fetch('/api/secrets/sync-plan', {
+  const res = await apiFetch('/api/secrets/sync-plan', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -53,7 +53,7 @@ async function previewSecretsSync() {
 }
 
 async function runLicenseAudit() {
-  const res = await fetch('/api/compliance/license-gate', {
+  const res = await apiFetch('/api/compliance/license-gate', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({

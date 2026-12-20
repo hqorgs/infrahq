@@ -14,7 +14,7 @@ const projectCount = state(4)
 const plan = state<any>(null)
 
 async function runPlan() {
-  const res = await fetch('/api/migrate/competitor-plan', {
+  const res = await apiFetch('/api/migrate/competitor-plan', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ source: source(), currentMonthlyUsd: monthlyUsd(), projectCount: projectCount() }),

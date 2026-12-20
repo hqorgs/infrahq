@@ -28,7 +28,7 @@ async function loadData() {
 async function createToken() {
   if (!tokenLabel().trim())
     return
-  const res = await fetch('/api/tokens', {
+  const res = await apiFetch('/api/tokens', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ label: tokenLabel().trim(), role: tokenRole(), expiryDays: 90 }),
@@ -43,7 +43,7 @@ async function createToken() {
 }
 
 async function revokeToken(id: string) {
-  await fetch(`/api/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  await apiFetch(`/api/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' })
   notice.set(`Revoked token ${id}`)
   await loadData()
 }

@@ -44,7 +44,7 @@ async function sendInvite() {
     errorMsg.set('Enter a valid teammate email address.')
     return
   }
-  const res = await fetch('/api/team/invites', {
+  const res = await apiFetch('/api/team/invites', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ email: inviteEmail().trim(), role: inviteRole() }),
@@ -64,7 +64,7 @@ async function createTeam() {
   errorMsg.set('')
   if (!newTeamName().trim())
     return
-  const res = await fetch('/api/teams', {
+  const res = await apiFetch('/api/teams', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ name: newTeamName().trim() }),
@@ -81,7 +81,7 @@ async function createTeam() {
 
 async function changeRole(memberId: string, role: string) {
   errorMsg.set('')
-  const res = await fetch(`/api/team/members/${encodeURIComponent(memberId)}`, {
+  const res = await apiFetch(`/api/team/members/${encodeURIComponent(memberId)}`, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ role }),
@@ -99,7 +99,7 @@ async function removeMember(memberId: string, email: string) {
   const ok = await stxConfirm(`Remove ${email} from this workspace?`)
   if (!ok)
     return
-  const res = await fetch(`/api/team/members/${encodeURIComponent(memberId)}`, { method: 'DELETE' })
+  const res = await apiFetch(`/api/team/members/${encodeURIComponent(memberId)}`, { method: 'DELETE' })
   const body = await res.json()
   if (!res.ok || !body.ok) {
     errorMsg.set(body.error || 'Could not remove member')
@@ -110,7 +110,7 @@ async function removeMember(memberId: string, email: string) {
 }
 
 async function revokeInvite(id: string) {
-  const res = await fetch(`/api/team/invites/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  const res = await apiFetch(`/api/team/invites/${encodeURIComponent(id)}`, { method: 'DELETE' })
   if (res.ok) {
     notice.set('Revoked pending invitation.')
     await loadTeamData()

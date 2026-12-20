@@ -84,7 +84,7 @@ const newProjectedUsd = derived(() => Math.max(0, baseProjectedUsd() - simulated
 const budgetUsagePct = derived(() => Math.min(150, Math.round((newProjectedUsd() / Math.max(1, budgetUsd())) * 100)))
 
 async function saveBudget() {
-  const res = await fetch('/api/budgets', {
+  const res = await apiFetch('/api/budgets', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({

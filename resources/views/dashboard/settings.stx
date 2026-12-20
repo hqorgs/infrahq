@@ -46,7 +46,7 @@ function toggleGcpProject(id: string) {
 async function saveCloudSelection() {
   saving.set(true)
   try {
-    const res = await fetch('/api/clouds/local-selection', {
+    const res = await apiFetch('/api/clouds/local-selection', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({

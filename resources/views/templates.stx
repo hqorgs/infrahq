@@ -16,7 +16,7 @@ const deployingId = state('')
 async function deployTemplate(tpl: { id: string, name: string, repoUrl: string, framework: string, provider: string, region: string, deployTarget: string, addons: string[] }) {
   deployingId.set(tpl.id)
   try {
-    const res = await fetch('/api/projects', {
+    const res = await apiFetch('/api/projects', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({

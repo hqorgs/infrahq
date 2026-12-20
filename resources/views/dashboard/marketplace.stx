@@ -35,7 +35,7 @@ onMount(async () => {
 })
 
 async function deployBlueprint(bp: any) {
-  const res = await fetch('/api/deployments', {
+  const res = await apiFetch('/api/deployments', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ projectId: 'proj-infrahq-web', branch: 'main', commitMessage: `1-Click Marketplace deploy: ${bp.name} (${bp.image})` }),

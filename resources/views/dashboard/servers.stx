@@ -45,7 +45,7 @@ async function loadMeshPeers() {
 }
 
 async function handleMintSshCert() {
-  const res = await fetch(`/api/servers/${encodeURIComponent(targetServerId())}/ssh-cert`, {
+  const res = await apiFetch(`/api/servers/${encodeURIComponent(targetServerId())}/ssh-cert`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ ttlHours: 4 }),
@@ -58,7 +58,7 @@ async function handleMintSshCert() {
 }
 
 async function handleEnrollMesh() {
-  const res = await fetch(`/api/servers/${encodeURIComponent(targetServerId())}/mesh`, { method: 'POST' })
+  const res = await apiFetch(`/api/servers/${encodeURIComponent(targetServerId())}/mesh`, { method: 'POST' })
   const body = await res.json()
   if (body.ok) {
     generatedScript.set(body.wgConfig || '')
@@ -77,7 +77,7 @@ async function handleVpnProfile() {
 }
 
 async function handleRollingBroadcast() {
-  const res = await fetch('/api/servers/broadcast', {
+  const res = await apiFetch('/api/servers/broadcast', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ command: remoteCmd().trim(), batchSize: 1 }),
@@ -108,7 +108,7 @@ async function refreshForge() {
 async function handleProvisionServer() {
   if (!srvName().trim())
     return
-  const res = await fetch('/api/servers', {
+  const res = await apiFetch('/api/servers', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -131,7 +131,7 @@ async function handleProvisionServer() {
 async function handleAttachSite() {
   if (!siteDomain().trim())
     return
-  const res = await fetch(`/api/servers/${encodeURIComponent(targetServerId())}/sites`, {
+  const res = await apiFetch(`/api/servers/${encodeURIComponent(targetServerId())}/sites`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ domain: siteDomain().trim() }),
@@ -148,7 +148,7 @@ async function handleAttachSite() {
 async function handleCreateDaemon() {
   if (!daemonName().trim() || !daemonCmd().trim())
     return
-  const res = await fetch(`/api/servers/${encodeURIComponent(targetServerId())}/daemons`, {
+  const res = await apiFetch(`/api/servers/${encodeURIComponent(targetServerId())}/daemons`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ name: daemonName().trim(), command: daemonCmd().trim(), replicas: 2 }),
@@ -165,7 +165,7 @@ async function handleCreateDaemon() {
 async function handleCreateDb() {
   if (!dbName().trim())
     return
-  const res = await fetch('/api/databases', {
+  const res = await apiFetch('/api/databases', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ name: dbName().trim(), engine: dbEngine(), provider: 'hetzner', region: 'fsn1' }),
@@ -179,7 +179,7 @@ async function handleCreateDb() {
 }
 
 async function handleTriggerBackup(db: any) {
-  const res = await fetch('/api/backups', {
+  const res = await apiFetch('/api/backups', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ targetType: 'database', targetId: db.id, targetName: db.name, destination: 'r2', verifyRestore: true }),
@@ -192,7 +192,7 @@ async function handleTriggerBackup(db: any) {
 }
 
 async function handleRunRemoteCmd() {
-  const res = await fetch(`/api/servers/${encodeURIComponent(targetServerId())}/command`, {
+  const res = await apiFetch(`/api/servers/${encodeURIComponent(targetServerId())}/command`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ command: remoteCmd().trim() }),

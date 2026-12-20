@@ -35,7 +35,7 @@ async function submitRegister() {
   }
   submitting.set(true)
   try {
-    const res = await fetch('/api/auth/register', {
+    const res = await apiFetch('/api/auth/register', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({

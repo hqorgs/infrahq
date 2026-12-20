@@ -32,7 +32,7 @@ async function upgradePlan(planId: string) {
   busyPlan.set(planId)
   notice.set('')
   try {
-    const res = await fetch('/api/billing/checkout', {
+    const res = await apiFetch('/api/billing/checkout', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ plan: planId, currency: currency() }),

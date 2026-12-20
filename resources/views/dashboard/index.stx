@@ -276,7 +276,7 @@ async function copyConnectCommand(cmd: string, id: string, ev?: MouseEvent) {
 async function actOnAlert(id: string, action: 'ack' | 'resolve') {
   alertBusyId.set(id)
   try {
-    const res = await fetch(`/api/alerts/${encodeURIComponent(id)}/${action}`, { method: 'POST' })
+    const res = await apiFetch(`/api/alerts/${encodeURIComponent(id)}/${action}`, { method: 'POST' })
     if (res.ok)
       alerts.set(alerts().map(a => a.id === id ? { ...a, status: action === 'ack' ? 'acknowledged' : 'resolved' } : a))
   }

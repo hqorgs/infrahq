@@ -67,7 +67,7 @@ async function loadRound3Panels(pid: string) {
 async function handleBulkImportEnv() {
   if (!bulkEnvText().trim())
     return
-  const res = await fetch(`/api/projects/${encodeURIComponent(deployProjectId())}/secrets/import`, {
+  const res = await apiFetch(`/api/projects/${encodeURIComponent(deployProjectId())}/secrets/import`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ scope: secretScope(), dotenv: bulkEnvText() }),
@@ -81,7 +81,7 @@ async function handleBulkImportEnv() {
 }
 
 async function handleTestEdgePath() {
-  const res = await fetch(`/api/projects/${encodeURIComponent(deployProjectId())}/edge-rules/test`, {
+  const res = await apiFetch(`/api/projects/${encodeURIComponent(deployProjectId())}/edge-rules/test`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ path: edgeTestPath() }),
@@ -93,7 +93,7 @@ async function handleTestEdgePath() {
 }
 
 async function handleApprovalDecision(id: string, decision: 'approved' | 'rejected') {
-  const res = await fetch(`/api/approvals/${encodeURIComponent(id)}/decide`, {
+  const res = await apiFetch(`/api/approvals/${encodeURIComponent(id)}/decide`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ decision }),
@@ -167,7 +167,7 @@ async function handleCreateProject() {
     return
   busy.set(true)
   try {
-    const res = await fetch('/api/projects', {
+    const res = await apiFetch('/api/projects', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -197,7 +197,7 @@ async function handleCreateProject() {
 async function handleTriggerDeploy() {
   busy.set(true)
   try {
-    const res = await fetch('/api/deployments', {
+    const res = await apiFetch('/api/deployments', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -224,7 +224,7 @@ async function handleTriggerDeploy() {
 async function handleCreatePreview() {
   busy.set(true)
   try {
-    const res = await fetch('/api/previews', {
+    const res = await apiFetch('/api/previews', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -254,7 +254,7 @@ async function handleCreatePreview() {
 async function handleRollback(id: string) {
   busy.set(true)
   try {
-    const res = await fetch(`/api/deployments/${encodeURIComponent(id)}/rollback`, {
+    const res = await apiFetch(`/api/deployments/${encodeURIComponent(id)}/rollback`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ reason: 'Instant 1-click dashboard rollback' }),
@@ -281,7 +281,7 @@ async function handleDiagnose(id: string) {
 async function handleSaveSecret() {
   if (!secretKey().trim() || !secretValue().trim())
     return
-  const res = await fetch(`/api/projects/${encodeURIComponent(deployProjectId())}/secrets`, {
+  const res = await apiFetch(`/api/projects/${encodeURIComponent(deployProjectId())}/secrets`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ scope: secretScope(), key: secretKey().trim(), value: secretValue().trim() }),
@@ -301,7 +301,7 @@ async function handleSaveSecret() {
 async function handleCreateFreeze() {
   if (!freezeReason().trim())
     return
-  const res = await fetch('/api/freezes', {
+  const res = await apiFetch('/api/freezes', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -319,13 +319,13 @@ async function handleCreateFreeze() {
 }
 
 async function handleEndFreeze(id: string) {
-  await fetch(`/api/freezes/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  await apiFetch(`/api/freezes/${encodeURIComponent(id)}`, { method: 'DELETE' })
   notice.set('Deploy freeze lifted')
   await refreshHub()
 }
 
 async function handlePlanDiff() {
-  const res = await fetch('/api/plan-diff', {
+  const res = await apiFetch('/api/plan-diff', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -344,7 +344,7 @@ async function handlePlanDiff() {
 }
 
 async function toggleEnvStatus(env: any, nextStatus: string) {
-  await fetch(`/api/environments/${encodeURIComponent(env.id)}`, {
+  await apiFetch(`/api/environments/${encodeURIComponent(env.id)}`, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ status: nextStatus }),

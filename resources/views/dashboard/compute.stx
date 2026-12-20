@@ -47,7 +47,7 @@ async function runNodeAction(id: string, name: string, action: 'healthcheck' | '
   }
   busyNodeId.set(id)
   try {
-    const res = await fetch(`/api/resources/${encodeURIComponent(id)}/action`, {
+    const res = await apiFetch(`/api/resources/${encodeURIComponent(id)}/action`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ action }),

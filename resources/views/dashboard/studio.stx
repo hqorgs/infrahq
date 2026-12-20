@@ -28,7 +28,7 @@ async function runStudioQuery() {
   queryBusy.set(true)
   queryError.set('')
   try {
-    const res = await fetch('/api/database/studio/query', {
+    const res = await apiFetch('/api/database/studio/query', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ sql: sqlQuery(), maxRows: 50 }),
@@ -48,7 +48,7 @@ async function runStudioQuery() {
 }
 
 async function runPgTune() {
-  const res = await fetch('/api/database/pgtune', {
+  const res = await apiFetch('/api/database/pgtune', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ ramGb: ramGb(), vcpus: vcpus(), storage: 'nvme' }),
@@ -59,7 +59,7 @@ async function runPgTune() {
 }
 
 async function runPitrPlan() {
-  const res = await fetch('/api/database/pitr-plan', {
+  const res = await apiFetch('/api/database/pitr-plan', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ engine: pitrEngine(), targetTimestampIso: pitrTimestamp(), targetBranchName: 'pitr-preview' }),

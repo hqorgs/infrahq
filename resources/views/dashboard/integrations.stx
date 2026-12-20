@@ -45,7 +45,7 @@ async function approveCliConnect() {
   cliApproving.set(true)
   errorNotice.set('')
   try {
-    const res = await fetch(`/api/cli/connect/${encodeURIComponent(cliConnectCode())}/approve`, {
+    const res = await apiFetch(`/api/cli/connect/${encodeURIComponent(cliConnectCode())}/approve`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -83,7 +83,7 @@ async function provisionFullStack() {
   stackBusy.set(true)
   errorNotice.set('')
   try {
-    const res = await fetch('/api/hq/provision-stack', {
+    const res = await apiFetch('/api/hq/provision-stack', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ projectSlug: projectSlugInput().trim() || 'infrahq', domain: dnsDomain().trim() || 'infrahq.org' }),
@@ -105,7 +105,7 @@ async function provisionFullStack() {
 async function verifyAllConnections() {
   verifyBusy.set(true)
   try {
-    const res = await fetch('/api/hq/verify-all', { method: 'POST' })
+    const res = await apiFetch('/api/hq/verify-all', { method: 'POST' })
     const body = await res.json()
     if (res.ok && body.ok) {
       notice.set(`Verified ${body.checked} HQ connections (${body.healthy} healthy).`)
@@ -119,7 +119,7 @@ async function verifyAllConnections() {
 async function connectService(slug: string, defaultUrl: string) {
   connectingSlug.set(slug)
   try {
-    const res = await fetch('/api/hq/provision', {
+    const res = await apiFetch('/api/hq/provision', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ service: slug, url: defaultUrl, projectSlug: projectSlugInput().trim() || 'infrahq', domain: dnsDomain().trim() || 'infrahq.org' }),
@@ -136,7 +136,7 @@ async function connectService(slug: string, defaultUrl: string) {
 }
 
 async function previewCommsDns() {
-  const res = await fetch('/api/hq/commshq/dns-preview', {
+  const res = await apiFetch('/api/hq/commshq/dns-preview', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ domain: dnsDomain().trim() }),

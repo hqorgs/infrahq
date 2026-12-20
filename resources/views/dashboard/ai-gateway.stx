@@ -19,7 +19,7 @@ const carbonResult = state<any>(null)
 const doraMetrics = state<any>(null)
 
 async function testAiGateway() {
-  const res = await fetch('/api/ai-gateway/meter', {
+  const res = await apiFetch('/api/ai-gateway/meter', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ projectId: 'proj-infrahq-web', provider: aiProvider(), model: 'default', inputTokens: aiTokensIn(), outputTokens: aiTokensOut(), monthlyHardCapCents: 25000 }),
@@ -28,7 +28,7 @@ async function testAiGateway() {
 }
 
 async function runLogClustering() {
-  const res = await fetch('/api/logs/cluster', {
+  const res = await apiFetch('/api/logs/cluster', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ lines: logInput().split('\n') }),
@@ -37,7 +37,7 @@ async function runLogClustering() {
 }
 
 async function runCarbonCheck() {
-  const res = await fetch('/api/finops/carbon', {
+  const res = await apiFetch('/api/finops/carbon', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ region: carbonRegion(), vcpus: 8 }),

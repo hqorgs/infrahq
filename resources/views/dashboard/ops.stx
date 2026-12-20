@@ -42,7 +42,7 @@ async function loadAll() {
 }
 
 async function askCopilot() {
-  const res = await fetch('/api/copilot/query', {
+  const res = await apiFetch('/api/copilot/query', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ question: copilotQuestion() }),
@@ -54,7 +54,7 @@ async function askCopilot() {
 
 async function toggleEuSovereign() {
   const next = !sovereign()?.data?.euOnly
-  const res = await fetch('/api/sovereign', {
+  const res = await apiFetch('/api/sovereign', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ euOnly: next }),
@@ -66,7 +66,7 @@ async function toggleEuSovereign() {
 }
 
 async function addGpuWorker() {
-  const res = await fetch('/api/gpu', {
+  const res = await apiFetch('/api/gpu', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ name: `vllm-coder-${gpuFleet().length + 1}`, provider: 'hetzner', runtime: 'vllm' }),
@@ -78,7 +78,7 @@ async function addGpuWorker() {
 }
 
 async function createTunnel() {
-  const res = await fetch('/api/tunnels', {
+  const res = await apiFetch('/api/tunnels', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ localPort: 3000, requireSso: true }),
@@ -91,7 +91,7 @@ async function createTunnel() {
 }
 
 async function runSqlLint() {
-  const res = await fetch('/api/migrations/lint', {
+  const res = await apiFetch('/api/migrations/lint', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ sql: sqlInput() }),
@@ -102,7 +102,7 @@ async function runSqlLint() {
 }
 
 async function planDrEject() {
-  const res = await fetch('/api/dr/failover', {
+  const res = await apiFetch('/api/dr/failover', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ projectId: 'proj-infrahq-web', targetProvider: 'gcp', targetRegion: 'europe-west3' }),

@@ -45,7 +45,7 @@ async function loadAccounts() {
 }
 
 async function toggleWriteConsent(acc: any) {
-  const res = await fetch(`/api/accounts/${encodeURIComponent(acc.id)}`, {
+  const res = await apiFetch(`/api/accounts/${encodeURIComponent(acc.id)}`, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ allowWriteActions: !acc.allowWriteActions }),
@@ -60,7 +60,7 @@ async function disconnectAccount(acc: any) {
   const ok = await stxConfirm(`Disconnect cloud account ${acc.label} (${acc.provider.toUpperCase()})?`)
   if (!ok)
     return
-  const res = await fetch(`/api/accounts/${encodeURIComponent(acc.id)}`, { method: 'DELETE' })
+  const res = await apiFetch(`/api/accounts/${encodeURIComponent(acc.id)}`, { method: 'DELETE' })
   if (res.ok) {
     feedback.set(`Disconnected ${acc.label}.`)
     await loadAccounts()
@@ -70,7 +70,7 @@ async function disconnectAccount(acc: any) {
 async function createApiToken() {
   tokNotice.set('')
   newPlainToken.set('')
-  const res = await fetch('/api/tokens', {
+  const res = await apiFetch('/api/tokens', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ label: tokLabel().trim() || 'CLI / MCP Token', role: tokRole(), expiryDays: Number(tokExpiry()) }),
@@ -87,7 +87,7 @@ async function createApiToken() {
 }
 
 async function revokeToken(id: string) {
-  const res = await fetch(`/api/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  const res = await apiFetch(`/api/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' })
   if (res.ok) {
     tokNotice.set(`Revoked token ${id}`)
     await loadAccounts()
@@ -99,7 +99,7 @@ async function addWebhook() {
     whNotice.set('Webhook URL must start with https://')
     return
   }
-  const res = await fetch('/api/webhooks', {
+  const res = await apiFetch('/api/webhooks', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ channel: whChannel(), label: whLabel().trim() || undefined, url: whUrl().trim() }),
@@ -117,7 +117,7 @@ async function addWebhook() {
 }
 
 async function testWebhook(id: string) {
-  const res = await fetch(`/api/webhooks/${encodeURIComponent(id)}/test`, { method: 'POST' })
+  const res = await apiFetch(`/api/webhooks/${encodeURIComponent(id)}/test`, { method: 'POST' })
   const body = await res.json()
   if (body.ok) {
     whNotice.set(`Delivered test alert to ${id} at ${body.deliveredAt}`)
@@ -136,7 +136,7 @@ async function connectAccount() {
   saving.set(true)
   feedback.set('')
   try {
-    const res = await fetch('/api/accounts', {
+    const res = await apiFetch('/api/accounts', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({

@@ -35,7 +35,7 @@ const scanSummary = state('')
 
 async function toggleEuSovereignMode() {
   const next = !euModeEnabled()
-  const res = await fetch('/api/compliance/eu-sovereign', {
+  const res = await apiFetch('/api/compliance/eu-sovereign', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ enabled: next }),
@@ -50,7 +50,7 @@ async function toggleEuSovereignMode() {
 async function runQuickSecurityScan() {
   scanBusy.set(true)
   try {
-    const res = await fetch('/api/security/malware/scan', {
+    const res = await apiFetch('/api/security/malware/scan', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ fileName: 'release-bundle.tar.gz', content: 'clean-release-probe' }),
@@ -92,7 +92,7 @@ onMount(async () => {
 })
 
 async function setStatus(id: string, status: 'open' | 'fixed' | 'muted') {
-  const res = await fetch(`/api/posture/${encodeURIComponent(id)}/status`, {
+  const res = await apiFetch(`/api/posture/${encodeURIComponent(id)}/status`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ status }),
