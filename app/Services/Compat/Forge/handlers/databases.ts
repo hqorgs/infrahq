@@ -8,6 +8,7 @@ import { recordEvent, serverOf } from '../context'
 import { idParam, rowList } from '../engine'
 import { invalid, invalidField, notFound } from '../http'
 import { on } from '../registry'
+import * as scripts from '../remote-scripts'
 import { resource } from '../resource'
 import { deleteRecord, findRecord, insertRecord, listRecords, updateRecord } from '../store'
 import { nextRun } from './schedule'
@@ -49,7 +50,20 @@ resource({
     data: { database_ids: call.body.database_ids ? ownedIds(call, 'database', scoped.serverId, call.body.database_ids, 'database_ids') : row.data.database_ids },
   }),
   attrs: row => ({ name: row.name, status: row.status, created_at: row.createdAt, updated_at: row.updatedAt }),
+  remote: {
+    // The password is used here and never kept.
+    created: (call, row) => {
+      const password = String(call.body.password)
+      const databases = databaseNames(call.org.teamId, row.data.database_ids)
+      return () => scripts.createDatabaseUser(row.name ?? '', password, databases, Boolean(row.data.read_only))
+    },
+    removed: (_call, row) => () => scripts.dropDatabaseUser(row.name ?? ''),
+  },
 })
+
+function databaseNames(teamId: string, ids: number[] = []): string[] {
+  return ids.map(id => findRecord(teamId, 'database', id)?.name).filter((name): name is string => Boolean(name))
+}
 
 resource({
   kind: 'database',
@@ -101,6 +115,17 @@ resource({
     }
   },
   attrs: row => ({ name: row.name, status: row.status, created_at: row.createdAt, updated_at: row.updatedAt }),
+  remote: {
+    created: (call, row) => {
+      // A user asked for in the same request is made right after its database.
+      const user = call.body.user ? { name: String(call.body.user), password: String(call.body.password) } : null
+      return () => [
+        scripts.createDatabase(row.name ?? ''),
+        ...(user ? [scripts.createDatabaseUser(user.name, user.password, [row.name ?? ''], false)] : []),
+      ].join('\n')
+    },
+    removed: (_call, row) => () => scripts.dropDatabase(row.name ?? ''),
+  },
 })
 
 on('POST @$/database/schemas/synchronizations', (call) => {
