@@ -110,6 +110,7 @@ import {
   listTeams,
   listWebhookDeliveries,
   listWebhooks,
+  normalizeTeamSlug,
   recordAuditLog,
   recordCronHeartbeat,
   registerPushToken,
@@ -118,6 +119,7 @@ import {
   revokeTeamInvite,
   saveBudgetSettings,
   setOverride,
+  teamSlugExists,
   updateProjectAddons,
   updateStoredAccount,
   updateTeamMemberRole,
@@ -1535,6 +1537,8 @@ route.post('/teams', (request: any) => {
   const body = readBody(request)
   if (!body.name)
     return response.json({ ok: false, error: 'Team name is required' }, 400)
+  if (body.slug && teamSlugExists(normalizeTeamSlug(String(body.slug))))
+    return response.json({ ok: false, error: 'A team with that slug already exists' }, 409)
   const team = createTeamRecord({
     name: String(body.name),
     slug: body.slug ? String(body.slug) : undefined,

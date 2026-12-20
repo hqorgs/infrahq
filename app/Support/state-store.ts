@@ -1958,10 +1958,26 @@ export function getTeam(id: string): TeamRecord | null {
   return r ? { id: r.id, slug: r.slug, name: r.name, createdBy: r.created_by, createdAt: r.created_at } : null
 }
 
+export function normalizeTeamSlug(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+}
+
+export function teamSlugExists(slug: string): boolean {
+  return getDb().query('SELECT 1 FROM teams WHERE slug = ?').get(slug) != null
+}
+
 export function createTeamRecord(input: { name: string, slug?: string, createdBy: string, ownerEmail: string }): TeamRecord {
   const db = getDb()
   const now = new Date().toISOString()
-  const slug = (input.slug || input.name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `team-${Date.now().toString(36)}`
+  const base = normalizeTeamSlug(input.slug || input.name) || `team-${Date.now().toString(36)}`
+  // A slug the caller asked for is theirs to resolve (teamSlugExists answers
+  // it first); one derived from a name that is taken gets the next free
+  // number, the way two people called Alex each get a workspace.
+  let slug = base
+  if (!input.slug) {
+    for (let n = 2; teamSlugExists(slug); n++)
+      slug = `${base}-${n}`
+  }
   const team: TeamRecord = {
     id: generateId('team'),
     slug,
