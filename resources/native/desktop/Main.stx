@@ -70,13 +70,13 @@ const activeProfile = derived(() => profiles().find(p => p.id === activeProfileI
 const switcherOpen = state(false)
 const switcherQuery = state('')
 
-const resources = state<NativeFleetResource[]>([])
-const deployments = state<NativeDeploymentItem[]>([])
-const servers = state<NativeServerItem[]>([])
-const alerts = state<NativeAlertItem[]>([])
-const postureFindings = state<NativePostureItem[]>([])
-const localProfiles = state<Array<{ provider: string, label: string, source: string }>>([])
-const hqConnections = state<Array<{ slug: string, name: string, connected: boolean }>>([])
+const resources = keptState<NativeFleetResource[]>('ihq.desktop.resources', [])
+const deployments = keptState<NativeDeploymentItem[]>('ihq.desktop.deployments', [])
+const servers = keptState<NativeServerItem[]>('ihq.desktop.servers', [])
+const alerts = keptState<NativeAlertItem[]>('ihq.desktop.alerts', [])
+const postureFindings = keptState<NativePostureItem[]>('ihq.desktop.posture', [])
+const localProfiles = keptState<Array<{ provider: string, label: string, source: string }>>('ihq.desktop.localProfiles', [])
+const hqConnections = keptState<Array<{ slug: string, name: string, connected: boolean, url?: string, role?: string }>>('ihq.desktop.hqConnections', [])
 
 const providerFilter = state('all')
 const search = state('')
@@ -179,12 +179,12 @@ async function refreshAll(): Promise<void> {
         alerts.set(data.alerts || [])
         postureFindings.set(data.posture || [])
         hqConnections.set(data.hqConnections || [])
-        projectedSpendCents.set(data.totals?.projectedSpendCents ?? 80800)
-        potentialSavingsCents.set(data.totals?.potentialSavingsCents ?? 3620)
-        postureScore.set(data.totals?.postureScore ?? 84)
-        awsSpendCents.set(data.byProvider?.aws?.projectedCents ?? 39200)
-        gcpSpendCents.set(data.byProvider?.gcp?.projectedCents ?? 29600)
-        hetznerSpendCents.set(data.byProvider?.hetzner?.projectedCents ?? 12000)
+        projectedSpendCents.set(data.totals?.projectedSpendCents ?? 0)
+        potentialSavingsCents.set(data.totals?.potentialSavingsCents ?? 0)
+        postureScore.set(data.totals?.postureScore ?? 100)
+        awsSpendCents.set(data.byProvider?.aws?.projectedCents ?? 0)
+        gcpSpendCents.set(data.byProvider?.gcp?.projectedCents ?? 0)
+        hetznerSpendCents.set(data.byProvider?.hetzner?.projectedCents ?? 0)
         if (data.budget?.monthlyBudgetUsd)
           budgetUsd.set(Number(data.budget.monthlyBudgetUsd))
         activeFreezeReason.set(data.activeFreeze ? data.activeFreeze.reason : '')
@@ -306,6 +306,7 @@ onMount(() => {
         { id: 'nav-fleet', label: 'Fleet & Clouds', shortcut: 'cmd+4', icon: 'globe.americas.fill' },
         { id: 'nav-spend', label: 'Spend & FinOps', shortcut: 'cmd+5', icon: 'chart.bar.fill' },
         { id: 'nav-posture', label: 'Posture & Alerts', shortcut: 'cmd+6', icon: 'checkmark.shield.fill' },
+        { id: 'nav-ops', label: 'Ops & HQ Suite', shortcut: 'cmd+7', icon: 'bolt.shield.fill' },
         { separator: true },
         { id: 'switcher', label: 'Switch Workspace...', shortcut: 'cmd+k', icon: 'folder.fill' },
         { id: 'refresh', label: 'Refresh Fleet', shortcut: 'cmd+r', icon: 'arrow.clockwise' },
@@ -351,6 +352,8 @@ onMount(() => {
       activeSection.set('spend')
     else if (id === 'nav-posture')
       activeSection.set('posture')
+    else if (id === 'nav-ops')
+      activeSection.set('ops')
   })
 
   const stopMsg = onDesktopMessage((msg) => {
@@ -371,11 +374,11 @@ onMount(() => {
 })
 </script>
 
-<View class="flex-1 flex-row" :style="rootCanvasStyle()" testID="infrahq-desktop-main">
-  <!-- 220px Multi-Color Sidebar (bughq Dual-Mode Shell) -->
-  <View class="flex-col justify-between shrink-0 pb-[14px] pt-[46px] px-[12px] w-[220px]">
+<View class="relative flex-1 flex-row" :style="rootCanvasStyle()" testID="infrahq-desktop-main">
+  <!-- 224px Multi-Color Sidebar (matches config/desktop.ts --web-sidebar-width: 224) -->
+  <View class="flex-col justify-between shrink-0 pb-[14px] pt-[46px] px-[12px] w-[224px]">
     <View class="flex-col">
-      <!-- Top-Left Searchable Workspace Switcher (Cmd+K) -->
+      <!-- Top-Left Searchable Workspace Switcher Trigger (Popover floats out of flow = 0px sidebar shift) -->
       <View class="flex-col mb-[10px]">
         <Pressable
           testID="workspace-switcher"
@@ -389,29 +392,6 @@ onMount(() => {
           <Text class="flex-1 font-semibold text-[12px]" style="color: #ffffff" :numberOfLines="1" :text="activeProfile()?.name || 'InfraHQ'" />
           <Text class="font-medium text-[10px]" style="color: #ffffff78" :text="'⌘K'" />
         </Pressable>
-
-        <View :if="switcherOpen()" class="flex-col mt-[6px] p-[8px] border rounded-[12px]" style="background-color: #0000004d; border-color: #ffffff30">
-          <TextInput
-            class="px-[8px] h-[28px] text-[12px] border rounded-[7px]"
-            style="color: #ffffff; background-color: #ffffff18; border-color: #ffffff2c"
-            :bordered="false"
-            placeholder="Switch workspace..."
-            :value="switcherQuery()"
-            @input="switcherQuery.set(readEventText($event))"
-          />
-          <View class="flex-col gap-[2px] mt-[6px]">
-            <Pressable
-              :for="p in filteredProfiles()"
-              :key="p.id"
-              class="flex-row gap-[8px] items-center px-[8px] h-[28px] rounded-[7px]"
-              :style="p.id === activeProfile()?.id ? 'background-color: #ffffff28' : 'background-color: transparent'"
-              @click="chooseWorkspace(p.id)"
-            >
-              <Text class="flex-1 font-medium text-[12px]" style="color: #ffffff" :numberOfLines="1" :text="p.name" />
-              <Text class="text-[9px]" style="color: #ffffff88" :text="p.source" />
-            </Pressable>
-          </View>
-        </View>
       </View>
 
       <!-- Overview Group -->
@@ -478,7 +458,7 @@ onMount(() => {
             <Icon symbol="bolt.shield.fill" class="h-[13px] w-[13px]" style="color: #ffffff" />
           </View>
           <Text class="flex-1 font-medium text-[13px]" style="color: #ffffff" :text="'Ops'" />
-          <Text class="text-[10px]" style="color: #ffffff66" :text="'⌘6'" />
+          <Text class="text-[10px]" style="color: #ffffff66" :text="'⌘7'" />
         </Pressable>
       </View>
     </View>
@@ -517,15 +497,15 @@ onMount(() => {
       <Text class="font-medium text-[12px]" style="color: #ffffffb0" :text="syncedAt() ? ('Synced ' + syncedAt()) : 'InfraHQ'" />
       <Text class="font-semibold text-[13px]" style="color: #ffffffe8" :text="'Overview'" />
       <View class="flex-row gap-[8px] items-center">
-        <Pressable class="flex-row gap-[4px] items-center px-[12px] h-[28px] rounded-full" style="background-color: #ffffff" @click="triggerQuickDeploy()">
+        <Pressable class="flex-row gap-[4px] items-center justify-center h-[28px] w-[78px] rounded-full" style="background-color: #ffffff" @click="triggerQuickDeploy()">
           <Icon symbol="arrow.up.circle.fill" class="h-[12px] w-[12px]" style="color: #6B3A12" />
           <Text class="font-bold text-[12px]" style="color: #6B3A12" :text="'Deploy'" />
         </Pressable>
-        <Pressable class="flex-row gap-[4px] items-center px-[12px] h-[28px] rounded-full" style="background-color: #ffffff1c" @click="refreshAll()">
+        <Pressable class="flex-row gap-[4px] items-center justify-center h-[28px] w-[86px] rounded-full" style="background-color: #ffffff1c" @click="refreshAll()">
           <Icon symbol="arrow.clockwise" class="h-[12px] w-[12px]" style="color: #ffffff" />
           <Text class="font-medium text-[12px]" style="color: #ffffff" :text="loading() ? 'Syncing' : 'Refresh'" />
         </Pressable>
-        <Pressable class="flex-row gap-[4px] items-center px-[12px] h-[28px] rounded-full" style="background-color: #ffffff1c" @click="openExternalUrl((activeProfile()?.url || DEFAULT_INFRAHQ_URL) + '/dashboard')">
+        <Pressable class="flex-row gap-[4px] items-center justify-center h-[28px] w-[64px] rounded-full" style="background-color: #ffffff1c" @click="openExternalUrl((activeProfile()?.url || DEFAULT_INFRAHQ_URL) + '/dashboard')">
           <Icon symbol="safari" class="h-[12px] w-[12px]" style="color: #ffffff" />
           <Text class="font-medium text-[12px]" style="color: #ffffff" :text="'Web'" />
         </Pressable>
@@ -534,10 +514,6 @@ onMount(() => {
 
     <ScrollView class="flex-1">
       <View class="flex-col gap-[20px] pb-[32px] pt-[10px] px-[32px]">
-        <View :if="toastText() !== ''" class="px-[14px] py-[9px] rounded-[10px]" style="background-color: #064E3B">
-          <Text class="font-medium text-[12px]" style="color: #A7F3D0" :text="toastText()" />
-        </View>
-
         <View :if="activeFreezeReason() !== ''" class="px-[14px] py-[9px] border rounded-[10px]" style="background-color: #7F1D1D66; border-color: #FCA5A566">
           <Text class="font-semibold text-[12px]" style="color: #FEE2E2" :text="'DEPLOY FREEZE ACTIVE: ' + activeFreezeReason()" />
         </View>
@@ -587,6 +563,10 @@ onMount(() => {
               <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Triage All'" />
             </Pressable>
           </View>
+          <View :if="loading() && alerts().length === 0" class="flex-col gap-[8px]">
+            <View class="h-[46px] rounded-[10px]" style="background-color: #ffffff0e" />
+            <View class="h-[46px] rounded-[10px]" style="background-color: #ffffff0e" />
+          </View>
           <View :for="a in alerts()" :key="a.id" class="flex-row items-center justify-between p-[10px] rounded-[10px]" style="background-color: #ffffff12">
             <View class="flex-1 flex-col pr-[10px]">
               <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="a.title" />
@@ -613,14 +593,10 @@ onMount(() => {
         <Pressable class="items-center justify-center px-[10px] h-[26px] border rounded-[7px]" style="border-color: separator; background-color: controlBackground" @click="openNativeSettingsWindow('terminal-ai')">
           <Text class="font-medium text-[11px]" style="color: label" :text="'Term: ' + activeTerminalLabel()" />
         </Pressable>
-        <Pressable class="items-center justify-center px-[10px] h-[26px] border rounded-[7px]" style="border-color: separator" @click="refreshAll()">
-          <Text class="font-medium text-[11px]" style="color: label" :text="loading() ? 'Syncing...' : 'Refresh'" />
+        <Pressable class="items-center justify-center h-[26px] w-[78px] border rounded-[7px]" style="border-color: separator" @click="refreshAll()">
+          <Text class="font-medium text-[11px]" style="color: label" :text="loading() ? 'Syncing' : 'Refresh'" />
         </Pressable>
       </View>
-    </View>
-
-    <View :if="toastText() !== ''" class="mt-[10px] mx-[16px] px-[12px] py-[7px] rounded-[8px]" style="background-color: #064E3B">
-      <Text class="font-medium text-[12px]" style="color: #A7F3D0" :text="toastText()" />
     </View>
 
     <!-- Deployments SplitView -->
@@ -740,5 +716,85 @@ onMount(() => {
         </View>
       </View>
     </ScrollView>
+
+    <!-- Ops & HQ Suite Sheet (previously blank when clicking Ops / Cmd+7!) -->
+    <ScrollView :if="activeSection() === 'ops'" class="flex-1">
+      <View class="flex-col gap-[14px] p-[18px]">
+        <View class="flex-row items-center justify-between">
+          <Text class="font-bold text-[16px]" style="color: label" :text="'Operations, Local Clouds & HQ Suite'" />
+          <Pressable class="px-[10px] py-[5px] rounded-[7px]" style="background-color: #D97706" @click="openExternalUrl((activeProfile()?.url || DEFAULT_INFRAHQ_URL) + '/dashboard/integrations')">
+            <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Manage HQ Suite'" />
+          </Pressable>
+        </View>
+
+        <View class="flex-row gap-[10px]">
+          <View class="flex-1 flex-col gap-[4px] p-[12px] border rounded-[10px]" style="border-color: separator; background-color: controlBackground">
+            <Text class="font-semibold text-[10px]" style="color: secondaryLabel" :text="'DEPLOY FREEZE'" />
+            <Text class="font-bold text-[14px]" style="color: label" :text="activeFreezeReason() ? 'ACTIVE' : 'Clear (Deploys Open)'" />
+          </View>
+          <View class="flex-1 flex-col gap-[4px] p-[12px] border rounded-[10px]" style="border-color: separator; background-color: controlBackground">
+            <Text class="font-semibold text-[10px]" style="color: secondaryLabel" :text="'LOCAL CLOUD PROFILES'" />
+            <Text class="font-bold text-[14px]" style="color: label" :text="localProfiles().length + ' detected on Mac'" />
+          </View>
+          <View class="flex-1 flex-col gap-[4px] p-[12px] border rounded-[10px]" style="border-color: separator; background-color: controlBackground">
+            <Text class="font-semibold text-[10px]" style="color: secondaryLabel" :text="'CONNECTED HQ APPS'" />
+            <Text class="font-bold text-[14px]" style="color: label" :text="hqConnections().filter(h => h.connected).length + ' linked'" />
+          </View>
+        </View>
+
+        <View class="flex-col gap-[6px]">
+          <Text class="font-semibold text-[11px]" style="color: secondaryLabel" :text="'DETECTED LOCAL CLOUD CREDENTIALS (READ-ONLY)'" />
+          <View :if="localProfiles().length === 0" class="p-[12px] border rounded-[10px]" style="border-color: separator; background-color: controlBackground">
+            <Text class="text-[12px]" style="color: secondaryLabel" :text="'Run refresh or open Settings > Local Discovery to inspect ~/.aws, gcloud, and hcloud profiles.'" />
+          </View>
+          <View :for="lp in localProfiles()" :key="lp.provider + lp.label" class="flex-row items-center justify-between p-[10px] border rounded-[9px]" style="border-color: separator; background-color: controlBackground">
+            <Text class="font-semibold text-[12px]" style="color: label" :text="lp.provider.toUpperCase() + ' · ' + lp.label" />
+            <Text class="text-[11px]" style="color: secondaryLabel" :text="lp.source" />
+          </View>
+        </View>
+
+        <View class="flex-col gap-[6px]">
+          <Text class="font-semibold text-[11px]" style="color: secondaryLabel" :text="'HQ SUITE APPS'" />
+          <View :for="hq in hqConnections()" :key="hq.slug" class="flex-row items-center justify-between p-[10px] border rounded-[9px]" style="border-color: separator; background-color: controlBackground">
+            <View class="flex-col">
+              <Text class="font-semibold text-[12px]" style="color: label" :text="hq.name" />
+              <Text class="text-[11px]" style="color: secondaryLabel" :text="hq.connected ? 'Connected' : 'Available for 1-click setup'" />
+            </View>
+            <Pressable class="px-[9px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="openExternalUrl(hq.url || ((activeProfile()?.url || DEFAULT_INFRAHQ_URL) + '/dashboard/integrations'))">
+              <Text class="font-medium text-[11px]" style="color: label" :text="'Open'" />
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    </ScrollView>
+  </View>
+
+  <!-- Floating Workspace Switcher Overlay (0px sidebar shift!) -->
+  <View :if="switcherOpen()" class="absolute left-[12px] top-[88px] z-30 flex-col p-[8px] w-[240px] border rounded-[12px] shadow-xl" style="background-color: #161411f2; border-color: #ffffff30">
+    <TextInput
+      class="px-[8px] h-[28px] text-[12px] border rounded-[7px]"
+      style="color: #ffffff; background-color: #ffffff18; border-color: #ffffff2c"
+      :bordered="false"
+      placeholder="Switch workspace..."
+      :value="switcherQuery()"
+      @input="switcherQuery.set(readEventText($event))"
+    />
+    <View class="flex-col gap-[2px] mt-[6px]">
+      <Pressable
+        :for="p in filteredProfiles()"
+        :key="p.id"
+        class="flex-row gap-[8px] items-center px-[8px] h-[28px] rounded-[7px]"
+        :style="p.id === activeProfile()?.id ? 'background-color: #ffffff28' : 'background-color: transparent'"
+        @click="chooseWorkspace(p.id)"
+      >
+        <Text class="flex-1 font-medium text-[12px]" style="color: #ffffff" :numberOfLines="1" :text="p.name" />
+        <Text class="text-[9px]" style="color: #ffffff88" :text="p.source" />
+      </Pressable>
+    </View>
+  </View>
+
+  <!-- Floating Bottom-Right Toast Pill (0px vertical shift!) -->
+  <View :if="toastText() !== ''" class="absolute bottom-[16px] right-[20px] z-40 px-[14px] py-[8px] border rounded-[10px] shadow-lg" style="background-color: #064E3Bf2; border-color: #34D39966">
+    <Text class="font-medium text-[12px]" style="color: #A7F3D0" :text="toastText()" />
   </View>
 </View>

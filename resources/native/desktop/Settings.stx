@@ -1,6 +1,18 @@
 <script client>
-import type { InfraWorkspaceProfile } from '../infra-client'
-import { DEFAULT_INFRAHQ_URL, loadWorkspaceProfiles, readEventText, saveWorkspaceProfiles } from '../infra-client'
+import type { InfraWorkspaceProfile, PreferredEditor } from '../infra-client'
+import {
+  DEFAULT_INFRAHQ_URL,
+  getBiometricsEnabled,
+  getPreferredEditor,
+  getSelfTelemetryEnabled,
+  infraFetch,
+  loadWorkspaceProfiles,
+  readEventText,
+  saveWorkspaceProfiles,
+  setBiometricsEnabled,
+  setPreferredEditor,
+  setSelfTelemetryEnabled,
+} from '../infra-client'
 import {
   getAppVersionLabel,
   getDisplayCurrency,
@@ -10,6 +22,7 @@ import {
   getRefreshIntervalSec,
   notifyOtherWindows,
   onDesktopMessage,
+  openExternalUrl,
   setDisplayCurrency,
   setLaunchAtLogin,
   setPreferredTerminal,
@@ -25,29 +38,52 @@ const formUrl = state(DEFAULT_INFRAHQ_URL)
 const formToken = state('')
 const notice = state('')
 const preferredTerminal = state(getPreferredTerminal())
-const preferredEditor = state<'cursor' | 'zed' | 'vscode' | 'neovim'>('cursor')
+const preferredEditor = state<PreferredEditor>(getPreferredEditor())
 const currency = state(getDisplayCurrency())
 const refreshSec = state(getRefreshIntervalSec())
 const launchAtLogin = state(false)
-const touchIdLock = state(true)
-const selfTelemetryEnabled = state(true)
+const touchIdLock = state(getBiometricsEnabled())
+const selfTelemetryEnabled = state(getSelfTelemetryEnabled())
+const localProfiles = keptState<Array<{ provider: string, label: string, source: string }>>('ihq.desktop.localProfiles', [])
+const scanningDiscovery = state(false)
 const pairingCode = state(`IHQ-${Math.random().toString(36).slice(2, 6).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`)
 const appVersion = getAppVersionLabel()
+
+function showNotice(msg: string): void {
+  notice.set(msg)
+  setTimeout(() => {
+    if (notice() === msg)
+      notice.set('')
+  }, 2600)
+}
+
+function activePillStyle(isActive: boolean): string {
+  return isActive
+    ? 'background-color: #D97706; border-color: #D97706'
+    : 'background-color: transparent; border-color: separator'
+}
+
+function activePillTextStyle(isActive: boolean): string {
+  return isActive ? 'color: #ffffff' : 'color: label'
+}
 
 function rotatePairingCode(): void {
   const next = `IHQ-${Math.random().toString(36).slice(2, 6).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
   pairingCode.set(next)
-  notice.set(`Rotated mobile QR pairing code: ${next}`)
+  showNotice(`Rotated mobile QR pairing code: ${next}`)
 }
 
-function chooseEditor(ed: 'cursor' | 'zed' | 'vscode' | 'neovim'): void {
+function chooseEditor(ed: PreferredEditor): void {
   preferredEditor.set(ed)
-  notice.set(`Preferred editor set to ${ed}`)
+  setPreferredEditor(ed)
+  notifyOtherWindows({ type: 'ihq:sync', reason: 'editor', editor: ed })
+  showNotice(`Preferred editor set to ${ed}`)
 }
 
 function launchBrowserSignIn(): void {
   const base = (formUrl().trim() || DEFAULT_INFRAHQ_URL).replace(/\/+$/, '')
-  notice.set(`Open ${base}/login?desktop_callback=infrahq://auth to complete OAuth sign-in`)
+  openExternalUrl(`${base}/login?desktop_callback=infrahq://auth`)
+  showNotice(`Opened ${base}/login in your browser`)
 }
 
 function addWorkspace(): void {
@@ -66,34 +102,70 @@ function addWorkspace(): void {
   saveWorkspaceProfiles(updated, next.id)
   formName.set('')
   formToken.set('')
-  notice.set(`Saved workspace ${next.name}`)
+  showNotice(`Saved workspace ${next.name}`)
   notifyOtherWindows({ type: 'ihq:sync', reason: 'workspaces' })
 }
 
 function chooseTerminal(term: 'terminal' | 'iterm' | 'ghostty' | 'warp' | 'rex'): void {
   preferredTerminal.set(term)
   setPreferredTerminal(term)
-  notice.set(`Terminal set to ${term}`)
+  showNotice(`Terminal set to ${term}`)
 }
 
 function chooseCurrency(nextCur: 'USD' | 'EUR' | 'GBP'): void {
   currency.set(nextCur)
   setDisplayCurrency(nextCur)
-  notice.set(`Display currency set to ${nextCur}`)
+  showNotice(`Display currency set to ${nextCur}`)
 }
 
 function chooseRefresh(sec: number): void {
   refreshSec.set(sec)
   setRefreshIntervalSec(sec)
-  notice.set(sec === 0 ? 'Auto-refresh set to Manual' : `Auto-refresh every ${sec}s`)
+  showNotice(sec === 0 ? 'Auto-refresh set to Manual' : `Auto-refresh every ${sec}s`)
 }
 
 async function toggleLogin(nextVal: boolean): Promise<void> {
   launchAtLogin.set(await setLaunchAtLogin(nextVal))
 }
 
+function toggleTouchId(): void {
+  const next = !touchIdLock()
+  touchIdLock.set(next)
+  setBiometricsEnabled(next)
+  notifyOtherWindows({ type: 'ihq:sync', reason: 'biometrics' })
+  showNotice(next ? 'Touch ID gate enabled' : 'Touch ID gate disabled')
+}
+
+function toggleTelemetry(): void {
+  const next = !selfTelemetryEnabled()
+  selfTelemetryEnabled.set(next)
+  setSelfTelemetryEnabled(next)
+  notifyOtherWindows({ type: 'ihq:sync', reason: 'telemetry' })
+  showNotice(next ? 'Self-telemetry enabled' : 'Self-telemetry paused')
+}
+
+async function scanLocalDiscovery(): Promise<void> {
+  scanningDiscovery.set(true)
+  try {
+    const active = profiles().find(p => p.id === activeId()) || profiles()[0] || { id: 'ws-default', name: 'InfraHQ', url: DEFAULT_INFRAHQ_URL, source: 'local' as const }
+    const res = await infraFetch(active, '/api/desktop/discovery')
+    if (res.ok) {
+      const body = await res.json() as { data?: Array<{ provider: string, label: string, source: string }> }
+      localProfiles.set(body.data || [])
+      showNotice(`Detected ${(body.data || []).length} local cloud profile(s)`)
+    }
+  }
+  catch {
+    showNotice('Unable to reach local discovery endpoint')
+  }
+  finally {
+    scanningDiscovery.set(false)
+  }
+}
+
 onMount(() => {
   void getLaunchAtLogin().then(v => launchAtLogin.set(v))
+  void scanLocalDiscovery()
   const stopMsg = onDesktopMessage((msg) => {
     if (msg.type === 'ihq:settings-pane' && typeof msg.pane === 'string')
       currentPane.set(msg.pane)
@@ -119,8 +191,8 @@ onMount(() => {
     <SettingsPaneHeader symbol="server.rack" tone="orange" title="InfraHQ Workspaces" description="Switch between hosted InfraHQ workspaces and local self-hosted control planes." />
     <SettingsGroup header="Saved Workspaces">
       <SettingsRow :for="p in profiles()" :key="p.id" :label="p.name" :description="p.url + ' · ' + p.source" setting="workspace-item">
-        <Pressable class="px-[10px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="activeId.set(p.id); saveWorkspaceProfiles(profiles(), p.id); notifyOtherWindows({ type: 'ihq:sync' })">
-          <Text class="text-[11px]" style="color: label" :text="p.id === activeId() ? 'Active' : 'Use'" />
+        <Pressable class="items-center justify-center py-[4px] w-[68px] border rounded-[6px]" :style="activePillStyle(p.id === activeId())" @click="activeId.set(p.id); saveWorkspaceProfiles(profiles(), p.id); notifyOtherWindows({ type: 'ihq:sync' })">
+          <Text class="font-medium text-[11px]" :style="activePillTextStyle(p.id === activeId())" :text="p.id === activeId() ? 'Active' : 'Use'" />
         </Pressable>
       </SettingsRow>
     </SettingsGroup>
@@ -138,7 +210,7 @@ onMount(() => {
       <SettingsRow label="API Token" setting="ws-token">
         <TextInput class="px-[8px] h-[26px] w-[200px] text-[12px] border rounded-[6px]" style="border-color: separator" placeholder="ihq_pat_..." :value="formToken()" @input="formToken.set(readEventText($event))" />
       </SettingsRow>
-      <SettingsRow :label="notice() || 'Save connection'" setting="ws-save">
+      <SettingsRow label="Save connection" :description="notice() || 'Verifies and switches active workspace'" setting="ws-save">
         <View class="flex-row gap-[6px]">
           <Pressable class="px-[10px] py-[5px] border rounded-[6px]" style="border-color: separator" @click="launchBrowserSignIn()">
             <Text class="text-[12px]" style="color: label" :text="'Browser Sign-In'" />
@@ -151,9 +223,9 @@ onMount(() => {
     </SettingsGroup>
     <SettingsGroup header="Pair iOS / Android Mobile App">
       <SettingsRow label="QR Pairing Token" :description="'Deep link: infrahq://pair?code=' + pairingCode()" setting="mobile-qr-pair">
-        <View class="flex-row gap-[6px]">
+        <View class="flex-row gap-[6px] items-center">
           <Text class="font-mono text-[11px]" style="color: #D97706" :text="pairingCode()" />
-          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="rotatePairingCode()">
+          <Pressable class="items-center justify-center py-[4px] w-[62px] border rounded-[6px]" style="border-color: separator" @click="rotatePairingCode()">
             <Text class="text-[11px]" style="color: label" :text="'Rotate'" />
           </Pressable>
         </View>
@@ -163,25 +235,35 @@ onMount(() => {
 
   <SettingsPane id="discovery" title="Local Discovery" keywords="aws gcloud hcloud stacks">
     <SettingsPaneHeader symbol="magnifyingglass.circle.fill" tone="green" title="Read-Only Local Discovery" description="InfraHQ inspects ~/.aws/credentials, ~/.config/gcloud, ~/.config/hcloud/cli.toml, and ~/Code/Apps/*/config/cloud.ts without uploading secrets." />
+    <SettingsGroup header="Detected Local Cloud Profiles">
+      <SettingsRow label="Local Cloud Scan" :description="localProfiles().length + ' profile(s) available on this Mac'" setting="discovery-scan">
+        <Pressable class="items-center justify-center py-[4px] w-[86px] border rounded-[6px]" style="border-color: separator" @click="scanLocalDiscovery()">
+          <Text class="font-medium text-[11px]" style="color: label" :text="scanningDiscovery() ? 'Scanning' : 'Rescan'" />
+        </Pressable>
+      </SettingsRow>
+      <SettingsRow :for="lp in localProfiles()" :key="lp.provider + lp.label" :label="lp.provider.toUpperCase() + ' · ' + lp.label" :description="lp.source" setting="discovery-item">
+        <Text class="font-medium text-[11px]" style="color: #10B981" :text="'Ready'" />
+      </SettingsRow>
+    </SettingsGroup>
   </SettingsPane>
 
   <SettingsPane id="terminal-ai" title="Terminal & AI" keywords="terminal ssh rex ghostty iterm">
     <SettingsPaneHeader symbol="terminal.fill" tone="purple" title="SSH / SSM Terminal Preference" description="Choose which terminal InfraHQ launches for one-click SSH and AWS SSM sessions." />
-    <SettingsGroup header="Preferred Terminal">
+    <SettingsGroup header="Preferred Terminal & Editor">
       <SettingsRow label="Terminal App" :description="'Current: ' + preferredTerminal()" setting="pref-terminal">
         <View class="flex-row gap-[6px]">
-          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseTerminal('terminal')"><Text class="text-[11px]" style="color: label" :text="'Terminal'" /></Pressable>
-          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseTerminal('iterm')"><Text class="text-[11px]" style="color: label" :text="'iTerm'" /></Pressable>
-          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseTerminal('ghostty')"><Text class="text-[11px]" style="color: label" :text="'Ghostty'" /></Pressable>
-          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseTerminal('rex')"><Text class="text-[11px]" style="color: label" :text="'Rex'" /></Pressable>
+          <Pressable class="items-center justify-center px-[8px] py-[4px] border rounded-[6px]" :style="activePillStyle(preferredTerminal() === 'terminal')" @click="chooseTerminal('terminal')"><Text class="font-medium text-[11px]" :style="activePillTextStyle(preferredTerminal() === 'terminal')" :text="'Terminal'" /></Pressable>
+          <Pressable class="items-center justify-center px-[8px] py-[4px] border rounded-[6px]" :style="activePillStyle(preferredTerminal() === 'iterm')" @click="chooseTerminal('iterm')"><Text class="font-medium text-[11px]" :style="activePillTextStyle(preferredTerminal() === 'iterm')" :text="'iTerm'" /></Pressable>
+          <Pressable class="items-center justify-center px-[8px] py-[4px] border rounded-[6px]" :style="activePillStyle(preferredTerminal() === 'ghostty')" @click="chooseTerminal('ghostty')"><Text class="font-medium text-[11px]" :style="activePillTextStyle(preferredTerminal() === 'ghostty')" :text="'Ghostty'" /></Pressable>
+          <Pressable class="items-center justify-center px-[8px] py-[4px] border rounded-[6px]" :style="activePillStyle(preferredTerminal() === 'rex')" @click="chooseTerminal('rex')"><Text class="font-medium text-[11px]" :style="activePillTextStyle(preferredTerminal() === 'rex')" :text="'Rex'" /></Pressable>
         </View>
       </SettingsRow>
       <SettingsRow label="Preferred Editor" :description="'Current: ' + preferredEditor()" setting="pref-editor">
         <View class="flex-row gap-[6px]">
-          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseEditor('cursor')"><Text class="text-[11px]" style="color: label" :text="'Cursor'" /></Pressable>
-          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseEditor('zed')"><Text class="text-[11px]" style="color: label" :text="'Zed'" /></Pressable>
-          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseEditor('vscode')"><Text class="text-[11px]" style="color: label" :text="'VS Code'" /></Pressable>
-          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseEditor('neovim')"><Text class="text-[11px]" style="color: label" :text="'Neovim'" /></Pressable>
+          <Pressable class="items-center justify-center px-[8px] py-[4px] border rounded-[6px]" :style="activePillStyle(preferredEditor() === 'antigravity')" @click="chooseEditor('antigravity')"><Text class="font-medium text-[11px]" :style="activePillTextStyle(preferredEditor() === 'antigravity')" :text="'Antigravity'" /></Pressable>
+          <Pressable class="items-center justify-center px-[8px] py-[4px] border rounded-[6px]" :style="activePillStyle(preferredEditor() === 'cursor')" @click="chooseEditor('cursor')"><Text class="font-medium text-[11px]" :style="activePillTextStyle(preferredEditor() === 'cursor')" :text="'Cursor'" /></Pressable>
+          <Pressable class="items-center justify-center px-[8px] py-[4px] border rounded-[6px]" :style="activePillStyle(preferredEditor() === 'zed')" @click="chooseEditor('zed')"><Text class="font-medium text-[11px]" :style="activePillTextStyle(preferredEditor() === 'zed')" :text="'Zed'" /></Pressable>
+          <Pressable class="items-center justify-center px-[8px] py-[4px] border rounded-[6px]" :style="activePillStyle(preferredEditor() === 'vscode')" @click="chooseEditor('vscode')"><Text class="font-medium text-[11px]" :style="activePillTextStyle(preferredEditor() === 'vscode')" :text="'VS Code'" /></Pressable>
         </View>
       </SettingsRow>
     </SettingsGroup>
@@ -192,31 +274,31 @@ onMount(() => {
     <SettingsGroup header="Display & Sync">
       <SettingsRow label="Spend Currency" :description="'Active: ' + currency()" setting="pref-currency">
         <View class="flex-row gap-[6px]">
-          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseCurrency('USD')"><Text class="text-[11px]" style="color: label" :text="'USD'" /></Pressable>
-          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseCurrency('EUR')"><Text class="text-[11px]" style="color: label" :text="'EUR'" /></Pressable>
-          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseCurrency('GBP')"><Text class="text-[11px]" style="color: label" :text="'GBP'" /></Pressable>
+          <Pressable class="items-center justify-center py-[4px] w-[48px] border rounded-[6px]" :style="activePillStyle(currency() === 'USD')" @click="chooseCurrency('USD')"><Text class="font-medium text-[11px]" :style="activePillTextStyle(currency() === 'USD')" :text="'USD'" /></Pressable>
+          <Pressable class="items-center justify-center py-[4px] w-[48px] border rounded-[6px]" :style="activePillStyle(currency() === 'EUR')" @click="chooseCurrency('EUR')"><Text class="font-medium text-[11px]" :style="activePillTextStyle(currency() === 'EUR')" :text="'EUR'" /></Pressable>
+          <Pressable class="items-center justify-center py-[4px] w-[48px] border rounded-[6px]" :style="activePillStyle(currency() === 'GBP')" @click="chooseCurrency('GBP')"><Text class="font-medium text-[11px]" :style="activePillTextStyle(currency() === 'GBP')" :text="'GBP'" /></Pressable>
         </View>
       </SettingsRow>
       <SettingsRow label="Auto-Refresh Interval" :description="refreshSec() === 0 ? 'Manual' : ('Every ' + refreshSec() + 's')" setting="pref-refresh">
         <View class="flex-row gap-[6px]">
-          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseRefresh(30)"><Text class="text-[11px]" style="color: label" :text="'30s'" /></Pressable>
-          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseRefresh(60)"><Text class="text-[11px]" style="color: label" :text="'60s'" /></Pressable>
-          <Pressable class="px-[8px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="chooseRefresh(0)"><Text class="text-[11px]" style="color: label" :text="'Manual'" /></Pressable>
+          <Pressable class="items-center justify-center py-[4px] w-[54px] border rounded-[6px]" :style="activePillStyle(refreshSec() === 30)" @click="chooseRefresh(30)"><Text class="font-medium text-[11px]" :style="activePillTextStyle(refreshSec() === 30)" :text="'30s'" /></Pressable>
+          <Pressable class="items-center justify-center py-[4px] w-[54px] border rounded-[6px]" :style="activePillStyle(refreshSec() === 60)" @click="chooseRefresh(60)"><Text class="font-medium text-[11px]" :style="activePillTextStyle(refreshSec() === 60)" :text="'60s'" /></Pressable>
+          <Pressable class="items-center justify-center py-[4px] w-[62px] border rounded-[6px]" :style="activePillStyle(refreshSec() === 0)" @click="chooseRefresh(0)"><Text class="font-medium text-[11px]" :style="activePillTextStyle(refreshSec() === 0)" :text="'Manual'" /></Pressable>
         </View>
       </SettingsRow>
       <SettingsRow label="Launch at Login" :description="launchAtLogin() ? 'Enabled' : 'Disabled'" setting="pref-login">
-        <Pressable class="px-[10px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="toggleLogin(!launchAtLogin())">
-          <Text class="text-[11px]" style="color: label" :text="launchAtLogin() ? 'Disable' : 'Enable'" />
+        <Pressable class="items-center justify-center py-[4px] w-[68px] border rounded-[6px]" :style="activePillStyle(launchAtLogin())" @click="toggleLogin(!launchAtLogin())">
+          <Text class="font-medium text-[11px]" :style="activePillTextStyle(launchAtLogin())" :text="launchAtLogin() ? 'Enabled' : 'Enable'" />
         </Pressable>
       </SettingsRow>
       <SettingsRow label="Touch ID Gate for Production Actions" :description="touchIdLock() ? 'Required before prod rollbacks & secret reveals' : 'Disabled'" setting="pref-touchid">
-        <Pressable class="px-[10px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="touchIdLock.set(!touchIdLock())">
-          <Text class="text-[11px]" style="color: label" :text="touchIdLock() ? 'Disable' : 'Enable'" />
+        <Pressable class="items-center justify-center py-[4px] w-[68px] border rounded-[6px]" :style="activePillStyle(touchIdLock())" @click="toggleTouchId()">
+          <Text class="font-medium text-[11px]" :style="activePillTextStyle(touchIdLock())" :text="touchIdLock() ? 'Enabled' : 'Enable'" />
         </Pressable>
       </SettingsRow>
       <SettingsRow label="Self-Dogfooding Telemetry" :description="selfTelemetryEnabled() ? 'Streaming anonymous product metrics to AnalyticsHQ' : 'Paused'" setting="pref-telemetry">
-        <Pressable class="px-[10px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="selfTelemetryEnabled.set(!selfTelemetryEnabled())">
-          <Text class="text-[11px]" style="color: label" :text="selfTelemetryEnabled() ? 'Pause' : 'Enable'" />
+        <Pressable class="items-center justify-center py-[4px] w-[68px] border rounded-[6px]" :style="activePillStyle(selfTelemetryEnabled())" @click="toggleTelemetry()">
+          <Text class="font-medium text-[11px]" :style="activePillTextStyle(selfTelemetryEnabled())" :text="selfTelemetryEnabled() ? 'Active' : 'Enable'" />
         </Pressable>
       </SettingsRow>
     </SettingsGroup>

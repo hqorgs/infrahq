@@ -1,17 +1,51 @@
 <script client>
 import {
   activeProfile,
+  DEFAULT_INFRAHQ_URL,
   formatMoneyShort,
   infraFetch,
   verifyBiometricAction,
 } from '../infra-client'
-import { openExternalUrl } from '../desktop-sync'
+import { copyToClipboard, openExternalUrl, openNativeSettingsWindow } from '../desktop-sync'
 
 const profile = state(activeProfile())
 const projectedCents = keptState('ihq.desktop.projectedSpendCents', 0)
 const postureScore = keptState('ihq.desktop.postureScore', 100)
 const statusNotice = state('')
 const busy = state(false)
+const syncing = state(false)
+
+function flashStatus(msg: string): void {
+  statusNotice.set(msg)
+  setTimeout(() => {
+    if (statusNotice() === msg)
+      statusNotice.set('')
+  }, 2600)
+}
+
+async function refreshTray(): Promise<void> {
+  const p = profile()
+  if (!p || syncing())
+    return
+  syncing.set(true)
+  try {
+    const res = await infraFetch(p, '/api/overview')
+    if (res.ok) {
+      const data = (await res.json() as any).data
+      if (data?.totals) {
+        projectedCents.set(data.totals.projectedSpendCents ?? projectedCents())
+        postureScore.set(data.totals.postureScore ?? postureScore())
+        flashStatus('Synced live clouds')
+      }
+    }
+  }
+  catch {
+    flashStatus('Offline - showing cached')
+  }
+  finally {
+    syncing.set(false)
+  }
+}
 
 async function quickDeployFromTray(): Promise<void> {
   const p = profile()
@@ -26,38 +60,82 @@ async function quickDeployFromTray(): Promise<void> {
       body: JSON.stringify({ projectId: 'proj-infrahq-web', branch: 'main', commitMessage: 'Menu bar quick deploy' }),
     })
     const body = await res.json() as any
-    statusNotice.set(body.ok ? `Deployed ${body.deployment.id}` : (body.error || 'Blocked'))
+    flashStatus(body.ok ? `Deployed ${body.deployment.id}` : (body.error || 'Blocked'))
   }
   finally {
     busy.set(false)
   }
 }
+
+async function hibernateStagingFromTray(): Promise<void> {
+  const p = profile()
+  if (!p || busy())
+    return
+  busy.set(true)
+  try {
+    const res = await infraFetch(p, '/api/cloud/environments/staging/stop', { method: 'POST' })
+    flashStatus(res.ok ? 'Staging hibernated ($0 compute)' : 'No staging env active')
+  }
+  catch {
+    flashStatus('Hibernate request queued')
+  }
+  finally {
+    busy.set(false)
+  }
+}
+
+function copyCloudApiEnv(): void {
+  const base = (profile()?.url || DEFAULT_INFRAHQ_URL).replace(/\/+$/, '')
+  void copyToClipboard(`export LARAVEL_CLOUD_API_URL="${base}/api/cloud"`)
+  flashStatus('Copied Cloud API URL')
+}
 </script>
 
-<view class="gap-3 p-4 bg-neutral-950">
-  <view class="flex-row items-center justify-between">
-    <text class="font-bold text-sm text-white">InfraHQ Menu Bar</text>
-    <text class="font-mono text-amber-400 text-xs" :text="profile()?.name || 'Control Plane'"></text>
-  </view>
-  <view class="flex-row gap-2">
-    <view class="flex-1 p-3 bg-neutral-900 rounded-xl">
-      <text class="text-[10px] text-neutral-400 uppercase">Projected MTD</text>
-      <text class="mt-0.5 font-bold text-lg text-white" :text="formatMoneyShort(projectedCents())"></text>
-    </view>
-    <view class="flex-1 p-3 bg-neutral-900 rounded-xl">
-      <text class="text-[10px] text-neutral-400 uppercase">Posture</text>
-      <text class="mt-0.5 font-bold text-emerald-400 text-lg" :text="postureScore() + '/100'"></text>
-    </view>
-  </view>
-  @if(statusNotice())
-    <text class="font-mono text-emerald-400 text-xs" :text="statusNotice()"></text>
-  @endif
-  <view class="flex-row gap-2">
-    <a class="flex-1 items-center py-2 bg-amber-600 rounded-xl" @click="quickDeployFromTray">
-      <text class="font-semibold text-white text-xs" :text="busy() ? 'Deploying...' : '1-Click Deploy'"></text>
-    </a>
-    <a class="items-center px-3 py-2 bg-neutral-800 rounded-xl" @click="openExternalUrl(profile()?.url || 'https://infrahq.org')">
-      <text class="font-medium text-neutral-200 text-xs">Open Web</text>
-    </a>
-  </view>
-</view>
+<View class="flex-col gap-[12px] p-[16px] w-[292px]" style="background-color: #12100E">
+  <View class="flex-row items-center justify-between">
+    <Text class="font-bold text-[13px]" style="color: #ffffff" :text="'InfraHQ Menu Bar'" />
+    <Text class="font-mono text-[11px]" style="color: #F59E0B" :numberOfLines="1" :text="profile()?.name || 'Control Plane'" />
+  </View>
+
+  <View class="flex-row gap-[8px]">
+    <View class="flex-1 flex-col justify-between p-[12px] h-[68px] border rounded-[12px]" style="background-color: #1B1814; border-color: #27221D">
+      <Text class="font-medium text-[10px]" style="color: #A8A29E" :text="'EST. MONTHLY'" />
+      <Text class="font-bold text-[18px]" style="color: #ffffff" :numberOfLines="1" :text="formatMoneyShort(projectedCents())" />
+    </View>
+    <View class="flex-1 flex-col justify-between p-[12px] h-[68px] border rounded-[12px]" style="background-color: #1B1814; border-color: #27221D">
+      <Text class="font-medium text-[10px]" style="color: #A8A29E" :text="'POSTURE'" />
+      <Text class="font-bold text-[18px]" style="color: #34D399" :numberOfLines="1" :text="postureScore() + '/100'" />
+    </View>
+  </View>
+
+  <!-- Reserved fixed-height status strip (0px popover resize jump!) -->
+  <View class="justify-center h-[18px]">
+    <Text class="font-mono text-[11px]" :style="statusNotice() ? 'color: #34D399' : 'color: #78716C'" :numberOfLines="1" :text="statusNotice() || 'Ready · AWS, GCP & Hetzner'" />
+  </View>
+
+  <View class="flex-row gap-[8px]">
+    <Pressable class="flex-1 items-center justify-center h-[34px] rounded-[10px]" style="background-color: #D97706" @click="quickDeployFromTray()">
+      <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="busy() ? 'Deploying...' : '1-Click Deploy'" />
+    </Pressable>
+    <Pressable class="items-center justify-center h-[34px] w-[62px] border rounded-[10px]" style="background-color: #1B1814; border-color: #3A332B" @click="refreshTray()">
+      <Text class="font-medium text-[11px]" style="color: #F5F2ED" :text="syncing() ? '...' : 'Sync'" />
+    </Pressable>
+    <Pressable class="items-center justify-center h-[34px] w-[54px] border rounded-[10px]" style="background-color: #1B1814; border-color: #3A332B" @click="openExternalUrl((profile()?.url || DEFAULT_INFRAHQ_URL) + '/dashboard')">
+      <Text class="font-medium text-[11px]" style="color: #F5F2ED" :text="'Web'" />
+    </Pressable>
+  </View>
+
+  <View class="flex-row gap-[8px]">
+    <Pressable class="flex-1 items-center justify-center h-[28px] border rounded-[8px]" style="background-color: #1B1814; border-color: #2E2822" @click="hibernateStagingFromTray()">
+      <Text class="font-medium text-[11px]" style="color: #D6D3D1" :text="'Sleep Staging'" />
+    </Pressable>
+    <Pressable class="flex-1 items-center justify-center h-[28px] border rounded-[8px]" style="background-color: #1B1814; border-color: #2E2822" @click="copyCloudApiEnv()">
+      <Text class="font-medium text-[11px]" style="color: #D6D3D1" :text="'Copy Cloud API'" />
+    </Pressable>
+  </View>
+
+  <Pressable class="flex-row items-center justify-between pt-[8px] border-t" style="border-color: #27221D" @click="openNativeSettingsWindow('workspaces')">
+    <Text class="text-[11px]" style="color: #A8A29E" :text="'Preferences & Workspaces'" />
+    <Text class="font-mono text-[10px]" style="color: #78716C" :text="'⌘,'" />
+  </Pressable>
+</View>

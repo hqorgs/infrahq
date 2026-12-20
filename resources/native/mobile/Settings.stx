@@ -1,11 +1,15 @@
 <script client>
-import type { InfraWorkspaceProfile, PreferredEditor } from '../infra-client'
+import type { InfraWorkspaceProfile, MobileThemeMode, PreferredEditor } from '../infra-client'
 import {
   activeProfile,
   DEFAULT_INFRAHQ_URL,
+  flushOfflineMutations,
   getBiometricsEnabled,
+  getLockTimeoutMinutes,
+  getMobileThemeMode,
   getPreferredEditor,
   getSelfTelemetryEnabled,
+  listOfflineMutations,
   loadWorkspaceProfiles,
   maskInfraKey,
   pollBrowserConnect,
@@ -13,6 +17,8 @@ import {
   removeProfile,
   selectProfile,
   setBiometricsEnabled,
+  setLockTimeoutMinutes,
+  setMobileThemeMode,
   setPreferredEditor,
   setSelfTelemetryEnabled,
   startBrowserConnect,
@@ -39,12 +45,22 @@ const preferredTerminal = state(getPreferredTerminal())
 const currency = state<'USD' | 'EUR' | 'GBP'>(getDisplayCurrency())
 const biometricsOn = state(getBiometricsEnabled())
 const telemetryOn = state(getSelfTelemetryEnabled())
+const themeMode = state<MobileThemeMode>(getMobileThemeMode())
+const lockTimeoutMin = state(getLockTimeoutMinutes())
+const offlineQueueCount = state(listOfflineMutations().length)
 const copiedKey = state(false)
 const busy = state(false)
 const notice = state('')
 const activeConnectSession = state<{ host: string, code: string, confirmCode: string, approveUrl: string } | null>(null)
 const resetCopiedKey = useTimeout(() => copiedKey.set(false), 1800)
 resetCopiedKey.stop()
+const clearNoticeTimer = useTimeout(() => notice.set(''), 2600)
+clearNoticeTimer.stop()
+
+function showNotice(msg: string): void {
+  notice.set(msg)
+  clearNoticeTimer.start()
+}
 
 const connectPoller = useInterval(async () => {
   const session = activeConnectSession()
@@ -57,12 +73,12 @@ const connectPoller = useInterval(async () => {
     stopPolling()
     profile.set(res.profile)
     profiles.set(loadWorkspaceProfiles().profiles)
-    notice.set(`Connected to ${res.profile.name}`)
+    showNotice(`Connected to ${res.profile.name}`)
     triggerHaptic('success')
   }
   else if (res.status === 'expired') {
     stopPolling()
-    notice.set('Browser sign-in expired. Start again.')
+    showNotice('Browser sign-in expired. Start again.')
   }
 }, 2500)
 connectPoller.pause()
@@ -82,11 +98,11 @@ async function saveWorkspace(): Promise<void> {
     profiles.set(loadWorkspaceProfiles().profiles)
     apiKey.set('')
     readKey.set('')
-    notice.set(`Connected to ${res.profile.name}`)
+    showNotice(`Connected to ${res.profile.name}`)
     triggerHaptic('success')
   }
   catch (err) {
-    notice.set(err instanceof Error ? err.message : 'Unable to verify workspace.')
+    showNotice(err instanceof Error ? err.message : 'Unable to verify workspace.')
     triggerHaptic('error')
   }
   finally {
@@ -103,11 +119,11 @@ async function connectWithBrowser(): Promise<void> {
     const session = await startBrowserConnect(hostUrl(), 'InfraHQ Mobile')
     activeConnectSession.set(session)
     openExternalUrl(session.approveUrl)
-    notice.set(`Approve code ${session.confirmCode} in your browser...`)
+    showNotice(`Approve code ${session.confirmCode} in your browser...`)
     connectPoller.resume()
   }
   catch (err) {
-    notice.set(err instanceof Error ? err.message : 'Could not start browser sign-in.')
+    showNotice(err instanceof Error ? err.message : 'Could not start browser sign-in.')
     triggerHaptic('error')
   }
   finally {
@@ -119,7 +135,7 @@ function useProfile(id: string): void {
   triggerHaptic('selection')
   profile.set(selectProfile(id))
   profiles.set(loadWorkspaceProfiles().profiles)
-  notice.set('Switched active workspace.')
+  showNotice('Switched active workspace.')
 }
 
 function deleteProfile(id: string): void {
@@ -127,7 +143,7 @@ function deleteProfile(id: string): void {
   removeProfile(id)
   profile.set(activeProfile())
   profiles.set(loadWorkspaceProfiles().profiles)
-  notice.set('Removed workspace.')
+  showNotice('Removed workspace.')
 }
 
 async function copyActiveKey(): Promise<void> {
@@ -173,159 +189,235 @@ function toggleTelemetry(): void {
   setSelfTelemetryEnabled(next)
 }
 
+function chooseThemeMode(mode: MobileThemeMode): void {
+  triggerHaptic('selection')
+  themeMode.set(mode)
+  setMobileThemeMode(mode)
+  showNotice(`Appearance set to ${mode}`)
+}
+
+function chooseLockTimeout(min: number): void {
+  triggerHaptic('selection')
+  lockTimeoutMin.set(min)
+  setLockTimeoutMinutes(min)
+  showNotice(min === 0 ? 'Auto-lock set to Immediate' : `Auto-lock set to ${min}m`)
+}
+
+async function flushQueuedOfflineActions(): Promise<void> {
+  const current = profile()
+  if (!current || busy())
+    return
+  busy.set(true)
+  try {
+    const out = await flushOfflineMutations(current)
+    offlineQueueCount.set(out.remaining)
+    showNotice(out.flushed > 0 ? `Synced ${out.flushed} queued action(s)` : 'Offline queue is already up to date')
+    triggerHaptic('success')
+  }
+  finally {
+    busy.set(false)
+  }
+}
+
 onMount(() => () => stopPolling())
 </script>
 
-<div data-native="KeyboardAvoidingView" class="flex-1 bg-stone-100 dark:bg-neutral-950">
-  <scroll-view class="flex-1 px-4">
-    @if(profile())
-      <text class="pb-2 pt-4 px-1 font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">Active Workspace</text>
-      <view class="overflow-hidden bg-white dark:bg-neutral-900 rounded-2xl">
-        <view class="flex-row items-center justify-between px-4 py-3">
-          <view class="flex-1 pr-3">
-            <text class="font-semibold text-neutral-900 text-sm dark:text-white" :text="profile()?.name || ''"></text>
-            <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="(profile()?.url || '') + ' · ' + maskInfraKey(profile()?.token || profile()?.readKey || '')"></text>
-          </view>
-          <a class="px-3 py-1.5 bg-stone-100 dark:bg-neutral-800 rounded-lg" @click="copyActiveKey">
-            <text class="font-medium text-xs" :class="copiedKey() ? 'text-emerald-600 dark:text-emerald-400' : 'text-neutral-800 dark:text-neutral-200'" :text="copiedKey() ? 'Copied' : 'Copy Key'"></text>
-          </a>
+<div data-native="KeyboardAvoidingView" class="relative flex-1 bg-stone-100 dark:bg-neutral-950">
+  <scroll-view class="flex-1">
+    <!-- Unified Forged-Copper Header (matches Fleet, Deployments, Ops & Spend tabs!) -->
+    <view class="pb-5 pt-5 px-4 bg-gradient-to-br from-[#0C0B0A] to-[#D97706] via-[#78350F]">
+      <view class="flex-row items-center justify-between">
+        <view class="flex-1 pr-3">
+          <text class="font-bold text-2xl text-white" :numberOfLines="1">Settings</text>
+          <text class="text-white/80 text-xs" :numberOfLines="1" :text="profile()?.name || 'Workspaces, biometrics & preferences'"></text>
         </view>
-
-        <view class="px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
-          <text class="pb-2 text-neutral-500 text-xs dark:text-neutral-400">Display Currency</text>
-          <view class="flex-row gap-1.5">
-            <a class="px-3 py-1.5 rounded-lg" :class="currency() === 'USD' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseCurrency('USD')">
-              <text class="font-medium text-xs" :class="currency() === 'USD' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">USD</text>
-            </a>
-            <a class="px-3 py-1.5 rounded-lg" :class="currency() === 'EUR' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseCurrency('EUR')">
-              <text class="font-medium text-xs" :class="currency() === 'EUR' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">EUR</text>
-            </a>
-            <a class="px-3 py-1.5 rounded-lg" :class="currency() === 'GBP' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseCurrency('GBP')">
-              <text class="font-medium text-xs" :class="currency() === 'GBP' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">GBP</text>
-            </a>
-          </view>
-        </view>
-
-        <view class="px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
-          <text class="pb-2 text-neutral-500 text-xs dark:text-neutral-400">Preferred Code Editor</text>
-          <view class="flex-row flex-wrap gap-1.5">
-            <a class="px-3 py-1.5 rounded-lg" :class="preferredEditor() === 'antigravity' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseEditor('antigravity')">
-              <text class="font-medium text-xs" :class="preferredEditor() === 'antigravity' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">Antigravity</text>
-            </a>
-            <a class="px-3 py-1.5 rounded-lg" :class="preferredEditor() === 'cursor' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseEditor('cursor')">
-              <text class="font-medium text-xs" :class="preferredEditor() === 'cursor' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">Cursor</text>
-            </a>
-            <a class="px-3 py-1.5 rounded-lg" :class="preferredEditor() === 'vscode' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseEditor('vscode')">
-              <text class="font-medium text-xs" :class="preferredEditor() === 'vscode' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">VS Code</text>
-            </a>
-            <a class="px-3 py-1.5 rounded-lg" :class="preferredEditor() === 'zed' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseEditor('zed')">
-              <text class="font-medium text-xs" :class="preferredEditor() === 'zed' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">Zed</text>
-            </a>
-          </view>
-        </view>
-
-        <view class="px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
-          <text class="pb-2 text-neutral-500 text-xs dark:text-neutral-400">Preferred SSH Terminal</text>
-          <view class="flex-row flex-wrap gap-1.5">
-            <a class="px-3 py-1.5 rounded-lg" :class="preferredTerminal() === 'rex' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseTerminal('rex')">
-              <text class="font-medium text-xs" :class="preferredTerminal() === 'rex' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">Rex</text>
-            </a>
-            <a class="px-3 py-1.5 rounded-lg" :class="preferredTerminal() === 'ghostty' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseTerminal('ghostty')">
-              <text class="font-medium text-xs" :class="preferredTerminal() === 'ghostty' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">Ghostty</text>
-            </a>
-            <a class="px-3 py-1.5 rounded-lg" :class="preferredTerminal() === 'iterm' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseTerminal('iterm')">
-              <text class="font-medium text-xs" :class="preferredTerminal() === 'iterm' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">iTerm2</text>
-            </a>
-          </view>
-        </view>
-
-        <view class="flex-row items-center justify-between px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
-          <view class="flex-1 pr-3">
-            <text class="font-semibold text-neutral-900 text-xs dark:text-white">Touch ID / Face ID Gate</text>
-            <text class="text-[11px] text-neutral-500 dark:text-neutral-400">Require biometrics for prod deploys &amp; rollbacks</text>
-          </view>
-          <a class="px-3 py-1.5 rounded-lg" :class="biometricsOn() ? 'bg-emerald-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="toggleBiometrics">
-            <text class="font-semibold text-xs" :class="biometricsOn() ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="biometricsOn() ? 'ON' : 'OFF'"></text>
-          </a>
-        </view>
-
-        <view class="flex-row items-center justify-between px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
-          <view class="flex-1 pr-3">
-            <text class="font-semibold text-neutral-900 text-xs dark:text-white">HQ Self-Monitoring Telemetry</text>
-            <text class="text-[11px] text-neutral-500 dark:text-neutral-400">Report mobile crash &amp; latency metrics to BugHQ / AnalyticsHQ</text>
-          </view>
-          <a class="px-3 py-1.5 rounded-lg" :class="telemetryOn() ? 'bg-emerald-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="toggleTelemetry">
-            <text class="font-semibold text-xs" :class="telemetryOn() ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="telemetryOn() ? 'ON' : 'OFF'"></text>
-          </a>
-        </view>
-      </view>
-    @endif
-
-    <text class="pb-2 pt-4 px-1 font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">Connect Workspace</text>
-    <view class="overflow-hidden bg-white dark:bg-neutral-900 rounded-2xl">
-      <view class="px-4 py-3">
-        <text class="pb-1 text-neutral-500 text-xs dark:text-neutral-400">InfraHQ Server URL</text>
-        <text-input class="px-3.5 py-2.5 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="https://infrahq.org" :value="hostUrl()" @input="hostUrl.set(readEventText($event))"></text-input>
-      </view>
-      <view class="px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
-        <text class="pb-1 text-neutral-500 text-xs dark:text-neutral-400">Workspace Name</text>
-        <text-input class="px-3.5 py-2.5 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="Production Fleet" :value="workspaceName()" @input="workspaceName.set(readEventText($event))"></text-input>
-      </view>
-      <view class="px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
-        <text class="pb-1 text-neutral-500 text-xs dark:text-neutral-400">Operator API Key</text>
-        <text-input class="px-3.5 py-2.5 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="ihq_live_..." :value="apiKey()" @input="apiKey.set(readEventText($event))"></text-input>
-      </view>
-      <view class="px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
-        <text class="pb-1 text-neutral-500 text-xs dark:text-neutral-400">Read-Only Key (optional)</text>
-        <text-input class="px-3.5 py-2.5 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="ihq_read_..." :value="readKey()" @input="readKey.set(readEventText($event))"></text-input>
-      </view>
-      <view class="flex-row gap-2 px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
-        <a class="flex-1 items-center py-2.5 bg-amber-600 rounded-xl" @click="saveWorkspace">
-          <text class="font-semibold text-sm text-white" :text="busy() ? 'Verifying...' : 'Save Workspace'"></text>
-        </a>
-        <a class="items-center px-3.5 py-2.5 bg-stone-100 dark:bg-neutral-800 rounded-xl" @click="connectWithBrowser">
-          <text class="font-medium text-neutral-900 text-xs dark:text-neutral-100">Browser Sign-In</text>
+        <a class="items-center justify-center shrink-0 py-2 w-[92px] bg-white/20 rounded-full" @click="flushQueuedOfflineActions">
+          <text class="font-semibold text-white text-xs" :numberOfLines="1" :text="offlineQueueCount() > 0 ? ('Sync (' + offlineQueueCount() + ')') : 'All Synced'"></text>
         </a>
       </view>
     </view>
 
-    @if(notice())
-      <view class="mt-3 p-3 bg-amber-50 dark:bg-amber-950 border border-amber-200 rounded-2xl dark:border-amber-800">
-        <text class="text-amber-900 text-xs dark:text-amber-100" :text="notice()"></text>
-      </view>
-    @endif
-
-    @if(profiles().length > 0)
-      <text class="pb-2 pt-5 px-1 font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">Saved Workspaces</text>
-      <view class="overflow-hidden mb-8 bg-white dark:bg-neutral-900 rounded-2xl">
-        @foreach(profiles() as item)
-          <view class="flex-row items-center justify-between px-4 py-3 border-b border-neutral-100 dark:border-neutral-800">
+    <view class="pb-16 px-4">
+      @if(profile())
+        <text class="pb-2 pt-4 px-1 font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">Active Workspace</text>
+        <view class="overflow-hidden bg-white dark:bg-neutral-900 border border-stone-200/80 rounded-2xl dark:border-neutral-800">
+          <view class="flex-row items-center justify-between px-4 py-3">
             <view class="flex-1 pr-3">
-              <view class="flex-row gap-1.5 items-center">
-                <text class="font-semibold text-neutral-900 text-sm dark:text-white" :text="item.name"></text>
-                @if(profile()?.id === item.id)
-                  <view class="px-2 py-0.5 bg-amber-500/15 rounded-full">
-                    <text class="font-bold text-[10px] text-amber-600">ACTIVE</text>
-                  </view>
-                @endif
-              </view>
-              <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="item.url"></text>
+              <text class="font-semibold text-neutral-900 text-sm dark:text-white" :numberOfLines="1" :text="profile()?.name || ''"></text>
+              <text class="text-neutral-500 text-xs dark:text-neutral-400" :numberOfLines="1" :text="(profile()?.url || '') + ' · ' + maskInfraKey(profile()?.token || profile()?.readKey || '')"></text>
             </view>
+            <a class="items-center justify-center shrink-0 py-1.5 w-[76px] bg-stone-100 dark:bg-neutral-800 rounded-lg" @click="copyActiveKey">
+              <text class="font-medium text-xs" :class="copiedKey() ? 'text-emerald-600 dark:text-emerald-400' : 'text-neutral-800 dark:text-neutral-200'" :numberOfLines="1" :text="copiedKey() ? 'Copied' : 'Copy Key'"></text>
+            </a>
+          </view>
+
+          <view class="px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
+            <text class="pb-2 text-neutral-500 text-xs dark:text-neutral-400">Appearance</text>
             <view class="flex-row gap-1.5">
-              @if(profile()?.id !== item.id)
-                <a class="px-2.5 py-1.5 bg-stone-100 dark:bg-neutral-800 rounded-lg" @click="useProfile(item.id)">
-                  <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Use</text>
-                </a>
-              @endif
-              @if(profiles().length > 1)
-                <a class="px-2.5 py-1.5 bg-rose-50 dark:bg-rose-950 rounded-lg" @click="deleteProfile(item.id)">
-                  <text class="font-medium text-rose-600 text-xs dark:text-rose-300">Remove</text>
-                </a>
-              @endif
+              <a class="flex-1 items-center py-1.5 rounded-lg" :class="themeMode() === 'system' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseThemeMode('system')">
+                <text class="font-medium text-xs" :class="themeMode() === 'system' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">System</text>
+              </a>
+              <a class="flex-1 items-center py-1.5 rounded-lg" :class="themeMode() === 'warm-dark' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseThemeMode('warm-dark')">
+                <text class="font-medium text-xs" :class="themeMode() === 'warm-dark' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">Warm Dark</text>
+              </a>
+              <a class="flex-1 items-center py-1.5 rounded-lg" :class="themeMode() === 'oled-black' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseThemeMode('oled-black')">
+                <text class="font-medium text-xs" :class="themeMode() === 'oled-black' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">OLED Black</text>
+              </a>
             </view>
           </view>
-        @endforeach
+
+          <view class="px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
+            <text class="pb-2 text-neutral-500 text-xs dark:text-neutral-400">Display Currency</text>
+            <view class="flex-row gap-1.5">
+              <a class="items-center justify-center py-1.5 w-[56px] rounded-lg" :class="currency() === 'USD' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseCurrency('USD')">
+                <text class="font-medium text-xs" :class="currency() === 'USD' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">USD</text>
+              </a>
+              <a class="items-center justify-center py-1.5 w-[56px] rounded-lg" :class="currency() === 'EUR' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseCurrency('EUR')">
+                <text class="font-medium text-xs" :class="currency() === 'EUR' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">EUR</text>
+              </a>
+              <a class="items-center justify-center py-1.5 w-[56px] rounded-lg" :class="currency() === 'GBP' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseCurrency('GBP')">
+                <text class="font-medium text-xs" :class="currency() === 'GBP' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">GBP</text>
+              </a>
+            </view>
+          </view>
+
+          <view class="px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
+            <text class="pb-2 text-neutral-500 text-xs dark:text-neutral-400">Preferred Code Editor</text>
+            <view class="flex-row flex-wrap gap-1.5">
+              <a class="px-3 py-1.5 rounded-lg" :class="preferredEditor() === 'antigravity' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseEditor('antigravity')">
+                <text class="font-medium text-xs" :class="preferredEditor() === 'antigravity' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">Antigravity</text>
+              </a>
+              <a class="px-3 py-1.5 rounded-lg" :class="preferredEditor() === 'cursor' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseEditor('cursor')">
+                <text class="font-medium text-xs" :class="preferredEditor() === 'cursor' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">Cursor</text>
+              </a>
+              <a class="px-3 py-1.5 rounded-lg" :class="preferredEditor() === 'vscode' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseEditor('vscode')">
+                <text class="font-medium text-xs" :class="preferredEditor() === 'vscode' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">VS Code</text>
+              </a>
+              <a class="px-3 py-1.5 rounded-lg" :class="preferredEditor() === 'zed' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseEditor('zed')">
+                <text class="font-medium text-xs" :class="preferredEditor() === 'zed' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">Zed</text>
+              </a>
+            </view>
+          </view>
+
+          <view class="px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
+            <text class="pb-2 text-neutral-500 text-xs dark:text-neutral-400">Preferred SSH Terminal</text>
+            <view class="flex-row flex-wrap gap-1.5">
+              <a class="px-3 py-1.5 rounded-lg" :class="preferredTerminal() === 'rex' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseTerminal('rex')">
+                <text class="font-medium text-xs" :class="preferredTerminal() === 'rex' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">Rex</text>
+              </a>
+              <a class="px-3 py-1.5 rounded-lg" :class="preferredTerminal() === 'ghostty' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseTerminal('ghostty')">
+                <text class="font-medium text-xs" :class="preferredTerminal() === 'ghostty' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">Ghostty</text>
+              </a>
+              <a class="px-3 py-1.5 rounded-lg" :class="preferredTerminal() === 'iterm' ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseTerminal('iterm')">
+                <text class="font-medium text-xs" :class="preferredTerminal() === 'iterm' ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">iTerm2</text>
+              </a>
+            </view>
+          </view>
+
+          <view class="flex-row items-center justify-between px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
+            <view class="flex-1 pr-3">
+              <text class="font-semibold text-neutral-900 text-xs dark:text-white">Touch ID / Face ID Gate</text>
+              <text class="text-[11px] text-neutral-500 dark:text-neutral-400">Require biometrics for prod deploys &amp; rollbacks</text>
+            </view>
+            <a class="items-center justify-center shrink-0 py-1.5 w-[48px] rounded-lg" :class="biometricsOn() ? 'bg-emerald-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="toggleBiometrics">
+              <text class="font-semibold text-xs" :class="biometricsOn() ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :numberOfLines="1" :text="biometricsOn() ? 'ON' : 'OFF'"></text>
+            </a>
+          </view>
+
+          <view class="px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
+            <text class="pb-2 text-neutral-500 text-xs dark:text-neutral-400">Session Auto-Lock</text>
+            <view class="flex-row gap-1.5">
+              <a class="items-center justify-center py-1.5 w-[56px] rounded-lg" :class="lockTimeoutMin() === 1 ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseLockTimeout(1)">
+                <text class="font-medium text-xs" :class="lockTimeoutMin() === 1 ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">1m</text>
+              </a>
+              <a class="items-center justify-center py-1.5 w-[56px] rounded-lg" :class="lockTimeoutMin() === 5 ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseLockTimeout(5)">
+                <text class="font-medium text-xs" :class="lockTimeoutMin() === 5 ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">5m</text>
+              </a>
+              <a class="items-center justify-center py-1.5 w-[56px] rounded-lg" :class="lockTimeoutMin() === 15 ? 'bg-amber-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="chooseLockTimeout(15)">
+                <text class="font-medium text-xs" :class="lockTimeoutMin() === 15 ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">15m</text>
+              </a>
+            </view>
+          </view>
+
+          <view class="flex-row items-center justify-between px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
+            <view class="flex-1 pr-3">
+              <text class="font-semibold text-neutral-900 text-xs dark:text-white">HQ Self-Monitoring Telemetry</text>
+              <text class="text-[11px] text-neutral-500 dark:text-neutral-400">Report mobile crash &amp; latency metrics to BugHQ / AnalyticsHQ</text>
+            </view>
+            <a class="items-center justify-center shrink-0 py-1.5 w-[48px] rounded-lg" :class="telemetryOn() ? 'bg-emerald-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="toggleTelemetry">
+              <text class="font-semibold text-xs" :class="telemetryOn() ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :numberOfLines="1" :text="telemetryOn() ? 'ON' : 'OFF'"></text>
+            </a>
+          </view>
+        </view>
+      @endif
+
+      <text class="pb-2 pt-4 px-1 font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">Connect Workspace</text>
+      <view class="overflow-hidden bg-white dark:bg-neutral-900 border border-stone-200/80 rounded-2xl dark:border-neutral-800">
+        <view class="px-4 py-3">
+          <text class="pb-1 text-neutral-500 text-xs dark:text-neutral-400">InfraHQ Server URL</text>
+          <text-input class="px-3.5 py-2.5 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="https://infrahq.org" :value="hostUrl()" @input="hostUrl.set(readEventText($event))"></text-input>
+        </view>
+        <view class="px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
+          <text class="pb-1 text-neutral-500 text-xs dark:text-neutral-400">Workspace Name</text>
+          <text-input class="px-3.5 py-2.5 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="Production Fleet" :value="workspaceName()" @input="workspaceName.set(readEventText($event))"></text-input>
+        </view>
+        <view class="px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
+          <text class="pb-1 text-neutral-500 text-xs dark:text-neutral-400">Operator API Key</text>
+          <text-input class="px-3.5 py-2.5 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="ihq_live_..." :value="apiKey()" @input="apiKey.set(readEventText($event))"></text-input>
+        </view>
+        <view class="px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
+          <text class="pb-1 text-neutral-500 text-xs dark:text-neutral-400">Read-Only Key (optional)</text>
+          <text-input class="px-3.5 py-2.5 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="ihq_read_..." :value="readKey()" @input="readKey.set(readEventText($event))"></text-input>
+        </view>
+        <view class="flex-row gap-2 px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
+          <a class="flex-1 items-center py-2.5 bg-amber-600 rounded-xl" @click="saveWorkspace">
+            <text class="font-semibold text-sm text-white" :text="busy() ? 'Verifying...' : 'Save Workspace'"></text>
+          </a>
+          <a class="items-center px-3.5 py-2.5 bg-stone-100 dark:bg-neutral-800 rounded-xl" @click="connectWithBrowser">
+            <text class="font-medium text-neutral-900 text-xs dark:text-neutral-100">Browser Sign-In</text>
+          </a>
+        </view>
       </view>
-    @endif
+
+      @if(profiles().length > 0)
+        <text class="pb-2 pt-5 px-1 font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">Saved Workspaces</text>
+        <view class="overflow-hidden mb-8 bg-white dark:bg-neutral-900 border border-stone-200/80 rounded-2xl dark:border-neutral-800">
+          @foreach(profiles() as item)
+            <view class="flex-row items-center justify-between px-4 py-3 border-b border-neutral-100 dark:border-neutral-800 last:border-b-0">
+              <view class="flex-1 pr-3">
+                <view class="flex-row gap-1.5 items-center">
+                  <text class="font-semibold text-neutral-900 text-sm dark:text-white" :numberOfLines="1" :text="item.name"></text>
+                  @if(profile()?.id === item.id)
+                    <view class="px-2 py-0.5 bg-amber-500/15 rounded-full">
+                      <text class="font-bold text-[10px] text-amber-600">ACTIVE</text>
+                    </view>
+                  @endif
+                </view>
+                <text class="text-neutral-500 text-xs dark:text-neutral-400" :numberOfLines="1" :text="item.url"></text>
+              </view>
+              <view class="flex-row gap-1.5 shrink-0">
+                @if(profile()?.id !== item.id)
+                  <a class="items-center justify-center py-1.5 w-[48px] bg-stone-100 dark:bg-neutral-800 rounded-lg" @click="useProfile(item.id)">
+                    <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Use</text>
+                  </a>
+                @endif
+                @if(profiles().length > 1)
+                  <a class="items-center justify-center py-1.5 w-[64px] bg-rose-50 dark:bg-rose-950 rounded-lg" @click="deleteProfile(item.id)">
+                    <text class="font-medium text-rose-600 text-xs dark:text-rose-300">Remove</text>
+                  </a>
+                @endif
+              </view>
+            </view>
+          @endforeach
+        </view>
+      @endif
+    </view>
   </scroll-view>
+
+  <!-- Floating Bottom Notice Pill (0px layout shift!) -->
+  @if(notice())
+    <view class="absolute bottom-4 left-4 right-4 z-40 px-4 py-3 bg-amber-950/95 border border-amber-700 rounded-2xl shadow-lg">
+      <text class="font-medium text-amber-100 text-xs" :numberOfLines="2" :text="notice()"></text>
+    </view>
+  @endif
 </div>

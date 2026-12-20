@@ -23,6 +23,10 @@ const gcpCents = keptState('ihq.mobile.spend.gcpCents', 0)
 const hetznerCents = keptState('ihq.mobile.spend.hetznerCents', 0)
 const costPerMillionReq = keptState('ihq.mobile.spend.unitCost', 0)
 const armSpotSavingsCents = keptState('ihq.mobile.spend.armSpot', 0)
+const dailyBurnPoints = keptState<number[]>('ihq.mobile.spend.dailyBurn', [0, 0, 0, 0, 0, 0, 0])
+
+const clearErrorTimer = useTimeout(() => errorText.set(''), 2600)
+clearErrorTimer.stop()
 
 const budgetPct = derived(() => Math.min(150, Math.round(((projectedCents() / 100) / Math.max(1, budgetUsd())) * 100)))
 const totalProviderCents = derived(() => Math.max(1, awsCents() + gcpCents() + hetznerCents()))
@@ -51,6 +55,11 @@ async function refresh(): Promise<void> {
       hetznerCents.set(data.byProvider?.hetzner?.projectedCents ?? 0)
       if (data.budget?.monthlyBudgetUsd)
         budgetUsd.set(Number(data.budget.monthlyBudgetUsd))
+      if (Array.isArray(data.dailySpend) && data.dailySpend.length > 0) {
+        const totals = data.dailySpend.slice(-7).map((d: any) => Math.max(0, Math.round(Number(d.aws || 0) + Number(d.gcp || 0) + Number(d.hetzner || 0))))
+        if (totals.length > 0)
+          dailyBurnPoints.set(totals)
+      }
     }
     if (finRes.ok) {
       const fin = (await finRes.json() as { data?: any }).data
@@ -65,6 +74,7 @@ async function refresh(): Promise<void> {
   }
   catch (err) {
     errorText.set(err instanceof Error ? err.message : 'Unable to sync FinOps telemetry.')
+    clearErrorTimer.start()
     triggerHaptic('error')
   }
   finally {
@@ -78,70 +88,73 @@ onMount(() => {
 })
 </script>
 
-<scroll-view class="flex-1 bg-stone-100 dark:bg-neutral-950">
-  <view class="pb-5 pt-5 px-4 bg-gradient-to-br from-[#0C0B0A] to-[#D97706] via-[#78350F]">
-    <view class="flex-row items-center justify-between">
-      <view class="flex-1 pr-3">
-        <text class="font-bold text-2xl text-white">Spend &amp; FinOps</text>
-        <text class="text-white/80 text-xs" :text="fetchedAt() ? ('Updated ' + formatRelativeTime(fetchedAt())) : 'Multi-cloud invoices, caps & savings'"></text>
-      </view>
-      <a class="px-3.5 py-2 bg-white/20 rounded-full" @click="refresh">
-        <text class="font-semibold text-white text-xs" :text="loading() ? 'Syncing...' : 'Refresh'"></text>
-      </a>
-    </view>
-
-    <view class="flex-row gap-2.5 mt-4">
-      <view class="flex-1 p-3.5 bg-white/15 rounded-2xl">
-        <text class="text-white/75 text-xs">Projected</text>
-        <text class="mt-1 font-bold text-white text-xl" :text="formatMoneyShort(projectedCents())"></text>
-      </view>
-      <view class="flex-1 p-3.5 bg-white/15 rounded-2xl">
-        <text class="text-white/75 text-xs">Budget</text>
-        <text class="mt-1 font-bold text-white text-xl" :text="budgetPct() + '%'"></text>
-      </view>
-      <view class="flex-1 p-3.5 bg-white/15 rounded-2xl">
-        <text class="text-white/75 text-xs">Savings</text>
-        <text class="mt-1 font-bold text-emerald-200 text-xl" :text="formatMoneyShort(savingsCents())"></text>
-      </view>
-    </view>
-  </view>
-
-  <view class="pb-8 pt-4 px-4">
-    @if(errorText())
-      <view class="mb-3 p-3.5 bg-rose-50 dark:bg-rose-950 border border-rose-200 rounded-2xl dark:border-rose-800">
-        <text class="text-rose-700 text-xs dark:text-rose-200" :text="errorText()"></text>
-      </view>
-    @endif
-
-    @if(!profile())
-      <view class="gap-2.5 p-5 bg-white dark:bg-neutral-900 rounded-2xl">
-        <text class="font-semibold text-base text-neutral-900 dark:text-white">Connect a workspace to view FinOps</text>
-        <a class="items-center mt-2 py-3 bg-amber-600 rounded-xl" @click="openExternalUrl(DEFAULT_INFRAHQ_URL)">
-          <text class="font-semibold text-sm text-white">Open infrahq.org</text>
+<view class="relative flex-1 bg-stone-100 dark:bg-neutral-950">
+  <scroll-view class="flex-1">
+    <view class="pb-5 pt-5 px-4 bg-gradient-to-br from-[#0C0B0A] to-[#D97706] via-[#78350F]">
+      <view class="flex-row items-center justify-between">
+        <view class="flex-1 pr-3">
+          <text class="font-bold text-2xl text-white" :numberOfLines="1">Spend &amp; FinOps</text>
+          <text class="text-white/80 text-xs" :numberOfLines="1" :text="fetchedAt() ? ('Updated ' + formatRelativeTime(fetchedAt())) : 'Multi-cloud invoices, caps & savings'"></text>
+        </view>
+        <a class="items-center justify-center shrink-0 py-2 w-[78px] bg-white/20 rounded-full" @click="refresh">
+          <text class="font-semibold text-white text-xs" :numberOfLines="1" :text="loading() ? 'Syncing' : 'Refresh'"></text>
         </a>
       </view>
-    @else
-      <view class="flex-row gap-2.5 mb-4">
-        <view class="flex-1 p-3.5 bg-white dark:bg-neutral-900 rounded-2xl">
-          <text class="text-[11px] text-neutral-500 dark:text-neutral-400">Unit Economics</text>
-          <text class="mt-1 font-bold text-amber-600 text-xl dark:text-amber-400" :text="'$' + costPerMillionReq().toFixed(2)"></text>
-          <text class="text-[11px] text-neutral-500 dark:text-neutral-400">per 1M requests</text>
-        </view>
-        <view class="flex-1 p-3.5 bg-white dark:bg-neutral-900 rounded-2xl">
-          <text class="text-[11px] text-neutral-500 dark:text-neutral-400">ARM64 / Spot Savings</text>
-          <text class="mt-1 font-bold text-emerald-600 text-xl dark:text-emerald-400" :text="formatMoneyShort(armSpotSavingsCents())"></text>
-          <text class="text-[11px] text-neutral-500 dark:text-neutral-400">recoverable / mo</text>
-        </view>
-      </view>
 
-      <text class="pb-2 px-1 font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">Budget Cap &amp; Cloud Breakdown</text>
-      <view class="gap-4 mb-6 p-4 bg-white dark:bg-neutral-900 rounded-2xl">
-        <InfraProgressMeter label="Monthly Budget Guardrail" :valueText="formatMoneyShort(projectedCents()) + ' / $' + budgetUsd()" :percent="budgetPct()" />
-        <InfraProgressMeter label="AWS" :valueText="formatMoney(awsCents())" :percent="Math.round((awsCents() / totalProviderCents()) * 100)" />
-        <InfraProgressMeter label="Google Cloud" :valueText="formatMoney(gcpCents())" :percent="Math.round((gcpCents() / totalProviderCents()) * 100)" />
-        <InfraProgressMeter label="Hetzner Cloud" :valueText="formatMoney(hetznerCents())" :percent="Math.round((hetznerCents() / totalProviderCents()) * 100)" />
-        <InfraSparkline label="7-Day Daily Burn Trend" :values="[22, 24, 23, 28, 26, 25, 27]" tone="amber" />
+      <view class="flex-row gap-2.5 mt-4">
+        <view class="flex-1 justify-between p-3.5 h-[76px] bg-white/15 rounded-2xl">
+          <text class="text-white/75 text-xs" :numberOfLines="1">Projected</text>
+          <text class="font-bold text-white text-xl" :numberOfLines="1" :text="formatMoneyShort(projectedCents())"></text>
+        </view>
+        <view class="flex-1 justify-between p-3.5 h-[76px] bg-white/15 rounded-2xl">
+          <text class="text-white/75 text-xs" :numberOfLines="1">Budget</text>
+          <text class="font-bold text-white text-xl" :numberOfLines="1" :text="budgetPct() + '%'"></text>
+        </view>
+        <view class="flex-1 justify-between p-3.5 h-[76px] bg-white/15 rounded-2xl">
+          <text class="text-white/75 text-xs" :numberOfLines="1">Savings</text>
+          <text class="font-bold text-emerald-200 text-xl" :numberOfLines="1" :text="formatMoneyShort(savingsCents())"></text>
+        </view>
       </view>
-    @endif
-  </view>
-</scroll-view>
+    </view>
+
+    <view class="pb-16 pt-4 px-4">
+      @if(!profile())
+        <view class="gap-2.5 p-5 bg-white dark:bg-neutral-900 border border-stone-200/80 rounded-2xl dark:border-neutral-800">
+          <text class="font-semibold text-base text-neutral-900 dark:text-white">Connect a workspace to view FinOps</text>
+          <a class="items-center mt-2 py-3 bg-amber-600 rounded-xl" @click="openExternalUrl(DEFAULT_INFRAHQ_URL)">
+            <text class="font-semibold text-sm text-white">Open infrahq.org</text>
+          </a>
+        </view>
+      @else
+        <view class="flex-row gap-2.5 mb-4">
+          <view class="flex-1 justify-between p-3.5 h-[84px] bg-white dark:bg-neutral-900 border border-stone-200/80 rounded-2xl dark:border-neutral-800">
+            <text class="text-[11px] text-neutral-500 dark:text-neutral-400" :numberOfLines="1">Unit Economics</text>
+            <text class="font-bold text-amber-600 text-xl dark:text-amber-400" :numberOfLines="1" :text="'$' + costPerMillionReq().toFixed(2)"></text>
+            <text class="text-[11px] text-neutral-500 dark:text-neutral-400" :numberOfLines="1">per 1M requests</text>
+          </view>
+          <view class="flex-1 justify-between p-3.5 h-[84px] bg-white dark:bg-neutral-900 border border-stone-200/80 rounded-2xl dark:border-neutral-800">
+            <text class="text-[11px] text-neutral-500 dark:text-neutral-400" :numberOfLines="1">ARM64 / Spot Savings</text>
+            <text class="font-bold text-emerald-600 text-xl dark:text-emerald-400" :numberOfLines="1" :text="formatMoneyShort(armSpotSavingsCents())"></text>
+            <text class="text-[11px] text-neutral-500 dark:text-neutral-400" :numberOfLines="1">recoverable / mo</text>
+          </view>
+        </view>
+
+        <text class="pb-2 px-1 font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">Budget Cap &amp; Cloud Breakdown</text>
+        <view class="gap-4 mb-6 p-4 bg-white dark:bg-neutral-900 border border-stone-200/80 rounded-2xl dark:border-neutral-800">
+          <InfraProgressMeter label="Monthly Budget Guardrail" :valueText="formatMoneyShort(projectedCents()) + ' / $' + budgetUsd()" :percent="budgetPct()" />
+          <InfraProgressMeter label="AWS" :valueText="formatMoney(awsCents())" :percent="Math.round((awsCents() / totalProviderCents()) * 100)" />
+          <InfraProgressMeter label="Google Cloud" :valueText="formatMoney(gcpCents())" :percent="Math.round((gcpCents() / totalProviderCents()) * 100)" />
+          <InfraProgressMeter label="Hetzner Cloud" :valueText="formatMoney(hetznerCents())" :percent="Math.round((hetznerCents() / totalProviderCents()) * 100)" />
+          <InfraSparkline label="7-Day Live Daily Burn Trend" :values="dailyBurnPoints()" tone="amber" />
+        </view>
+      @endif
+    </view>
+  </scroll-view>
+
+  <!-- Floating Bottom Error Toast Overlay (0px layout shift!) -->
+  @if(errorText())
+    <view class="absolute bottom-4 left-4 right-4 z-40 px-4 py-3 bg-rose-950/95 border border-rose-700 rounded-2xl shadow-lg">
+      <text class="font-medium text-rose-100 text-xs" :numberOfLines="2" :text="errorText()"></text>
+    </view>
+  @endif
+</view>

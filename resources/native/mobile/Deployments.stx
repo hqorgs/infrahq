@@ -28,6 +28,23 @@ const selectedDeployId = state('')
 const digestCopied = state(false)
 const resetDigest = useTimeout(() => digestCopied.set(false), 1800)
 resetDigest.stop()
+const clearNoticeTimer = useTimeout(() => {
+  actionNotice.set('')
+  errorText.set('')
+}, 2600)
+clearNoticeTimer.stop()
+
+function showNotice(msg: string, isErr = false): void {
+  if (isErr) {
+    actionNotice.set('')
+    errorText.set(msg)
+  }
+  else {
+    errorText.set('')
+    actionNotice.set(msg)
+  }
+  clearNoticeTimer.start()
+}
 
 const liveCount = derived(() => deployments().filter(d => d.status === 'live').length)
 const failedCount = derived(() => deployments().filter(d => d.status === 'failed').length)
@@ -72,7 +89,7 @@ async function refresh(): Promise<void> {
     triggerHaptic('success')
   }
   catch (err) {
-    errorText.set(err instanceof Error ? err.message : 'Unable to sync deployments.')
+    showNotice(err instanceof Error ? err.message : 'Unable to sync deployments.', true)
     triggerHaptic('error')
   }
   finally {
@@ -85,7 +102,7 @@ async function triggerQuickDeploy(): Promise<void> {
   if (!current || busy())
     return
   if (!await verifyBiometricAction('Confirm production deploy from InfraHQ Mobile')) {
-    actionNotice.set('Biometric check cancelled.')
+    showNotice('Biometric check cancelled.')
     return
   }
   triggerHaptic('selection')
@@ -98,13 +115,13 @@ async function triggerQuickDeploy(): Promise<void> {
     })
     const body = await res.json() as any
     if (res.ok && body.ok) {
-      actionNotice.set(`Deployed ${body.deployment.id}`)
+      showNotice(`Deployed ${body.deployment.id}`)
       triggerHaptic('success')
       void reportNativeUsageEvent(current, 'mobile.deploy.triggered', { deploymentId: body.deployment.id })
       await refresh()
     }
     else {
-      actionNotice.set(body.error || 'Deploy blocked by policy or freeze.')
+      showNotice(body.error || 'Deploy blocked by policy or freeze.', true)
       triggerHaptic('error')
     }
   }
@@ -118,7 +135,7 @@ async function rollbackDeploy(d: NativeDeploymentItem): Promise<void> {
   if (!current || busy())
     return
   if (!await verifyBiometricAction(`Confirm instant rollback to ${d.commitSha}`)) {
-    actionNotice.set('Biometric rollback cancelled.')
+    showNotice('Biometric rollback cancelled.')
     return
   }
   triggerHaptic('selection')
@@ -130,13 +147,13 @@ async function rollbackDeploy(d: NativeDeploymentItem): Promise<void> {
     })
     const body = await res.json() as any
     if (res.ok && body.ok) {
-      actionNotice.set(`Rolled back -> ${body.rollback.id}`)
+      showNotice(`Rolled back -> ${body.rollback.id}`)
       triggerHaptic('success')
       void reportNativeUsageEvent(current, 'mobile.deploy.rolled_back', { targetId: d.id })
       await refresh()
     }
     else {
-      actionNotice.set(body.error || 'Rollback failed.')
+      showNotice(body.error || 'Rollback failed.', true)
       triggerHaptic('error')
     }
   }
@@ -171,139 +188,146 @@ onMount(() => {
 })
 </script>
 
-<scroll-view class="flex-1 bg-stone-100 dark:bg-neutral-950">
-  <view class="pb-5 pt-5 px-4 bg-gradient-to-br from-[#0C0B0A] to-[#D97706] via-[#78350F]">
-    <view class="flex-row items-center justify-between">
-      <view class="flex-1 pr-3">
-        <text class="font-bold text-2xl text-white">Deployments</text>
-        <text class="text-white/80 text-xs" :text="fetchedAt() ? ('Updated ' + formatRelativeTime(fetchedAt())) : 'Zero-downtime releases, previews & rollbacks'"></text>
+<view class="relative flex-1 bg-stone-100 dark:bg-neutral-950">
+  <scroll-view class="flex-1">
+    <view class="pb-5 pt-5 px-4 bg-gradient-to-br from-[#0C0B0A] to-[#D97706] via-[#78350F]">
+      <view class="flex-row items-center justify-between">
+        <view class="flex-1 pr-3">
+          <text class="font-bold text-2xl text-white" :numberOfLines="1">Deployments</text>
+          <text class="text-white/80 text-xs" :numberOfLines="1" :text="fetchedAt() ? ('Updated ' + formatRelativeTime(fetchedAt())) : 'Zero-downtime releases, previews & rollbacks'"></text>
+        </view>
+        <view class="flex-row gap-2 shrink-0">
+          <a class="items-center justify-center py-2 w-[74px] bg-white rounded-full" @click="triggerQuickDeploy">
+            <text class="font-bold text-amber-800 text-xs" :numberOfLines="1" :text="busy() ? 'Working' : 'Deploy'"></text>
+          </a>
+          <a class="items-center justify-center py-2 w-[56px] bg-white/20 rounded-full" @click="refresh">
+            <text class="font-semibold text-white text-xs" :numberOfLines="1" :text="loading() ? '...' : 'Sync'"></text>
+          </a>
+        </view>
       </view>
-      <view class="flex-row gap-2">
-        <a class="px-3.5 py-2 bg-white rounded-full" @click="triggerQuickDeploy">
-          <text class="font-bold text-amber-800 text-xs" :text="busy() ? 'Working...' : 'Deploy'"></text>
-        </a>
-        <a class="px-3 py-2 bg-white/20 rounded-full" @click="refresh">
-          <text class="font-semibold text-white text-xs" :text="loading() ? '...' : 'Sync'"></text>
-        </a>
-      </view>
+
+      @if(profile())
+        <view class="flex-row gap-2.5 mt-4">
+          <view class="flex-1 justify-between p-3.5 h-[76px] bg-white/15 rounded-2xl">
+            <text class="text-white/75 text-xs" :numberOfLines="1">Live</text>
+            <text class="font-bold text-2xl text-white" :numberOfLines="1" :text="formatCount(liveCount())"></text>
+          </view>
+          <view class="flex-1 justify-between p-3.5 h-[76px] bg-white/15 rounded-2xl">
+            <text class="text-white/75 text-xs" :numberOfLines="1">Previews</text>
+            <text class="font-bold text-2xl text-white" :numberOfLines="1" :text="formatCount(previewCount())"></text>
+          </view>
+          <view class="flex-1 justify-between p-3.5 h-[76px] bg-white/15 rounded-2xl">
+            <text class="text-white/75 text-xs" :numberOfLines="1">Failed</text>
+            <text class="font-bold text-2xl text-white" :numberOfLines="1" :text="formatCount(failedCount())"></text>
+          </view>
+        </view>
+      @endif
     </view>
 
-    @if(profile())
-      <view class="flex-row gap-2.5 mt-4">
-        <view class="flex-1 p-3.5 bg-white/15 rounded-2xl">
-          <text class="text-white/75 text-xs">Live</text>
-          <text class="mt-1 font-bold text-2xl text-white" :text="formatCount(liveCount())"></text>
+    <view class="pb-16 pt-4 px-4">
+      @if(!profile())
+        <view class="gap-2.5 p-5 bg-white dark:bg-neutral-900 border border-stone-200/80 rounded-2xl dark:border-neutral-800">
+          <text class="font-semibold text-base text-neutral-900 dark:text-white">Connect InfraHQ to view deploys</text>
+          <text class="text-neutral-500 text-sm dark:text-neutral-400">Sign in via Settings to trigger biometric deploys, inspect build logs, and roll back releases.</text>
+          <a class="items-center mt-2 py-3 bg-amber-600 rounded-xl" @click="openExternalUrl(DEFAULT_INFRAHQ_URL)">
+            <text class="font-semibold text-sm text-white">Open infrahq.org</text>
+          </a>
         </view>
-        <view class="flex-1 p-3.5 bg-white/15 rounded-2xl">
-          <text class="text-white/75 text-xs">Previews</text>
-          <text class="mt-1 font-bold text-2xl text-white" :text="formatCount(previewCount())"></text>
+      @else
+        <view class="flex-row flex-wrap gap-2 mb-3">
+          <a class="px-3.5 py-2 rounded-full" :class="statusFilter() === 'all' ? 'bg-amber-600' : 'bg-white dark:bg-neutral-900'" @click="statusFilter.set('all')">
+            <text class="font-semibold text-xs" :class="statusFilter() === 'all' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'" :text="'All (' + deployments().length + ')'"></text>
+          </a>
+          <a class="px-3.5 py-2 rounded-full" :class="statusFilter() === 'live' ? 'bg-emerald-600' : 'bg-white dark:bg-neutral-900'" @click="statusFilter.set('live')">
+            <text class="font-semibold text-xs" :class="statusFilter() === 'live' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'" :text="'Live (' + liveCount() + ')'"></text>
+          </a>
+          <a class="px-3.5 py-2 rounded-full" :class="statusFilter() === 'preview' ? 'bg-sky-600' : 'bg-white dark:bg-neutral-900'" @click="statusFilter.set('preview')">
+            <text class="font-semibold text-xs" :class="statusFilter() === 'preview' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'" :text="'Previews (' + previewCount() + ')'"></text>
+          </a>
+          <a class="px-3.5 py-2 rounded-full" :class="statusFilter() === 'failed' ? 'bg-rose-600' : 'bg-white dark:bg-neutral-900'" @click="statusFilter.set('failed')">
+            <text class="font-semibold text-xs" :class="statusFilter() === 'failed' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'" :text="'Failed (' + failedCount() + ')'"></text>
+          </a>
         </view>
-        <view class="flex-1 p-3.5 bg-white/15 rounded-2xl">
-          <text class="text-white/75 text-xs">Failed</text>
-          <text class="mt-1 font-bold text-2xl text-white" :text="formatCount(failedCount())"></text>
+
+        <view class="flex-row gap-1.5 mb-3">
+          <a class="items-center justify-center py-1.5 w-[94px] bg-white dark:bg-neutral-900 rounded-lg" @click="cycleSort()">
+            <text class="font-medium text-[11px] text-neutral-700 dark:text-neutral-200" :numberOfLines="1" :text="'Sort: ' + sortBy()"></text>
+          </a>
+          <a class="items-center justify-center py-1.5 w-[96px] bg-white dark:bg-neutral-900 rounded-lg" @click="copyDigest()">
+            <text class="font-medium text-[11px]" :class="digestCopied() ? 'text-emerald-600' : 'text-neutral-700 dark:text-neutral-200'" :numberOfLines="1" :text="digestCopied() ? 'Digest Copied' : 'Copy Digest'"></text>
+          </a>
         </view>
-      </view>
-    @endif
-  </view>
 
-  <view class="pb-8 pt-4 px-4">
-    @if(errorText())
-      <view class="mb-3 p-3.5 bg-rose-50 dark:bg-rose-950 border border-rose-200 rounded-2xl dark:border-rose-800">
-        <text class="text-rose-700 text-xs dark:text-rose-200" :text="errorText()"></text>
-      </view>
-    @endif
+        <text-input class="mb-3 px-3.5 py-2.5 text-neutral-900 text-sm dark:text-neutral-100 bg-white dark:bg-neutral-900 border border-stone-200/80 rounded-xl dark:border-neutral-800" placeholder="Search commit SHA, branch, or message..." :value="searchQuery()" @input="searchQuery.set(readEventText($event))"></text-input>
 
-    @if(actionNotice())
-      <view class="mb-3 p-3 bg-emerald-50 dark:bg-emerald-950 border border-emerald-200 rounded-2xl dark:border-emerald-800">
-        <text class="font-medium text-emerald-800 text-xs dark:text-emerald-200" :text="actionNotice()"></text>
-      </view>
-    @endif
-
-    @if(!profile())
-      <view class="gap-2.5 p-5 bg-white dark:bg-neutral-900 rounded-2xl">
-        <text class="font-semibold text-base text-neutral-900 dark:text-white">Connect InfraHQ to view deploys</text>
-        <text class="text-neutral-500 text-sm dark:text-neutral-400">Sign in via Settings to trigger biometric deploys, inspect build logs, and roll back releases.</text>
-        <a class="items-center mt-2 py-3 bg-amber-600 rounded-xl" @click="openExternalUrl(DEFAULT_INFRAHQ_URL)">
-          <text class="font-semibold text-sm text-white">Open infrahq.org</text>
-        </a>
-      </view>
-    @else
-      <view class="flex-row flex-wrap gap-2 mb-3">
-        <a class="px-3.5 py-2 rounded-full" :class="statusFilter() === 'all' ? 'bg-amber-600' : 'bg-white dark:bg-neutral-900'" @click="statusFilter.set('all')">
-          <text class="font-semibold text-xs" :class="statusFilter() === 'all' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'" :text="'All (' + deployments().length + ')'"></text>
-        </a>
-        <a class="px-3.5 py-2 rounded-full" :class="statusFilter() === 'live' ? 'bg-emerald-600' : 'bg-white dark:bg-neutral-900'" @click="statusFilter.set('live')">
-          <text class="font-semibold text-xs" :class="statusFilter() === 'live' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'" :text="'Live (' + liveCount() + ')'"></text>
-        </a>
-        <a class="px-3.5 py-2 rounded-full" :class="statusFilter() === 'preview' ? 'bg-sky-600' : 'bg-white dark:bg-neutral-900'" @click="statusFilter.set('preview')">
-          <text class="font-semibold text-xs" :class="statusFilter() === 'preview' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'" :text="'Previews (' + previewCount() + ')'"></text>
-        </a>
-        <a class="px-3.5 py-2 rounded-full" :class="statusFilter() === 'failed' ? 'bg-rose-600' : 'bg-white dark:bg-neutral-900'" @click="statusFilter.set('failed')">
-          <text class="font-semibold text-xs" :class="statusFilter() === 'failed' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'" :text="'Failed (' + failedCount() + ')'"></text>
-        </a>
-      </view>
-
-      <view class="flex-row gap-1.5 mb-3">
-        <a class="px-3 py-1.5 bg-white dark:bg-neutral-900 rounded-lg" @click="cycleSort()">
-          <text class="font-medium text-[11px] text-neutral-700 dark:text-neutral-200" :text="'Sort: ' + sortBy()"></text>
-        </a>
-        <a class="px-3 py-1.5 bg-white dark:bg-neutral-900 rounded-lg" @click="copyDigest()">
-          <text class="font-medium text-[11px]" :class="digestCopied() ? 'text-emerald-600' : 'text-neutral-700 dark:text-neutral-200'" :text="digestCopied() ? 'Digest Copied' : 'Copy Digest'"></text>
-        </a>
-      </view>
-
-      <text-input class="mb-3 px-3.5 py-2.5 text-neutral-900 text-sm dark:text-neutral-100 bg-white dark:bg-neutral-900 rounded-xl" placeholder="Search commit SHA, branch, or message..." :value="searchQuery()" @input="searchQuery.set(readEventText($event))"></text-input>
-
-      <view class="overflow-hidden bg-white dark:bg-neutral-900 rounded-2xl">
-        @if(filteredDeploys().length === 0)
-          <view class="items-center p-5">
-            <text class="text-neutral-500 text-sm dark:text-neutral-400">No matching deployments.</text>
-          </view>
-        @else
-          @foreach(filteredDeploys() as d)
-            <view class="px-4 py-3.5 border-b border-neutral-100 dark:border-neutral-800">
-              <a class="flex-row items-center justify-between" @click="toggleDeploy(d.id)">
-                <view class="flex-1 gap-0.5 pr-3">
-                  <text class="font-semibold text-neutral-900 text-sm dark:text-white" :numberOfLines="2" :text="d.commitMessage"></text>
-                  <text class="text-neutral-500 text-xs dark:text-neutral-400" :numberOfLines="1" :text="d.branch + ' · ' + d.commitSha + ' · ' + formatRelativeTime(d.createdAt)"></text>
-                </view>
-                <InfraStatusBadge kind="status" :value="d.status" />
-              </a>
-
-              @if(selectedDeployId() === d.id)
-                <view class="gap-3 mt-3 pt-3 border-neutral-100 border-t dark:border-neutral-800">
-                  <view class="flex-row gap-2">
-                    <a class="flex-1 items-center py-2 bg-amber-600 rounded-xl" @click="rollbackDeploy(d)">
-                      <text class="font-semibold text-white text-xs">Biometric Rollback</text>
-                    </a>
-                    @if(d.previewUrl)
-                      <a class="items-center px-3.5 py-2 bg-stone-100 dark:bg-neutral-800 rounded-xl" @click="openExternalUrl(d.previewUrl || '')">
-                        <text class="font-semibold text-neutral-800 text-xs dark:text-neutral-200">Open Preview</text>
-                      </a>
-                    @endif
-                    <a class="items-center px-3 py-2 bg-stone-100 dark:bg-neutral-800 rounded-xl" @click="openExternalUrl('bughq://releases/' + encodeURIComponent(d.commitSha))">
-                      <text class="font-semibold text-neutral-800 text-xs dark:text-neutral-200">BugHQ</text>
-                    </a>
-                  </view>
-
-                  @if(d.status === 'failed')
-                    <InfraAiAssist
-                      :title="d.commitMessage"
-                      diagnosis="Build failed before healthcheck switchover."
-                      suggestedFix="Inspect error lines below and verify env parity or missing peer dependencies."
-                    />
-                  @endif
-
-                  <InfraLogViewer
-                    :lines="d.buildLogs || []"
-                    :loghqUrl="'loghq://stream?deployId=' + encodeURIComponent(d.id)"
-                  />
-                </view>
-              @endif
+        <view class="overflow-hidden bg-white dark:bg-neutral-900 border border-stone-200/80 rounded-2xl dark:border-neutral-800">
+          @if(loading() && filteredDeploys().length === 0)
+            <view class="gap-2 p-4">
+              <view class="h-[54px] bg-stone-100 dark:bg-neutral-800 rounded-xl"></view>
+              <view class="h-[54px] bg-stone-100 dark:bg-neutral-800 rounded-xl"></view>
+              <view class="h-[54px] bg-stone-100 dark:bg-neutral-800 rounded-xl"></view>
             </view>
-          @endforeach
-        @endif
-      </view>
-    @endif
-  </view>
-</scroll-view>
+          @elseif(filteredDeploys().length === 0)
+            <view class="items-center p-5">
+              <text class="text-neutral-500 text-sm dark:text-neutral-400">No matching deployments.</text>
+            </view>
+          @else
+            @foreach(filteredDeploys() as d)
+              <view class="px-4 py-3.5 border-b border-neutral-100 dark:border-neutral-800 last:border-b-0">
+                <a class="flex-row items-center justify-between" @click="toggleDeploy(d.id)">
+                  <view class="flex-1 gap-0.5 pr-3">
+                    <text class="font-semibold text-neutral-900 text-sm dark:text-white" :numberOfLines="2" :text="d.commitMessage"></text>
+                    <text class="text-neutral-500 text-xs dark:text-neutral-400" :numberOfLines="1" :text="d.branch + ' · ' + d.commitSha + ' · ' + formatRelativeTime(d.createdAt)"></text>
+                  </view>
+                  <InfraStatusBadge kind="status" :value="d.status" />
+                </a>
+
+                @if(selectedDeployId() === d.id)
+                  <view class="gap-3 mt-3 pt-3 border-neutral-100 border-t dark:border-neutral-800">
+                    <view class="flex-row gap-2">
+                      <a class="flex-1 items-center py-2 bg-amber-600 rounded-xl" @click="rollbackDeploy(d)">
+                        <text class="font-semibold text-white text-xs">Biometric Rollback</text>
+                      </a>
+                      @if(d.previewUrl)
+                        <a class="items-center px-3.5 py-2 bg-stone-100 dark:bg-neutral-800 rounded-xl" @click="openExternalUrl(d.previewUrl || '')">
+                          <text class="font-semibold text-neutral-800 text-xs dark:text-neutral-200">Open Preview</text>
+                        </a>
+                      @endif
+                      <a class="items-center px-3 py-2 bg-stone-100 dark:bg-neutral-800 rounded-xl" @click="openExternalUrl('bughq://releases/' + encodeURIComponent(d.commitSha))">
+                        <text class="font-semibold text-neutral-800 text-xs dark:text-neutral-200">BugHQ</text>
+                      </a>
+                    </view>
+
+                    @if(d.status === 'failed')
+                      <InfraAiAssist
+                        :title="d.commitMessage"
+                        diagnosis="Build failed before healthcheck switchover."
+                        suggestedFix="Inspect error lines below and verify env parity or missing peer dependencies."
+                      />
+                    @endif
+
+                    <InfraLogViewer
+                      :lines="d.buildLogs || []"
+                      :loghqUrl="'loghq://stream?deployId=' + encodeURIComponent(d.id)"
+                    />
+                  </view>
+                @endif
+              </view>
+            @endforeach
+          @endif
+        </view>
+      @endif
+    </view>
+  </scroll-view>
+
+  <!-- Floating Bottom Toast Overlay (0px layout shift!) -->
+  @if(errorText())
+    <view class="absolute bottom-4 left-4 right-4 z-40 px-4 py-3 bg-rose-950/95 border border-rose-700 rounded-2xl shadow-lg">
+      <text class="font-medium text-rose-100 text-xs" :numberOfLines="2" :text="errorText()"></text>
+    </view>
+  @elseif(actionNotice())
+    <view class="absolute bottom-4 left-4 right-4 z-40 px-4 py-3 bg-emerald-950/95 border border-emerald-700 rounded-2xl shadow-lg">
+      <text class="font-medium text-emerald-100 text-xs" :numberOfLines="2" :text="actionNotice()"></text>
+    </view>
+  @endif
+</view>

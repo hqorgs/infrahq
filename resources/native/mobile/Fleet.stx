@@ -19,6 +19,7 @@ import {
   reportNativeUsageEvent,
   selectProfile,
   triggerHaptic,
+  updateMobileTabBadges,
   verifyBiometricAction,
 } from '../infra-client'
 import { copyToClipboard, openExternalUrl } from '../desktop-sync'
@@ -43,6 +44,23 @@ const snoozedAlertIds = keptState<string[]>('ihq.mobile.fleet.snoozed', [])
 const digestCopied = state(false)
 const resetDigest = useTimeout(() => digestCopied.set(false), 1800)
 resetDigest.stop()
+const clearNoticeTimer = useTimeout(() => {
+  actionNotice.set('')
+  errorText.set('')
+}, 2600)
+clearNoticeTimer.stop()
+
+function showNotice(msg: string, isErr = false): void {
+  if (isErr) {
+    actionNotice.set('')
+    errorText.set(msg)
+  }
+  else {
+    errorText.set('')
+    actionNotice.set(msg)
+  }
+  clearNoticeTimer.start()
+}
 
 const openAlerts = derived(() => {
   const snoozed = new Set(snoozedAlertIds())
@@ -111,12 +129,14 @@ async function refresh(): Promise<void> {
       alerts.set(data.alerts || [])
       postureScore.set(data.totals?.postureScore ?? 100)
       fetchedAt.set(new Date().toISOString())
+      const openCritical = (data.alerts || []).filter((a: any) => a.status !== 'resolved').length
+      void updateMobileTabBadges(0, openCritical)
       triggerHaptic('success')
       void reportNativeUsageEvent(current, 'mobile.fleet.refreshed', { resources: (data.resources || []).length })
     }
   }
   catch (err) {
-    errorText.set(err instanceof Error ? err.message : 'Unable to reach InfraHQ server.')
+    showNotice(err instanceof Error ? err.message : 'Unable to reach InfraHQ server.', true)
     triggerHaptic('error')
   }
   finally {
@@ -149,11 +169,11 @@ async function resolveAlert(id: string): Promise<void> {
   const res = await infraFetch(current, `/api/alerts/${encodeURIComponent(id)}/resolve`, { method: 'POST' })
   if (res.ok) {
     alerts.set(alerts().map(a => a.id === id ? { ...a, status: 'resolved' } : a))
-    actionNotice.set(`Resolved incident ${id}`)
+    showNotice(`Resolved incident ${id}`)
     triggerHaptic('success')
   }
   else {
-    actionNotice.set(`Could not resolve alert (HTTP ${res.status})`)
+    showNotice(`Could not resolve alert (HTTP ${res.status})`, true)
     triggerHaptic('error')
   }
 }
@@ -166,13 +186,13 @@ function snoozeAlert(id: string): void {
   else
     next.add(id)
   snoozedAlertIds.set([...next])
-  actionNotice.set(next.has(id) ? `Snoozed alert ${id} for 24h.` : `Unsnoozed alert ${id}.`)
+  showNotice(next.has(id) ? `Snoozed alert ${id} for 24h.` : `Unsnoozed alert ${id}.`)
 }
 
 async function copySshCommand(r: NativeFleetResource): Promise<void> {
   const cmd = connectCommandFor(r)
   if (await copyToClipboard(cmd)) {
-    actionNotice.set(`Copied SSH command for ${r.name}`)
+    showNotice(`Copied SSH command for ${r.name}`)
     triggerHaptic('success')
   }
 }
@@ -182,7 +202,7 @@ async function triggerBackupForNode(r: NativeFleetResource): Promise<void> {
   if (!current)
     return
   if (!await verifyBiometricAction(`Run encrypted backup for ${r.name}`)) {
-    actionNotice.set('Biometric confirmation cancelled.')
+    showNotice('Biometric confirmation cancelled.')
     return
   }
   triggerHaptic('selection')
@@ -191,11 +211,11 @@ async function triggerBackupForNode(r: NativeFleetResource): Promise<void> {
     body: JSON.stringify({ targetType: 'server', targetId: r.id, targetName: r.name, destination: 'r2', verifyRestore: true }),
   })
   if (res.ok) {
-    actionNotice.set(`Encrypted backup verified for ${r.name}`)
+    showNotice(`Encrypted backup verified for ${r.name}`)
     triggerHaptic('success')
   }
   else {
-    actionNotice.set(`Backup trigger failed (HTTP ${res.status})`)
+    showNotice(`Backup trigger failed (HTTP ${res.status})`, true)
     triggerHaptic('error')
   }
 }
@@ -220,199 +240,207 @@ onMount(() => {
 })
 </script>
 
-<scroll-view class="flex-1 bg-stone-100 dark:bg-neutral-950">
-  <view class="pb-5 pt-5 px-4 bg-gradient-to-br from-[#0C0B0A] to-[#D97706] via-[#78350F]">
-    <view class="flex-row items-center justify-between">
-      <view class="flex-1 pr-3">
-        <a class="flex-row gap-1.5 items-center" @click="profiles().length > 1 ? switcherOpen.set(!switcherOpen()) : null">
-          <text class="font-bold text-2xl text-white" :text="profile()?.name || 'InfraHQ'"></text>
-          @if(profiles().length > 1)
-            <text class="text-white/75 text-xs" :text="switcherOpen() ? '▲' : '▼'"></text>
-          @endif
+<view class="relative flex-1 bg-stone-100 dark:bg-neutral-950">
+  <scroll-view class="flex-1">
+    <view class="pb-5 pt-5 px-4 bg-gradient-to-br from-[#0C0B0A] to-[#D97706] via-[#78350F]">
+      <view class="flex-row items-center justify-between">
+        <view class="flex-1 pr-3">
+          <a class="flex-row gap-1.5 items-center" @click="profiles().length > 1 ? switcherOpen.set(!switcherOpen()) : null">
+            <text class="font-bold text-2xl text-white" :numberOfLines="1" :text="profile()?.name || 'InfraHQ'"></text>
+            @if(profiles().length > 1)
+              <text class="text-white/75 text-xs" :text="switcherOpen() ? '▲' : '▼'"></text>
+            @endif
+          </a>
+          <text class="text-white/80 text-xs" :numberOfLines="1" :text="fetchedAt() ? ('Updated ' + formatRelativeTime(fetchedAt())) : 'Multi-cloud fleet, servers & incidents'"></text>
+        </view>
+        <a class="items-center justify-center shrink-0 py-2 w-[78px] bg-white/20 rounded-full" @click="refresh">
+          <text class="font-semibold text-white text-xs" :numberOfLines="1" :text="loading() ? 'Syncing' : 'Refresh'"></text>
         </a>
-        <text class="text-white/80 text-xs" :text="fetchedAt() ? ('Updated ' + formatRelativeTime(fetchedAt())) : 'Multi-cloud fleet, servers & incidents'"></text>
       </view>
-      <a class="px-3.5 py-2 bg-white/20 rounded-full" @click="refresh">
-        <text class="font-semibold text-white text-xs" :text="loading() ? 'Syncing...' : 'Refresh'"></text>
-      </a>
+
+      @if(profile())
+        <view class="flex-row gap-2.5 mt-4">
+          <view class="flex-1 justify-between p-3.5 h-[76px] bg-white/15 rounded-2xl">
+            <text class="text-white/75 text-xs" :numberOfLines="1">Nodes</text>
+            <text class="font-bold text-2xl text-white" :numberOfLines="1" :text="formatCount(resources().length)"></text>
+          </view>
+          <view class="flex-1 justify-between p-3.5 h-[76px] bg-white/15 rounded-2xl">
+            <text class="text-white/75 text-xs" :numberOfLines="1">Open Alerts</text>
+            <text class="font-bold text-2xl text-white" :numberOfLines="1" :text="formatCount(openAlerts().length)"></text>
+          </view>
+          <view class="flex-1 justify-between p-3.5 h-[76px] bg-white/15 rounded-2xl">
+            <text class="text-white/75 text-xs" :numberOfLines="1">Posture</text>
+            <text class="font-bold text-2xl text-white" :numberOfLines="1" :text="postureScore() + '%'"></text>
+          </view>
+        </view>
+      @endif
     </view>
 
-    @if(switcherOpen() && profiles().length > 1)
-      <view class="gap-1 mt-3 p-2 bg-black/30 rounded-2xl">
-        @foreach(profiles() as item)
-          <a class="flex-row items-center justify-between px-3 py-2 rounded-xl" :class="profile()?.id === item.id ? 'bg-white/20' : ''" @click="chooseWorkspace(item.id)">
-            <text class="font-semibold text-white text-xs" :text="item.name"></text>
-            <text class="text-[11px] text-white/70" :text="item.url"></text>
-          </a>
-        @endforeach
-      </view>
-    @endif
-
-    @if(profile())
-      <view class="flex-row gap-2.5 mt-4">
-        <view class="flex-1 p-3.5 bg-white/15 rounded-2xl">
-          <text class="text-white/75 text-xs">Nodes</text>
-          <text class="mt-1 font-bold text-2xl text-white" :text="formatCount(resources().length)"></text>
-        </view>
-        <view class="flex-1 p-3.5 bg-white/15 rounded-2xl">
-          <text class="text-white/75 text-xs">Open Alerts</text>
-          <text class="mt-1 font-bold text-2xl text-white" :text="formatCount(openAlerts().length)"></text>
-        </view>
-        <view class="flex-1 p-3.5 bg-white/15 rounded-2xl">
-          <text class="text-white/75 text-xs">Posture</text>
-          <text class="mt-1 font-bold text-2xl text-white" :text="postureScore() + '%'"></text>
-        </view>
-      </view>
-    @endif
-  </view>
-
-  <view class="pb-8 pt-4 px-4">
-    @if(errorText())
-      <view class="mb-3 p-3.5 bg-rose-50 dark:bg-rose-950 border border-rose-200 rounded-2xl dark:border-rose-800">
-        <text class="text-rose-700 text-xs dark:text-rose-200" :text="errorText()"></text>
-      </view>
-    @endif
-
-    @if(actionNotice())
-      <view class="mb-3 p-3 bg-emerald-50 dark:bg-emerald-950 border border-emerald-200 rounded-2xl dark:border-emerald-800">
-        <text class="font-medium text-emerald-800 text-xs dark:text-emerald-200" :text="actionNotice()"></text>
-      </view>
-    @endif
-
-    @if(criticalBannerAlert())
-      <view class="gap-2 mb-3 p-4 bg-rose-600 rounded-2xl">
-        <text class="font-bold text-white text-xs uppercase">Critical Production Incident</text>
-        <text class="font-semibold text-sm text-white" :text="criticalBannerAlert()?.title || ''"></text>
-        <view class="flex-row gap-2 mt-1">
-          <a class="flex-1 items-center py-2 bg-white rounded-xl" @click="resolveAlert(criticalBannerAlert()?.id || '')">
-            <text class="font-bold text-rose-700 text-xs">Acknowledge &amp; Resolve</text>
-          </a>
-          <a class="items-center px-3.5 py-2 bg-black/25 rounded-xl" @click="openExternalUrl('bughq://issues')">
-            <text class="font-semibold text-white text-xs">Open BugHQ</text>
-          </a>
-        </view>
-      </view>
-    @endif
-
-    @if(!profile())
-      <view class="gap-2.5 p-5 bg-white dark:bg-neutral-900 rounded-2xl">
-        <text class="font-semibold text-base text-neutral-900 dark:text-white">Connect your InfraHQ workspace</text>
-        <text class="text-neutral-500 text-sm dark:text-neutral-400">Open Settings to sign in via browser, scan a desktop QR code, or paste your API key.</text>
-        <a class="items-center mt-2 py-3 bg-amber-600 rounded-xl" @click="openExternalUrl(DEFAULT_INFRAHQ_URL)">
-          <text class="font-semibold text-sm text-white">Open infrahq.org</text>
-        </a>
-      </view>
-    @else
-      <view class="flex-row flex-wrap gap-2 mb-3">
-        <a class="px-3.5 py-2 rounded-full" :class="kindFilter() === 'all' ? 'bg-amber-600' : 'bg-white dark:bg-neutral-900'" @click="kindFilter.set('all')">
-          <text class="font-semibold text-xs" :class="kindFilter() === 'all' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'" :text="'All (' + resources().length + ')'"></text>
-        </a>
-        <a class="px-3.5 py-2 rounded-full" :class="kindFilter() === 'alerts' ? 'bg-rose-600' : 'bg-white dark:bg-neutral-900'" @click="kindFilter.set('alerts')">
-          <text class="font-semibold text-xs" :class="kindFilter() === 'alerts' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'" :text="'Alerts (' + openAlerts().length + ')'"></text>
-        </a>
-        <a class="px-3.5 py-2 rounded-full" :class="kindFilter() === 'servers' ? 'bg-amber-600' : 'bg-white dark:bg-neutral-900'" @click="kindFilter.set('servers')">
-          <text class="font-semibold text-xs" :class="kindFilter() === 'servers' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'">Servers</text>
-        </a>
-        <a class="px-3.5 py-2 rounded-full" :class="kindFilter() === 'databases' ? 'bg-amber-600' : 'bg-white dark:bg-neutral-900'" @click="kindFilter.set('databases')">
-          <text class="font-semibold text-xs" :class="kindFilter() === 'databases' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'">Databases</text>
-        </a>
-      </view>
-
-      <view class="flex-row flex-wrap gap-1.5 mb-3">
-        <a class="px-3 py-1.5 rounded-lg" :class="providerFilter() === 'aws' ? 'bg-amber-600' : 'bg-white dark:bg-neutral-900'" @click="providerFilter.set(providerFilter() === 'aws' ? 'all' : 'aws')">
-          <text class="font-medium text-[11px]" :class="providerFilter() === 'aws' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'">AWS</text>
-        </a>
-        <a class="px-3 py-1.5 rounded-lg" :class="providerFilter() === 'gcp' ? 'bg-sky-600' : 'bg-white dark:bg-neutral-900'" @click="providerFilter.set(providerFilter() === 'gcp' ? 'all' : 'gcp')">
-          <text class="font-medium text-[11px]" :class="providerFilter() === 'gcp' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'">GCP</text>
-        </a>
-        <a class="px-3 py-1.5 rounded-lg" :class="providerFilter() === 'hetzner' ? 'bg-rose-600' : 'bg-white dark:bg-neutral-900'" @click="providerFilter.set(providerFilter() === 'hetzner' ? 'all' : 'hetzner')">
-          <text class="font-medium text-[11px]" :class="providerFilter() === 'hetzner' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'">Hetzner</text>
-        </a>
-        <a class="px-3 py-1.5 bg-white dark:bg-neutral-900 rounded-lg" @click="cycleSort()">
-          <text class="font-medium text-[11px] text-neutral-700 dark:text-neutral-200" :text="sortLabel()"></text>
-        </a>
-        <a class="px-3 py-1.5 bg-white dark:bg-neutral-900 rounded-lg" @click="copyDigest()">
-          <text class="font-medium text-[11px]" :class="digestCopied() ? 'text-emerald-600' : 'text-neutral-700 dark:text-neutral-200'" :text="digestCopied() ? 'Digest Copied' : 'Copy Digest'"></text>
-        </a>
-      </view>
-
-      <text-input class="mb-3 px-3.5 py-2.5 text-neutral-900 text-sm dark:text-neutral-100 bg-white dark:bg-neutral-900 rounded-xl" placeholder="Search servers, regions, IPs..." :value="searchQuery()" @input="searchQuery.set(readEventText($event))"></text-input>
-
-      @if(openAlerts().length > 0 && (kindFilter() === 'all' || kindFilter() === 'alerts'))
-        <text class="pb-2 pt-1 px-1 font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">Active Incidents</text>
-        <view class="overflow-hidden mb-4 bg-white dark:bg-neutral-900 rounded-2xl">
-          @foreach(openAlerts() as a)
-            <view class="gap-2 px-4 py-3.5 border-b border-neutral-100 dark:border-neutral-800">
-              <view class="flex-row items-center justify-between">
-                <view class="flex-1 pr-2">
-                  <text class="font-semibold text-neutral-900 text-sm dark:text-white" :text="a.title"></text>
-                  <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="a.provider.toUpperCase() + ' · ' + a.resourceName"></text>
-                </view>
-                <InfraStatusBadge kind="severity" :value="a.severity" />
-              </view>
-              <view class="flex-row gap-2">
-                <a class="flex-1 items-center py-2 bg-amber-600 rounded-xl" @click="resolveAlert(a.id)">
-                  <text class="font-semibold text-white text-xs">Resolve</text>
-                </a>
-                <a class="items-center px-3.5 py-2 bg-stone-100 dark:bg-neutral-800 rounded-xl" @click="snoozeAlert(a.id)">
-                  <text class="font-semibold text-neutral-800 text-xs dark:text-neutral-200">Snooze 24h</text>
-                </a>
-              </view>
-            </view>
-          @endforeach
+    <view class="pb-16 pt-4 px-4">
+      @if(criticalBannerAlert())
+        <view class="gap-2 mb-3 p-4 bg-rose-600 rounded-2xl">
+          <text class="font-bold text-white text-xs uppercase">Critical Production Incident</text>
+          <text class="font-semibold text-sm text-white" :text="criticalBannerAlert()?.title || ''"></text>
+          <view class="flex-row gap-2 mt-1">
+            <a class="flex-1 items-center py-2 bg-white rounded-xl" @click="resolveAlert(criticalBannerAlert()?.id || '')">
+              <text class="font-bold text-rose-700 text-xs">Acknowledge &amp; Resolve</text>
+            </a>
+            <a class="items-center px-3.5 py-2 bg-black/25 rounded-xl" @click="openExternalUrl('bughq://issues')">
+              <text class="font-semibold text-white text-xs">Open BugHQ</text>
+            </a>
+          </view>
         </view>
       @endif
 
-      @if(kindFilter() !== 'alerts')
-        <text class="pb-2 pt-1 px-1 font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">Fleet Resources</text>
-        <view class="overflow-hidden bg-white dark:bg-neutral-900 rounded-2xl">
-          @if(filteredResources().length === 0)
-            <view class="items-center p-5">
-              <text class="text-neutral-500 text-sm dark:text-neutral-400">No matching fleet resources.</text>
-            </view>
-          @else
-            @foreach(filteredResources() as r)
-              <view class="px-4 py-3.5 border-b border-neutral-100 dark:border-neutral-800">
-                <a class="flex-row items-center justify-between" @click="toggleResource(r.id)">
-                  <view class="flex-1 gap-0.5 pr-3">
-                    <text class="font-semibold text-neutral-900 text-sm dark:text-white" :numberOfLines="1" :text="r.name"></text>
-                    <text class="text-neutral-500 text-xs dark:text-neutral-400" :numberOfLines="1" :text="r.provider.toUpperCase() + ' · ' + r.region + ' · CPU ' + r.cpuPct + '%'"></text>
-                  </view>
-                  <view class="gap-1 items-end">
-                    <text class="font-bold text-amber-600 text-xs dark:text-amber-400" :text="formatMoney(r.monthlyCents)"></text>
-                    <InfraStatusBadge kind="status" :value="r.status" />
-                  </view>
-                </a>
+      @if(!profile())
+        <view class="gap-2.5 p-5 bg-white dark:bg-neutral-900 border border-stone-200/80 rounded-2xl dark:border-neutral-800">
+          <text class="font-semibold text-base text-neutral-900 dark:text-white">Connect your InfraHQ workspace</text>
+          <text class="text-neutral-500 text-sm dark:text-neutral-400">Open Settings to sign in via browser, scan a desktop QR code, or paste your API key.</text>
+          <a class="items-center mt-2 py-3 bg-amber-600 rounded-xl" @click="openExternalUrl(DEFAULT_INFRAHQ_URL)">
+            <text class="font-semibold text-sm text-white">Open infrahq.org</text>
+          </a>
+        </view>
+      @else
+        <view class="flex-row flex-wrap gap-2 mb-3">
+          <a class="px-3.5 py-2 rounded-full" :class="kindFilter() === 'all' ? 'bg-amber-600' : 'bg-white dark:bg-neutral-900'" @click="kindFilter.set('all')">
+            <text class="font-semibold text-xs" :class="kindFilter() === 'all' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'" :text="'All (' + resources().length + ')'"></text>
+          </a>
+          <a class="px-3.5 py-2 rounded-full" :class="kindFilter() === 'alerts' ? 'bg-rose-600' : 'bg-white dark:bg-neutral-900'" @click="kindFilter.set('alerts')">
+            <text class="font-semibold text-xs" :class="kindFilter() === 'alerts' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'" :text="'Alerts (' + openAlerts().length + ')'"></text>
+          </a>
+          <a class="px-3.5 py-2 rounded-full" :class="kindFilter() === 'servers' ? 'bg-amber-600' : 'bg-white dark:bg-neutral-900'" @click="kindFilter.set('servers')">
+            <text class="font-semibold text-xs" :class="kindFilter() === 'servers' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'">Servers</text>
+          </a>
+          <a class="px-3.5 py-2 rounded-full" :class="kindFilter() === 'databases' ? 'bg-amber-600' : 'bg-white dark:bg-neutral-900'" @click="kindFilter.set('databases')">
+            <text class="font-semibold text-xs" :class="kindFilter() === 'databases' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'">Databases</text>
+          </a>
+        </view>
 
-                @if(selectedResourceId() === r.id)
-                  <view class="gap-3 mt-3 pt-3 border-neutral-100 border-t dark:border-neutral-800">
-                    <InfraResourceMeta
-                      :provider="r.provider"
-                      :region="r.region"
-                      :ipv4="r.ipv4"
-                      :meshIp="r.meshIp"
-                      :cpuPct="r.cpuPct"
-                      :memPct="r.memPct"
-                      :costLabel="formatMoney(r.monthlyCents)"
-                    />
-                    <view class="flex-row gap-2">
-                      <a class="flex-1 items-center py-2 bg-amber-600 rounded-xl" @click="copySshCommand(r)">
-                        <text class="font-semibold text-white text-xs">Copy SSH</text>
-                      </a>
-                      <a class="flex-1 items-center py-2 bg-stone-100 dark:bg-neutral-800 rounded-xl" @click="triggerBackupForNode(r)">
-                        <text class="font-semibold text-neutral-800 text-xs dark:text-neutral-200">Backup Now</text>
-                      </a>
-                      <a class="items-center px-3 py-2 bg-stone-100 dark:bg-neutral-800 rounded-xl" @click="openExternalUrl('loghq://stream?resource=' + encodeURIComponent(r.name))">
-                        <text class="font-semibold text-neutral-800 text-xs dark:text-neutral-200">Logs</text>
-                      </a>
-                    </view>
+        <view class="flex-row flex-wrap gap-1.5 mb-3">
+          <a class="px-3 py-1.5 rounded-lg" :class="providerFilter() === 'aws' ? 'bg-amber-600' : 'bg-white dark:bg-neutral-900'" @click="providerFilter.set(providerFilter() === 'aws' ? 'all' : 'aws')">
+            <text class="font-medium text-[11px]" :class="providerFilter() === 'aws' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'">AWS</text>
+          </a>
+          <a class="px-3 py-1.5 rounded-lg" :class="providerFilter() === 'gcp' ? 'bg-sky-600' : 'bg-white dark:bg-neutral-900'" @click="providerFilter.set(providerFilter() === 'gcp' ? 'all' : 'gcp')">
+            <text class="font-medium text-[11px]" :class="providerFilter() === 'gcp' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'">GCP</text>
+          </a>
+          <a class="px-3 py-1.5 rounded-lg" :class="providerFilter() === 'hetzner' ? 'bg-rose-600' : 'bg-white dark:bg-neutral-900'" @click="providerFilter.set(providerFilter() === 'hetzner' ? 'all' : 'hetzner')">
+            <text class="font-medium text-[11px]" :class="providerFilter() === 'hetzner' ? 'text-white' : 'text-neutral-700 dark:text-neutral-200'">Hetzner</text>
+          </a>
+          <a class="items-center justify-center py-1.5 w-[86px] bg-white dark:bg-neutral-900 rounded-lg" @click="cycleSort()">
+            <text class="font-medium text-[11px] text-neutral-700 dark:text-neutral-200" :numberOfLines="1" :text="sortLabel()"></text>
+          </a>
+          <a class="items-center justify-center py-1.5 w-[96px] bg-white dark:bg-neutral-900 rounded-lg" @click="copyDigest()">
+            <text class="font-medium text-[11px]" :class="digestCopied() ? 'text-emerald-600' : 'text-neutral-700 dark:text-neutral-200'" :numberOfLines="1" :text="digestCopied() ? 'Digest Copied' : 'Copy Digest'"></text>
+          </a>
+        </view>
+
+        <text-input class="mb-3 px-3.5 py-2.5 text-neutral-900 text-sm dark:text-neutral-100 bg-white dark:bg-neutral-900 border border-stone-200/80 rounded-xl dark:border-neutral-800" placeholder="Search servers, regions, IPs..." :value="searchQuery()" @input="searchQuery.set(readEventText($event))"></text-input>
+
+        @if(openAlerts().length > 0 && (kindFilter() === 'all' || kindFilter() === 'alerts'))
+          <text class="pb-2 pt-1 px-1 font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">Active Incidents</text>
+          <view class="overflow-hidden mb-4 bg-white dark:bg-neutral-900 border border-stone-200/80 rounded-2xl dark:border-neutral-800">
+            @foreach(openAlerts() as a)
+              <view class="gap-2 px-4 py-3.5 border-b border-neutral-100 dark:border-neutral-800 last:border-b-0">
+                <view class="flex-row items-center justify-between">
+                  <view class="flex-1 pr-2">
+                    <text class="font-semibold text-neutral-900 text-sm dark:text-white" :text="a.title"></text>
+                    <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="a.provider.toUpperCase() + ' · ' + a.resourceName"></text>
                   </view>
-                @endif
+                  <InfraStatusBadge kind="severity" :value="a.severity" />
+                </view>
+                <view class="flex-row gap-2">
+                  <a class="flex-1 items-center py-2 bg-amber-600 rounded-xl" @click="resolveAlert(a.id)">
+                    <text class="font-semibold text-white text-xs">Resolve</text>
+                  </a>
+                  <a class="items-center px-3.5 py-2 bg-stone-100 dark:bg-neutral-800 rounded-xl" @click="snoozeAlert(a.id)">
+                    <text class="font-semibold text-neutral-800 text-xs dark:text-neutral-200">Snooze 24h</text>
+                  </a>
+                </view>
               </view>
             @endforeach
-          @endif
-        </view>
+          </view>
+        @endif
+
+        @if(kindFilter() !== 'alerts')
+          <text class="pb-2 pt-1 px-1 font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">Fleet Resources</text>
+          <view class="overflow-hidden bg-white dark:bg-neutral-900 border border-stone-200/80 rounded-2xl dark:border-neutral-800">
+            @if(loading() && filteredResources().length === 0)
+              <view class="gap-2 p-4">
+                <view class="h-[52px] bg-stone-100 dark:bg-neutral-800 rounded-xl"></view>
+                <view class="h-[52px] bg-stone-100 dark:bg-neutral-800 rounded-xl"></view>
+                <view class="h-[52px] bg-stone-100 dark:bg-neutral-800 rounded-xl"></view>
+              </view>
+            @elseif(filteredResources().length === 0)
+              <view class="items-center p-5">
+                <text class="text-neutral-500 text-sm dark:text-neutral-400">No matching fleet resources.</text>
+              </view>
+            @else
+              @foreach(filteredResources() as r)
+                <view class="px-4 py-3.5 border-b border-neutral-100 dark:border-neutral-800 last:border-b-0">
+                  <a class="flex-row items-center justify-between" @click="toggleResource(r.id)">
+                    <view class="flex-1 gap-0.5 pr-3">
+                      <text class="font-semibold text-neutral-900 text-sm dark:text-white" :numberOfLines="1" :text="r.name"></text>
+                      <text class="text-neutral-500 text-xs dark:text-neutral-400" :numberOfLines="1" :text="r.provider.toUpperCase() + ' · ' + r.region + ' · CPU ' + r.cpuPct + '%'"></text>
+                    </view>
+                    <view class="gap-1 items-end shrink-0">
+                      <text class="font-bold text-amber-600 text-xs dark:text-amber-400" :text="formatMoney(r.monthlyCents)"></text>
+                      <InfraStatusBadge kind="status" :value="r.status" />
+                    </view>
+                  </a>
+
+                  @if(selectedResourceId() === r.id)
+                    <view class="gap-3 mt-3 pt-3 border-neutral-100 border-t dark:border-neutral-800">
+                      <InfraResourceMeta
+                        :provider="r.provider"
+                        :region="r.region"
+                        :ipv4="r.ipv4"
+                        :meshIp="r.meshIp"
+                        :cpuPct="r.cpuPct"
+                        :memPct="r.memPct"
+                        :costLabel="formatMoney(r.monthlyCents)"
+                      />
+                      <view class="flex-row gap-2">
+                        <a class="flex-1 items-center py-2 bg-amber-600 rounded-xl" @click="copySshCommand(r)">
+                          <text class="font-semibold text-white text-xs">Copy SSH</text>
+                        </a>
+                        <a class="flex-1 items-center py-2 bg-stone-100 dark:bg-neutral-800 rounded-xl" @click="triggerBackupForNode(r)">
+                          <text class="font-semibold text-neutral-800 text-xs dark:text-neutral-200">Backup Now</text>
+                        </a>
+                        <a class="items-center px-3 py-2 bg-stone-100 dark:bg-neutral-800 rounded-xl" @click="openExternalUrl('loghq://stream?resource=' + encodeURIComponent(r.name))">
+                          <text class="font-semibold text-neutral-800 text-xs dark:text-neutral-200">Logs</text>
+                        </a>
+                      </view>
+                    </view>
+                  @endif
+                </view>
+              @endforeach
+            @endif
+          </view>
+        @endif
       @endif
-    @endif
-  </view>
-</scroll-view>
+    </view>
+  </scroll-view>
+
+  <!-- Floating Workspace Switcher Overlay (0px hero KPI shift!) -->
+  @if(switcherOpen() && profiles().length > 1)
+    <view class="absolute left-4 right-4 top-[72px] z-30 gap-1 p-2 bg-neutral-950/95 border border-white/20 rounded-2xl shadow-xl">
+      @foreach(profiles() as item)
+        <a class="flex-row items-center justify-between px-3 py-2.5 rounded-xl" :class="profile()?.id === item.id ? 'bg-white/20' : ''" @click="chooseWorkspace(item.id)">
+          <text class="font-semibold text-white text-xs" :text="item.name"></text>
+          <text class="text-[11px] text-white/70" :numberOfLines="1" :text="item.url"></text>
+        </a>
+      @endforeach
+    </view>
+  @endif
+
+  <!-- Floating Bottom Toast Overlay (0px content shift!) -->
+  @if(errorText())
+    <view class="absolute bottom-4 left-4 right-4 z-40 px-4 py-3 bg-rose-950/95 border border-rose-700 rounded-2xl shadow-lg">
+      <text class="font-medium text-rose-100 text-xs" :numberOfLines="2" :text="errorText()"></text>
+    </view>
+  @elseif(actionNotice())
+    <view class="absolute bottom-4 left-4 right-4 z-40 px-4 py-3 bg-emerald-950/95 border border-emerald-700 rounded-2xl shadow-lg">
+      <text class="font-medium text-emerald-100 text-xs" :numberOfLines="2" :text="actionNotice()"></text>
+    </view>
+  @endif
+</view>
