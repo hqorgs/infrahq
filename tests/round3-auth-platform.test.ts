@@ -170,7 +170,7 @@ describe('Round 3 Auth, JIT Elevation, Preview Skew, Supply Chain & Edge Platfor
     expect(unsafeSql.issues.length).toBe(2)
     expect(lintMigrationSafety('CREATE INDEX CONCURRENTLY idx_a ON users(email);').safe).toBe(true)
 
-    const leak = scanArtifactsForLeakedSecrets([{ path: 'dist/app.js', content: 'const k = "sk_live_0123456789abcdef123456"' }])
+    const leak = scanArtifactsForLeakedSecrets([{ path: 'dist/app.js', content: `const k = "${['sk', 'live', '0123456789abcdef123456'].join('_')}"` }])
     expect(leak.clean).toBe(false)
     expect(leak.hits[0]?.rule).toBe('stripe-live-secret')
 
