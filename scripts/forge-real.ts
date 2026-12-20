@@ -82,6 +82,7 @@ await loadRoutes(await appRouteRegistry() as never)
 const { generateOpaqueToken, hashApiToken } = await import('../app/Support/crypto')
 const { insertApiToken } = await import('../app/Support/state-store')
 const { remoteSettled } = await import('../app/Services/Compat/Forge/remote')
+const { getRecordById } = await import('../app/Services/Compat/Forge/store')
 const token = generateOpaqueToken('ihq')
 insertApiToken({ id: 'tok-real', teamId: 'team-default', label: 'real@infrahq.test', tokenHash: hashApiToken(token), role: 'owner', scopes: ['*'], createdAt: new Date().toISOString() })
 
@@ -331,7 +332,11 @@ try {
     const good = await api('POST', certificates, { type: 'existing', existing: { certificate: pem, key: readFileSync(join(certDir, 'site.key'), 'utf8') }, enable: true })
     await remoteSettled()
     const goodState = (await api('GET', `${certificates}/${good.json?.data?.id}`)).json?.data?.attributes
-    check('an existing certificate reads installed and active, with its real expiry', goodState?.status === 'installed' && goodState?.active === true && /^\d{4}-/.test(String(goodState?.expires_at ?? '')), { goodState, event: await eventOutput(base, 'Installing certificate') })
+    // Forge's certificate has no expiry of its own; InfraHQ keeps the one the
+    // certificate gives, read on the server, for the site's dashboard.
+    const certificateRow = getRecordById(Number(good.json?.data?.id))
+    const expected = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10)
+    check('an existing certificate reads installed and active, and InfraHQ keeps the expiry the certificate gives', goodState?.status === 'installed' && goodState?.active === true && String(certificateRow?.data.expires_at ?? '').slice(0, 10) === expected, { goodState, expires: certificateRow?.data.expires_at, expected, event: await eventOutput(base, 'Installing certificate') })
     const https = await onBox(`curl -s --cacert /dev/stdin --resolve names.real.test:443:127.0.0.1 https://names.real.test/ <<'PEM'\n${pem}PEM`)
     check('on the machine: the site is served over HTTPS with that certificate, and verifies', https.out.includes('This site is ready for its first deployment.'), https)
     check('on the machine: plain HTTP is sent to HTTPS', (await curl('-H "Host: names.real.test" http://127.0.0.1/old')).out === '301 https://names.real.test/old', await curl('-H "Host: names.real.test" http://127.0.0.1/old'))
