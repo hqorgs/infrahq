@@ -22,14 +22,25 @@ import {
 } from '../infra-client'
 import {
   copyToClipboard,
+  desktopScheme,
   getDesktopUpdateStatus,
   getPreferredTerminal,
   onDesktopCommand,
   onDesktopMessage,
+  onDesktopScheme,
   openExternalUrl,
   openNativeSettingsWindow,
   setNativeAppMenus,
 } from '../desktop-sync'
+import { desktopTheme, selectedTheme } from './appearance'
+
+const scheme = state(desktopScheme())
+const lightThemeId = state(selectedTheme('light'))
+const darkThemeId = state(selectedTheme('dark'))
+const theme = derived(() => {
+  const s = scheme()
+  return desktopTheme(s, s === 'dark' ? darkThemeId() : lightThemeId())
+})
 
 type Section = 'overview' | 'deployments' | 'servers' | 'fleet' | 'spend' | 'posture' | 'topology' | 'ops' | 'jobs' | 'team' | 'billing' | 'trust'
 
@@ -356,7 +367,17 @@ onMount(() => {
       activeSection.set('ops')
   })
 
+  const stopScheme = onDesktopScheme((next) => {
+    scheme.set(next)
+    lightThemeId.set(selectedTheme('light'))
+    darkThemeId.set(selectedTheme('dark'))
+  })
+
   const stopMsg = onDesktopMessage((msg) => {
+    if (msg.type === 'infrahq:theme') {
+      lightThemeId.set(selectedTheme('light'))
+      darkThemeId.set(selectedTheme('dark'))
+    }
     if (msg.type === 'ihq:sync') {
       activeTerminalLabel.set(getPreferredTerminal())
       const nextStore = loadWorkspaceProfiles()
@@ -368,221 +389,209 @@ onMount(() => {
 
   void refreshAll()
   return () => {
+    stopScheme()
     stopCmd()
     stopMsg()
   }
 })
 </script>
 
-<View class="relative flex-1 flex-row" :style="rootCanvasStyle()" testID="infrahq-desktop-main">
-  <!-- 224px Multi-Color Sidebar (matches config/desktop.ts --web-sidebar-width: 224) -->
-  <View class="flex-col justify-between shrink-0 pb-[14px] pt-[46px] px-[12px] w-[224px]">
-    <View class="flex-col">
-      <!-- Top-Left Searchable Workspace Switcher Trigger (Popover floats out of flow = 0px sidebar shift) -->
-      <View class="flex-col mb-[10px]">
-        <Pressable
-          testID="workspace-switcher"
-          class="flex-row gap-[8px] items-center px-[10px] h-[36px] border rounded-[10px]"
-          style="background-color: #ffffff1c; border-color: #ffffff2e"
-          @click="switcherOpen.set(!switcherOpen())"
+<DesktopWindow testID="infrahq-desktop-main">
+  <DesktopLayout :style="theme().canvas">
+    <!-- 224px Rex Translucent Sidebar -->
+    <DesktopSidebar class="w-[224px] justify-between pb-[14px] pt-[46px] px-[12px]">
+      <View class="flex-col">
+        <!-- Top-Left Searchable Workspace Switcher Trigger (Popover floats out of flow = 0px sidebar shift) -->
+        <View class="flex-col mb-[10px]">
+          <Pressable
+            testID="workspace-switcher"
+            class="flex-row gap-[8px] items-center px-[10px] h-[36px] border rounded-[10px]"
+            :style="theme().card"
+            @click="switcherOpen.set(!switcherOpen())"
+          >
+            <View class="items-center justify-center h-[20px] w-[20px] rounded-[6px]" :style="theme().tint">
+              <Icon symbol="server.rack" class="h-[11px] w-[11px]" :style="theme().link" />
+            </View>
+            <Text class="flex-1 font-semibold text-[12px]" :style="theme().text" :numberOfLines="1" :text="activeProfile()?.name || 'InfraHQ'" />
+            <Text class="font-medium text-[10px]" :style="theme().caption" :text="'⌘K'" />
+          </Pressable>
+        </View>
+
+        <!-- Overview Group -->
+        <DesktopSidebarItem
+          class="h-[34px]"
+          :style="activeSection() === 'overview' ? theme().selection : theme().plain"
+          @click="activeSection.set('overview')"
         >
-          <View class="items-center justify-center h-[20px] w-[20px] rounded-[6px]" style="background-color: #ffffff26">
-            <Icon symbol="server.rack" class="h-[11px] w-[11px]" style="color: #ffffff" />
-          </View>
-          <Text class="flex-1 font-semibold text-[12px]" style="color: #ffffff" :numberOfLines="1" :text="activeProfile()?.name || 'InfraHQ'" />
-          <Text class="font-medium text-[10px]" style="color: #ffffff78" :text="'⌘K'" />
-        </Pressable>
+          <Image testID="sidebar-icon-overview" source="bundle://sidebar/overview.svg" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
+          <DesktopSidebarLabel :style="activeSection() === 'overview' ? theme().text : theme().sidebarText" :text="'Overview'" />
+          <Text class="text-[10px]" :style="theme().caption" :text="'⌘1'" />
+        </DesktopSidebarItem>
+
+        <View class="mx-[4px] my-[10px] h-[1px]" :style="theme().track" />
+
+        <!-- Primary Sections -->
+        <DesktopSidebarList>
+          <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'deployments' ? theme().selection : theme().plain" @click="activeSection.set('deployments')">
+            <Image testID="sidebar-icon-deployments" source="bundle://sidebar/deployments.svg" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
+            <DesktopSidebarLabel :style="activeSection() === 'deployments' ? theme().text : theme().sidebarText" :text="'Deployments'" />
+            <Text class="text-[10px]" :style="theme().caption" :text="'⌘2'" />
+          </DesktopSidebarItem>
+
+          <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'servers' ? theme().selection : theme().plain" @click="activeSection.set('servers')">
+            <Image testID="sidebar-icon-servers" source="bundle://sidebar/servers.svg" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
+            <DesktopSidebarLabel :style="activeSection() === 'servers' ? theme().text : theme().sidebarText" :text="'Servers'" />
+            <Text class="text-[10px]" :style="theme().caption" :text="'⌘3'" />
+          </DesktopSidebarItem>
+
+          <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'fleet' ? theme().selection : theme().plain" @click="activeSection.set('fleet')">
+            <Image testID="sidebar-icon-fleet" source="bundle://sidebar/fleet.svg" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
+            <DesktopSidebarLabel :style="activeSection() === 'fleet' ? theme().text : theme().sidebarText" :text="'Fleet'" />
+            <Text class="text-[10px]" :style="theme().caption" :text="'⌘4'" />
+          </DesktopSidebarItem>
+
+          <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'spend' ? theme().selection : theme().plain" @click="activeSection.set('spend')">
+            <Image testID="sidebar-icon-spend" source="bundle://sidebar/spend.svg" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
+            <DesktopSidebarLabel :style="activeSection() === 'spend' ? theme().text : theme().sidebarText" :text="'Spend'" />
+            <Text class="text-[10px]" :style="theme().caption" :text="'⌘5'" />
+          </DesktopSidebarItem>
+
+          <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'posture' ? theme().selection : theme().plain" @click="activeSection.set('posture')">
+            <Image testID="sidebar-icon-posture" source="bundle://sidebar/posture.svg" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
+            <DesktopSidebarLabel :style="activeSection() === 'posture' ? theme().text : theme().sidebarText" :text="'Security'" />
+            <View :if="openAlertCount() > 0" class="items-center justify-center px-[6px] h-[18px] rounded-full" :style="theme().primary">
+              <Text class="font-bold text-[10px]" :style="theme().onPrimary" :text="String(openAlertCount())" />
+            </View>
+          </DesktopSidebarItem>
+
+          <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'ops' ? theme().selection : theme().plain" @click="activeSection.set('ops')">
+            <Image testID="sidebar-icon-ops" source="bundle://sidebar/ops.svg" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
+            <DesktopSidebarLabel :style="activeSection() === 'ops' ? theme().text : theme().sidebarText" :text="'Ops'" />
+            <Text class="text-[10px]" :style="theme().caption" :text="'⌘7'" />
+          </DesktopSidebarItem>
+        </DesktopSidebarList>
       </View>
 
-      <!-- Overview Group -->
-      <Pressable
-        class="flex-row gap-[10px] items-center px-[10px] h-[40px] rounded-[10px]"
-        :style="activeSection() === 'overview' ? 'background-color: #ffffff2e' : 'background-color: transparent'"
-        @click="activeSection.set('overview')"
-      >
-        <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#0B0A09] to-[#D97706] rounded-[8px]">
-          <Icon symbol="sparkles" class="h-[14px] w-[14px]" style="color: #FEF3C7" />
+      <!-- Bottom Sidebar Footer -->
+      <View class="flex-col gap-[8px]">
+        <DesktopSidebarItem class="h-[32px]" :style="theme().plain" @click="openNativeSettingsWindow('workspaces')">
+          <Icon symbol="gearshape.fill" class="h-[14px] w-[14px]" :style="theme().sidebarText" />
+          <DesktopSidebarLabel :style="theme().sidebarText" :text="'Settings'" />
+          <View :if="hasPendingUpdate()" class="h-[7px] w-[7px] rounded-full" :style="theme().dotWarning" />
+          <Text class="text-[10px]" :style="theme().caption" :text="'⌘,'" />
+        </DesktopSidebarItem>
+
+        <View class="mx-[4px] h-[1px]" :style="theme().track" />
+
+        <Pressable class="flex-col gap-[6px] p-[10px] rounded-[10px] border" :style="theme().card" @click="activeSection.set('spend')">
+          <View class="flex-row items-center justify-between">
+            <Text class="font-semibold text-[11px]" :style="theme().text" :text="'Monthly Spend'" />
+            <Text class="text-[10px]" :style="theme().secondary" :text="formatMoney(projectedSpendCents())" />
+          </View>
+          <View class="overflow-hidden h-[4px] rounded-full" :style="theme().track">
+            <View class="h-[4px] rounded-full" :style="{ backgroundColor: theme().accentSolid, width: spendBudgetPct() + '%' }" />
+          </View>
+        </Pressable>
+
+        <View class="flex-row gap-[6px] items-center px-[8px]">
+          <Icon symbol="lock.fill" class="h-[10px] w-[10px]" :style="theme().caption" />
+          <Text class="flex-1 text-[11px]" :style="theme().caption" :numberOfLines="1" :text="(activeProfile()?.url || DEFAULT_INFRAHQ_URL).replace(/^https?:\/\//, '')" />
         </View>
-        <Text class="flex-1 font-semibold text-[13px]" style="color: #ffffff" :text="'Overview'" />
-        <Text class="text-[10px]" style="color: #ffffff66" :text="'⌘1'" />
-      </Pressable>
-
-      <View class="mx-[4px] my-[10px] h-[1px]" style="background-color: #ffffff22" />
-
-      <!-- Primary Sections -->
-      <View class="flex-col gap-[3px]">
-        <Pressable class="flex-row gap-[10px] items-center px-[10px] h-[38px] rounded-[10px]" :style="activeSection() === 'deployments' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="activeSection.set('deployments')">
-          <View class="items-center justify-center h-[26px] w-[26px] bg-gradient-to-br from-[#0284C7] to-[#38BDF8] rounded-[7px]">
-            <Icon symbol="shippingbox.fill" class="h-[13px] w-[13px]" style="color: #ffffff" />
-          </View>
-          <Text class="flex-1 font-medium text-[13px]" style="color: #ffffff" :text="'Deployments'" />
-          <Text class="text-[10px]" style="color: #ffffff66" :text="'⌘2'" />
-        </Pressable>
-
-        <Pressable class="flex-row gap-[10px] items-center px-[10px] h-[38px] rounded-[10px]" :style="activeSection() === 'servers' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="activeSection.set('servers')">
-          <View class="items-center justify-center h-[26px] w-[26px] bg-gradient-to-br from-[#C2410C] to-[#FB923C] rounded-[7px]">
-            <Icon symbol="server.rack" class="h-[13px] w-[13px]" style="color: #ffffff" />
-          </View>
-          <Text class="flex-1 font-medium text-[13px]" style="color: #ffffff" :text="'Servers'" />
-          <Text class="text-[10px]" style="color: #ffffff66" :text="'⌘3'" />
-        </Pressable>
-
-        <Pressable class="flex-row gap-[10px] items-center px-[10px] h-[38px] rounded-[10px]" :style="activeSection() === 'fleet' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="activeSection.set('fleet')">
-          <View class="items-center justify-center h-[26px] w-[26px] bg-gradient-to-br from-[#047857] to-[#34D399] rounded-[7px]">
-            <Icon symbol="globe.americas.fill" class="h-[13px] w-[13px]" style="color: #ffffff" />
-          </View>
-          <Text class="flex-1 font-medium text-[13px]" style="color: #ffffff" :text="'Fleet'" />
-          <Text class="text-[10px]" style="color: #ffffff66" :text="'⌘4'" />
-        </Pressable>
-
-        <Pressable class="flex-row gap-[10px] items-center px-[10px] h-[38px] rounded-[10px]" :style="activeSection() === 'spend' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="activeSection.set('spend')">
-          <View class="items-center justify-center h-[26px] w-[26px] bg-gradient-to-br from-[#6D28D9] to-[#A78BFA] rounded-[7px]">
-            <Icon symbol="chart.bar.fill" class="h-[13px] w-[13px]" style="color: #ffffff" />
-          </View>
-          <Text class="flex-1 font-medium text-[13px]" style="color: #ffffff" :text="'Spend'" />
-          <Text class="text-[10px]" style="color: #ffffff66" :text="'⌘5'" />
-        </Pressable>
-
-        <Pressable class="flex-row gap-[10px] items-center px-[10px] h-[38px] rounded-[10px]" :style="activeSection() === 'posture' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="activeSection.set('posture')">
-          <View class="items-center justify-center h-[26px] w-[26px] bg-gradient-to-br from-[#BE123C] to-[#FB7185] rounded-[7px]">
-            <Icon symbol="checkmark.shield.fill" class="h-[13px] w-[13px]" style="color: #ffffff" />
-          </View>
-          <Text class="flex-1 font-medium text-[13px]" style="color: #ffffff" :text="'Security'" />
-          <View :if="openAlertCount() > 0" class="items-center justify-center px-[6px] h-[18px] rounded-full" style="background-color: #ffffff">
-            <Text class="font-bold text-[10px]" :style="'color: ' + activeTheme().badgeText" :text="String(openAlertCount())" />
-          </View>
-        </Pressable>
-
-        <Pressable class="flex-row gap-[10px] items-center px-[10px] h-[38px] rounded-[10px]" :style="activeSection() === 'ops' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="activeSection.set('ops')">
-          <View class="items-center justify-center h-[26px] w-[26px] bg-gradient-to-br from-[#B45309] to-[#FBBF24] rounded-[7px]">
-            <Icon symbol="bolt.shield.fill" class="h-[13px] w-[13px]" style="color: #ffffff" />
-          </View>
-          <Text class="flex-1 font-medium text-[13px]" style="color: #ffffff" :text="'Ops'" />
-          <Text class="text-[10px]" style="color: #ffffff66" :text="'⌘7'" />
-        </Pressable>
       </View>
-    </View>
+    </DesktopSidebar>
 
-    <!-- Bottom Sidebar Footer (bughq pattern: Settings + Budget Meter + Host) -->
-    <View class="flex-col gap-[8px]">
-      <Pressable class="flex-row gap-[10px] items-center px-[10px] h-[34px] rounded-[9px]" @click="openNativeSettingsWindow('workspaces')">
-        <Icon symbol="gearshape.fill" class="h-[14px] w-[14px]" style="color: #ffffffc8" />
-        <Text class="flex-1 font-medium text-[13px]" style="color: #ffffffe0" :text="'Settings'" />
-        <View :if="hasPendingUpdate()" class="h-[7px] w-[7px] rounded-full" style="background-color: #FBBF24" />
-        <Text class="text-[10px]" style="color: #ffffff78" :text="'⌘,'" />
-      </Pressable>
-
-      <View class="mx-[4px] h-[1px]" style="background-color: #ffffff20" />
-
-      <Pressable class="flex-col gap-[6px] p-[10px] rounded-[12px]" style="background-color: #ffffff18" @click="activeSection.set('spend')">
-        <View class="flex-row items-center justify-between">
-          <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Monthly Spend'" />
-          <Text class="text-[10px]" style="color: #ffffffc8" :text="formatMoney(projectedSpendCents())" />
-        </View>
-        <View class="overflow-hidden h-[4px] rounded-full" style="background-color: #ffffff26">
-          <View class="h-[4px] rounded-full" :style="'background-color: #ffffff; width: ' + spendBudgetPct() + '%'" />
-        </View>
-      </Pressable>
-
-      <View class="flex-row gap-[6px] items-center px-[8px]">
-        <Icon symbol="lock.fill" class="h-[10px] w-[10px]" style="color: #ffffff99" />
-        <Text class="flex-1 text-[11px]" style="color: #ffffff99" :numberOfLines="1" :text="(activeProfile()?.url || DEFAULT_INFRAHQ_URL).replace(/^https?:\/\//, '')" />
-      </View>
-    </View>
-  </View>
-
-  <!-- MODE A: Full-Bleed Overview Hub -->
-  <View :if="activeSection() === 'overview'" class="flex-1 flex-col min-w-0">
-    <View class="flex-row items-center justify-between px-[24px] h-[48px]">
-      <Text class="font-medium text-[12px]" style="color: #ffffffb0" :text="syncedAt() ? ('Synced ' + syncedAt()) : 'InfraHQ'" />
-      <Text class="font-semibold text-[13px]" style="color: #ffffffe8" :text="'Overview'" />
+  <!-- MODE A: Rex Floating Overview Pane -->
+  <DesktopPane :if="activeSection() === 'overview'" testID="workspace-overview" :style="theme().pane">
+    <View class="flex-row items-center justify-between px-[24px] h-[48px] border-b shrink-0" :style="{ borderColor: theme().hairline }">
+      <Text class="font-medium text-[12px]" :style="theme().secondary" :text="syncedAt() ? ('Synced ' + syncedAt()) : 'InfraHQ'" />
+      <Text class="font-semibold text-[13px]" :style="theme().text" :text="'Overview'" />
       <View class="flex-row gap-[8px] items-center">
-        <Pressable class="flex-row gap-[4px] items-center justify-center h-[28px] w-[78px] rounded-full" style="background-color: #ffffff" @click="triggerQuickDeploy()">
-          <Icon symbol="arrow.up.circle.fill" class="h-[12px] w-[12px]" style="color: #6B3A12" />
-          <Text class="font-bold text-[12px]" style="color: #6B3A12" :text="'Deploy'" />
+        <Pressable class="flex-row gap-[4px] items-center justify-center h-[28px] w-[78px] rounded-full" :style="theme().primary" @click="triggerQuickDeploy()">
+          <Icon symbol="arrow.up.circle.fill" class="h-[12px] w-[12px]" :style="theme().onPrimary" />
+          <Text class="font-bold text-[12px]" :style="theme().onPrimary" :text="'Deploy'" />
         </Pressable>
-        <Pressable class="flex-row gap-[4px] items-center justify-center h-[28px] w-[86px] rounded-full" style="background-color: #ffffff1c" @click="refreshAll()">
-          <Icon symbol="arrow.clockwise" class="h-[12px] w-[12px]" style="color: #ffffff" />
-          <Text class="font-medium text-[12px]" style="color: #ffffff" :text="loading() ? 'Syncing' : 'Refresh'" />
+        <Pressable class="flex-row gap-[4px] items-center justify-center h-[28px] w-[86px] rounded-full border" :style="theme().button" @click="refreshAll()">
+          <Icon symbol="arrow.clockwise" class="h-[12px] w-[12px]" :style="theme().text" />
+          <Text class="font-medium text-[12px]" :style="theme().text" :text="loading() ? 'Syncing' : 'Refresh'" />
         </Pressable>
-        <Pressable class="flex-row gap-[4px] items-center justify-center h-[28px] w-[64px] rounded-full" style="background-color: #ffffff1c" @click="openExternalUrl((activeProfile()?.url || DEFAULT_INFRAHQ_URL) + '/dashboard')">
-          <Icon symbol="safari" class="h-[12px] w-[12px]" style="color: #ffffff" />
-          <Text class="font-medium text-[12px]" style="color: #ffffff" :text="'Web'" />
+        <Pressable class="flex-row gap-[4px] items-center justify-center h-[28px] w-[64px] rounded-full border" :style="theme().button" @click="openExternalUrl((activeProfile()?.url || DEFAULT_INFRAHQ_URL) + '/dashboard')">
+          <Icon symbol="safari" class="h-[12px] w-[12px]" :style="theme().text" />
+          <Text class="font-medium text-[12px]" :style="theme().text" :text="'Web'" />
         </Pressable>
       </View>
     </View>
 
     <ScrollView class="flex-1">
       <View class="flex-col gap-[20px] pb-[32px] pt-[10px] px-[32px]">
-        <View :if="activeFreezeReason() !== ''" class="px-[14px] py-[9px] border rounded-[10px]" style="background-color: #7F1D1D66; border-color: #FCA5A566">
-          <Text class="font-semibold text-[12px]" style="color: #FEE2E2" :text="'DEPLOY FREEZE ACTIVE: ' + activeFreezeReason()" />
+        <View :if="activeFreezeReason() !== ''" class="px-[14px] py-[9px] border rounded-[10px]" :style="theme().dangerTint">
+          <Text class="font-semibold text-[12px]" :style="theme().alert" :text="'DEPLOY FREEZE ACTIVE: ' + activeFreezeReason()" />
         </View>
 
         <!-- Hero Fleet Health Ring -->
         <View class="flex-row gap-[26px] items-center pt-[6px]">
-          <View class="gap-[2px] items-center justify-center h-[132px] w-[132px] border-[10px] rounded-full" :style="'background-color: #00000028; border-color: ' + healthRingColor()">
-            <Text class="font-bold text-[34px] text-center" style="color: #ffffff" :text="String(postureScore())" />
-            <Text class="font-bold text-[9px] text-center" style="color: #ffffffcc" :text="healthStatusWord()" />
+          <View class="gap-[2px] items-center justify-center h-[132px] w-[132px] border-[10px] rounded-full" :style="{ backgroundColor: theme().card.backgroundColor, borderColor: healthRingColor() }">
+            <Text class="font-bold text-[34px] text-center" :style="theme().text" :text="String(postureScore())" />
+            <Text class="font-bold text-[9px] text-center" :style="theme().secondary" :text="healthStatusWord()" />
           </View>
           <View class="flex-1 flex-col gap-[10px]">
-            <Text class="font-bold text-[26px]" style="color: #ffffff" :text="resources().length + ' resources · ' + deployments().length + ' live releases'" />
-            <Text class="text-[13px]" style="color: #ffffffcc" :text="'AWS ' + formatMoney(awsSpendCents()) + ' · GCP ' + formatMoney(gcpSpendCents()) + ' · Hetzner ' + formatMoney(hetznerSpendCents()) + ' · ' + hqConnections().filter(h => h.connected).length + ' HQ apps linked'" />
+            <Text class="font-bold text-[26px]" :style="theme().text" :text="resources().length + ' resources · ' + deployments().length + ' live releases'" />
+            <Text class="text-[13px]" :style="theme().secondary" :text="'AWS ' + formatMoney(awsSpendCents()) + ' · GCP ' + formatMoney(gcpSpendCents()) + ' · Hetzner ' + formatMoney(hetznerSpendCents()) + ' · ' + hqConnections().filter(h => h.connected).length + ' HQ apps linked'" />
             <View class="flex-row gap-[8px] pt-[2px]">
-              <Pressable class="px-[14px] py-[7px] rounded-full" style="background-color: #ffffff" @click="activeSection.set('deployments')">
-                <Text class="font-bold text-[12px]" style="color: #6B3A12" :text="'Open Deployments'" />
+              <Pressable class="px-[14px] py-[7px] rounded-full" :style="theme().primary" @click="activeSection.set('deployments')">
+                <Text class="font-bold text-[12px]" :style="theme().onPrimary" :text="'Open Deployments'" />
               </Pressable>
-              <Pressable class="px-[14px] py-[7px] rounded-full" style="background-color: #ffffff1c" @click="activeSection.set('servers')">
-                <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="'Manage Servers'" />
+              <Pressable class="px-[14px] py-[7px] rounded-full border" :style="theme().button" @click="activeSection.set('servers')">
+                <Text class="font-semibold text-[12px]" :style="theme().text" :text="'Manage Servers'" />
               </Pressable>
-              <Pressable class="px-[14px] py-[7px] rounded-full" style="background-color: #ffffff1c" @click="openSelectedTerminal()">
-                <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="'SSH / SSM (' + activeTerminalLabel() + ')'" />
+              <Pressable class="px-[14px] py-[7px] rounded-full border" :style="theme().button" @click="openSelectedTerminal()">
+                <Text class="font-semibold text-[12px]" :style="theme().text" :text="'SSH / SSM (' + activeTerminalLabel() + ')'" />
               </Pressable>
             </View>
           </View>
         </View>
 
-        <!-- Glass Bento Row -->
+        <!-- Rex Bento Row -->
         <View class="flex-row gap-[14px]">
-          <Pressable class="flex-1 flex-col gap-[6px] p-[18px] border rounded-[18px]" style="background-color: #ffffff14; border-color: #ffffff24" @click="activeSection.set('deployments')">
-            <Text class="font-semibold text-[12px]" style="color: #ffffffb8" :text="'LATEST DEPLOYMENT'" />
-            <Text class="font-bold text-[18px]" style="color: #ffffff" :numberOfLines="1" :text="selectedDeploy()?.commitMessage || 'Ready to deploy'" />
-            <Text class="text-[11px]" style="color: #ffffffa8" :text="(selectedDeploy()?.commitSha || '') + ' · ' + (selectedDeploy()?.previewUrl || '')" />
+          <Pressable class="flex-1 flex-col gap-[6px] p-[18px] border rounded-[18px]" :style="theme().card" @click="activeSection.set('deployments')">
+            <Text class="font-semibold text-[12px]" :style="theme().secondary" :text="'LATEST DEPLOYMENT'" />
+            <Text class="font-bold text-[18px]" :style="theme().text" :numberOfLines="1" :text="selectedDeploy()?.commitMessage || 'Ready to deploy'" />
+            <Text class="text-[11px]" :style="theme().secondary" :text="(selectedDeploy()?.commitSha || '') + ' · ' + (selectedDeploy()?.previewUrl || '')" />
           </Pressable>
-          <Pressable class="flex-1 flex-col gap-[6px] p-[18px] border rounded-[18px]" style="background-color: #ffffff14; border-color: #ffffff24" @click="activeSection.set('spend')">
-            <Text class="font-semibold text-[12px]" style="color: #ffffffb8" :text="'PROJECTED BILL & SAVINGS'" />
-            <Text class="font-bold text-[18px]" style="color: #ffffff" :text="formatMoney(projectedSpendCents())" />
-            <Text class="text-[11px]" style="color: #6EE7B7" :text="'Recoverable waste: ' + formatMoney(potentialSavingsCents())" />
+          <Pressable class="flex-1 flex-col gap-[6px] p-[18px] border rounded-[18px]" :style="theme().card" @click="activeSection.set('spend')">
+            <Text class="font-semibold text-[12px]" :style="theme().secondary" :text="'PROJECTED BILL & SAVINGS'" />
+            <Text class="font-bold text-[18px]" :style="theme().text" :text="formatMoney(projectedSpendCents())" />
+            <Text class="text-[11px]" :style="theme().good" :text="'Recoverable waste: ' + formatMoney(potentialSavingsCents())" />
           </Pressable>
         </View>
 
-        <!-- Active Alerts Glass Card -->
-        <View class="flex-col gap-[8px] p-[18px] border rounded-[18px]" style="background-color: #ffffff12; border-color: #ffffff22">
+        <!-- Active Alerts Card -->
+        <View class="flex-col gap-[8px] p-[18px] border rounded-[18px]" :style="theme().card">
           <View class="flex-row items-center justify-between">
-            <Text class="font-semibold text-[14px]" style="color: #ffffff" :text="'Active Alerts & Local Cloud Profiles (' + localProfiles().length + ')'" />
-            <Pressable class="px-[10px] py-[4px] rounded-full" style="background-color: #ffffff20" @click="activeSection.set('posture')">
-              <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Triage All'" />
+            <Text class="font-semibold text-[14px]" :style="theme().text" :text="'Active Alerts & Local Cloud Profiles (' + localProfiles().length + ')'" />
+            <Pressable class="px-[10px] py-[4px] rounded-full" :style="theme().button" @click="activeSection.set('posture')">
+              <Text class="font-semibold text-[11px]" :style="theme().text" :text="'Triage All'" />
             </Pressable>
           </View>
           <View :if="loading() && alerts().length === 0" class="flex-col gap-[8px]">
-            <View class="h-[46px] rounded-[10px]" style="background-color: #ffffff0e" />
-            <View class="h-[46px] rounded-[10px]" style="background-color: #ffffff0e" />
+            <View class="h-[46px] rounded-[10px]" :style="theme().track" />
+            <View class="h-[46px] rounded-[10px]" :style="theme().track" />
           </View>
-          <View :for="a in alerts()" :key="a.id" class="flex-row items-center justify-between p-[10px] rounded-[10px]" style="background-color: #ffffff12">
+          <View :for="a in alerts()" :key="a.id" class="flex-row items-center justify-between p-[10px] rounded-[10px]" :style="theme().track">
             <View class="flex-1 flex-col pr-[10px]">
-              <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="a.title" />
-              <Text class="text-[11px]" style="color: #ffffffa8" :text="a.provider.toUpperCase() + ' · ' + a.resourceName + ' · ' + a.status" />
+              <Text class="font-semibold text-[12px]" :style="theme().text" :text="a.title" />
+              <Text class="text-[11px]" :style="theme().secondary" :text="a.provider.toUpperCase() + ' · ' + a.resourceName + ' · ' + a.status" />
             </View>
-            <Pressable :if="a.status !== 'resolved'" class="px-[10px] py-[5px] rounded-full" style="background-color: #ffffff" @click="resolveAlertById(a.id)">
-              <Text class="font-bold text-[11px]" style="color: #6B3A12" :text="'Resolve'" />
+            <Pressable :if="a.status !== 'resolved'" class="px-[10px] py-[5px] rounded-full" :style="theme().primary" @click="resolveAlertById(a.id)">
+              <Text class="font-bold text-[11px]" :style="theme().onPrimary" :text="'Resolve'" />
             </Pressable>
           </View>
         </View>
       </View>
     </ScrollView>
-  </View>
+  </DesktopPane>
 
-  <!-- MODE B: Floating Inset Rounded Sheet (Adaptive Light/Dark AppKit windowBackground) -->
-  <View :if="activeSection() !== 'overview'" class="overflow-hidden flex-1 flex-col m-[8px] ml-0 min-w-0 rounded-[14px] shadow-lg" style="background-color: windowBackground">
+  <!-- MODE B: Rex Floating Workspace Pane -->
+  <DesktopPane :if="activeSection() !== 'overview'" testID="workspace" :style="theme().pane">
     <View class="flex-row items-center justify-between shrink-0 px-[16px] h-[48px] border-b" style="border-color: separator">
       <View class="flex-row gap-[8px] items-center">
         <Text class="text-[13px]" style="color: secondaryLabel" :text="'InfraHQ'" />
@@ -767,13 +776,14 @@ onMount(() => {
         </View>
       </View>
     </ScrollView>
-  </View>
+  </DesktopPane>
+  </DesktopLayout>
 
   <!-- Floating Workspace Switcher Overlay (0px sidebar shift!) -->
-  <View :if="switcherOpen()" class="absolute left-[12px] top-[88px] z-30 flex-col p-[8px] w-[240px] border rounded-[12px] shadow-xl" style="background-color: #161411f2; border-color: #ffffff30">
+  <View :if="switcherOpen()" class="absolute left-[12px] top-[88px] z-30 flex-col p-[8px] w-[240px] border rounded-[12px] shadow-xl" :style="theme().popover">
     <TextInput
       class="px-[8px] h-[28px] text-[12px] border rounded-[7px]"
-      style="color: #ffffff; background-color: #ffffff18; border-color: #ffffff2c"
+      :style="theme().field"
       :bordered="false"
       placeholder="Switch workspace..."
       :value="switcherQuery()"
@@ -784,17 +794,17 @@ onMount(() => {
         :for="p in filteredProfiles()"
         :key="p.id"
         class="flex-row gap-[8px] items-center px-[8px] h-[28px] rounded-[7px]"
-        :style="p.id === activeProfile()?.id ? 'background-color: #ffffff28' : 'background-color: transparent'"
+        :style="p.id === activeProfile()?.id ? theme().selection : theme().plain"
         @click="chooseWorkspace(p.id)"
       >
-        <Text class="flex-1 font-medium text-[12px]" style="color: #ffffff" :numberOfLines="1" :text="p.name" />
-        <Text class="text-[9px]" style="color: #ffffff88" :text="p.source" />
+        <Text class="flex-1 font-medium text-[12px]" :style="p.id === activeProfile()?.id ? theme().text : theme().sidebarText" :numberOfLines="1" :text="p.name" />
+        <Text class="text-[9px]" :style="theme().caption" :text="p.source" />
       </Pressable>
     </View>
   </View>
 
   <!-- Floating Bottom-Right Toast Pill (0px vertical shift!) -->
-  <View :if="toastText() !== ''" class="absolute bottom-[16px] right-[20px] z-40 px-[14px] py-[8px] border rounded-[10px] shadow-lg" style="background-color: #064E3Bf2; border-color: #34D39966">
-    <Text class="font-medium text-[12px]" style="color: #A7F3D0" :text="toastText()" />
+  <View :if="toastText() !== ''" class="absolute bottom-[16px] right-[20px] z-40 px-[14px] py-[8px] border rounded-[10px] shadow-lg" :style="theme().successTint">
+    <Text class="font-medium text-[12px]" :style="theme().good" :text="toastText()" />
   </View>
-</View>
+</DesktopWindow>

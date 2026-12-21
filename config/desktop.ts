@@ -55,6 +55,7 @@ const config: DesktopConfig = {
       trafficLights: [16, 16],
     },
     icon: 'resources/desktop/icon.png',
+    assets: { sidebar: 'resources/desktop/sidebar' },
     sandbox: true,
     privacy: {
       tracking: false,

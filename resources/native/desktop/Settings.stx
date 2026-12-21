@@ -14,6 +14,7 @@ import {
   setSelfTelemetryEnabled,
 } from '../infra-client'
 import {
+  desktopScheme,
   getAppVersionLabel,
   getDisplayCurrency,
   getInitialWindowParam,
@@ -22,12 +23,37 @@ import {
   getRefreshIntervalSec,
   notifyOtherWindows,
   onDesktopMessage,
+  onDesktopScheme,
   openExternalUrl,
   setDisplayCurrency,
   setLaunchAtLogin,
   setPreferredTerminal,
   setRefreshIntervalSec,
 } from '../desktop-sync'
+import { desktopTheme, selectedTheme, selectTheme, themeOptions } from './appearance'
+
+const scheme = state(desktopScheme())
+const lightThemeId = state(selectedTheme('light'))
+const darkThemeId = state(selectedTheme('dark'))
+const lightThemes = themeOptions('light')
+const darkThemes = themeOptions('dark')
+const theme = derived(() => {
+  const s = scheme()
+  return desktopTheme(s, s === 'dark' ? darkThemeId() : lightThemeId())
+})
+
+function pickTheme(mode: 'light' | 'dark', event: unknown): void {
+  const raw = (event && typeof event === 'object' && 'value' in event)
+    ? String((event as { value?: unknown }).value ?? '')
+    : String(event ?? '')
+  if (!raw)
+    return
+  selectTheme(mode, raw)
+  if (mode === 'dark')
+    darkThemeId.set(selectedTheme('dark'))
+  else
+    lightThemeId.set(selectedTheme('light'))
+}
 
 const currentPane = state(getInitialWindowParam('pane') || 'workspaces')
 const storeInit = loadWorkspaceProfiles()
@@ -166,15 +192,27 @@ async function scanLocalDiscovery(): Promise<void> {
 onMount(() => {
   void getLaunchAtLogin().then(v => launchAtLogin.set(v))
   void scanLocalDiscovery()
+  const stopScheme = onDesktopScheme((next) => {
+    scheme.set(next)
+    lightThemeId.set(selectedTheme('light'))
+    darkThemeId.set(selectedTheme('dark'))
+  })
   const stopMsg = onDesktopMessage((msg) => {
     if (msg.type === 'ihq:settings-pane' && typeof msg.pane === 'string')
       currentPane.set(msg.pane)
+    if (msg.type === 'infrahq:theme') {
+      lightThemeId.set(selectedTheme('light'))
+      darkThemeId.set(selectedTheme('dark'))
+    }
   })
-  return () => stopMsg()
+  return () => {
+    stopScheme()
+    stopMsg()
+  }
 })
 </script>
 
-<SettingsWindow title="InfraHQ Settings" :pane="currentPane()" initialPane="workspaces" storageKey="infrahq-settings">
+<SettingsWindow title="InfraHQ Settings" :pane="currentPane()" initialPane="workspaces" storageKey="infrahq-settings" :theme="theme()">
   <template #sidebar>
     <SettingsSidebarGroup>
       <SettingsSidebarItem id="workspaces" label="Workspaces" symbol="server.rack" tone="orange" keywords="workspaces teams cloud switch" />
@@ -269,8 +307,16 @@ onMount(() => {
     </SettingsGroup>
   </SettingsPane>
 
-  <SettingsPane id="general" title="General" keywords="currency refresh login version">
-    <SettingsPaneHeader symbol="gearshape.fill" tone="grey" title="General Preferences" :description="'InfraHQ macOS App v' + appVersion" />
+  <SettingsPane id="general" title="General" keywords="appearance theme light dark currency refresh login version">
+    <SettingsPaneHeader symbol="gearshape.fill" tone="grey" title="General & Appearance" :description="'InfraHQ macOS App v' + appVersion" />
+    <SettingsGroup header="Appearance" footer="Applies immediately across all InfraHQ windows and follows macOS Light and Dark Mode.">
+      <SettingsRow label="Light theme" description="Used when macOS is in Light Mode." symbol="sun.max.fill" tone="orange" setting="light-theme" keywords="theme light appearance rex">
+        <Picker testID="light-theme" :options="lightThemes" :value="lightThemeId()" @change="pickTheme('light', $event)" />
+      </SettingsRow>
+      <SettingsRow label="Dark theme" description="Used when macOS is in Dark Mode." symbol="moon.fill" tone="indigo" setting="dark-theme" keywords="theme dark appearance rex">
+        <Picker testID="dark-theme" :options="darkThemes" :value="darkThemeId()" @change="pickTheme('dark', $event)" />
+      </SettingsRow>
+    </SettingsGroup>
     <SettingsGroup header="Display & Sync">
       <SettingsRow label="Spend Currency" :description="'Active: ' + currency()" setting="pref-currency">
         <View class="flex-row gap-[6px]">

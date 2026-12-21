@@ -376,3 +376,34 @@ export function buildNativeWidgetTimeline(input: {
   writeCraftStorage('ihq.widget.timeline.v1', JSON.stringify(payload))
   return payload
 }
+
+export function desktopScheme(): 'light' | 'dark' {
+  try {
+    const raw = craftHandle()?.desktop?.appearance?.()
+    if (raw === 'light' || raw === 'dark')
+      return raw
+  }
+  catch {}
+  try {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function')
+      return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  }
+  catch {}
+  return 'light'
+}
+
+export function onDesktopScheme(handler: (scheme: 'light' | 'dark') => void): () => void {
+  try {
+    const register = craftHandle()?.desktop?.onAppearanceChange
+    if (typeof register === 'function') {
+      const stop = register((next: unknown) => {
+        if (next === 'light' || next === 'dark')
+          handler(next)
+      })
+      if (typeof stop === 'function')
+        return stop
+    }
+  }
+  catch {}
+  return () => {}
+}
