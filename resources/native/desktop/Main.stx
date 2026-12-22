@@ -309,7 +309,7 @@ function chooseWorkspace(id: string): void {
 onMount(() => {
   setNativeAppMenus([
     {
-      title: 'Go',
+      label: 'Go',
       items: [
         { id: 'nav-overview', label: 'Overview', shortcut: 'cmd+1', icon: 'sparkles' },
         { id: 'nav-deployments', label: 'Deployments & Previews', shortcut: 'cmd+2', icon: 'shippingbox.fill' },
@@ -780,7 +780,7 @@ onMount(() => {
   </DesktopLayout>
 
   <!-- Floating Workspace Switcher Overlay (0px sidebar shift!) -->
-  <View :if="switcherOpen()" class="absolute left-[12px] top-[88px] z-30 flex-col p-[8px] w-[240px] border rounded-[12px] shadow-xl" :style="theme().popover">
+  <View :if="switcherOpen()" class="absolute left-[12px] top-[88px] z-30 flex-col p-[8px] w-[240px] border rounded-[12px]" :style="theme().popover">
     <TextInput
       class="px-[8px] h-[28px] text-[12px] border rounded-[7px]"
       :style="theme().field"
@@ -804,7 +804,7 @@ onMount(() => {
   </View>
 
   <!-- Floating Bottom-Right Toast Pill (0px vertical shift!) -->
-  <View :if="toastText() !== ''" class="absolute bottom-[16px] right-[20px] z-40 px-[14px] py-[8px] border rounded-[10px] shadow-lg" :style="theme().successTint">
+  <View :if="toastText() !== ''" class="absolute bottom-[16px] right-[20px] z-40 px-[14px] py-[8px] border rounded-[10px]" :style="theme().successTint">
     <Text class="font-medium text-[12px]" :style="theme().good" :text="toastText()" />
   </View>
 </DesktopWindow>

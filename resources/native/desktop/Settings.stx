@@ -83,14 +83,12 @@ function showNotice(msg: string): void {
   }, 2600)
 }
 
-function activePillStyle(isActive: boolean): string {
-  return isActive
-    ? 'background-color: #D97706; border-color: #D97706'
-    : 'background-color: transparent; border-color: separator'
+function activePillStyle(isActive: boolean) {
+  return isActive ? theme().primary : theme().button
 }
 
-function activePillTextStyle(isActive: boolean): string {
-  return isActive ? 'color: #ffffff' : 'color: label'
+function activePillTextStyle(isActive: boolean) {
+  return isActive ? theme().onPrimary : theme().text
 }
 
 function rotatePairingCode(): void {
@@ -253,8 +251,8 @@ onMount(() => {
           <Pressable class="px-[10px] py-[5px] border rounded-[6px]" style="border-color: separator" @click="launchBrowserSignIn()">
             <Text class="text-[12px]" style="color: label" :text="'Browser Sign-In'" />
           </Pressable>
-          <Pressable class="px-[12px] py-[5px] rounded-[6px]" style="background-color: #D97706" @click="addWorkspace()">
-            <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="'Connect'" />
+          <Pressable class="px-[12px] py-[5px] rounded-[6px] border" :style="theme().primary" @click="addWorkspace()">
+            <Text class="font-semibold text-[12px]" :style="theme().onPrimary" :text="'Connect'" />
           </Pressable>
         </View>
       </SettingsRow>
@@ -262,7 +260,7 @@ onMount(() => {
     <SettingsGroup header="Pair iOS / Android Mobile App">
       <SettingsRow label="QR Pairing Token" :description="'Deep link: infrahq://pair?code=' + pairingCode()" setting="mobile-qr-pair">
         <View class="flex-row gap-[6px] items-center">
-          <Text class="font-mono text-[11px]" style="color: #D97706" :text="pairingCode()" />
+          <Text class="font-mono text-[11px]" :style="theme().link" :text="pairingCode()" />
           <Pressable class="items-center justify-center py-[4px] w-[62px] border rounded-[6px]" style="border-color: separator" @click="rotatePairingCode()">
             <Text class="text-[11px]" style="color: label" :text="'Rotate'" />
           </Pressable>
@@ -280,7 +278,7 @@ onMount(() => {
         </Pressable>
       </SettingsRow>
       <SettingsRow :for="lp in localProfiles()" :key="lp.provider + lp.label" :label="lp.provider.toUpperCase() + ' · ' + lp.label" :description="lp.source" setting="discovery-item">
-        <Text class="font-medium text-[11px]" style="color: #10B981" :text="'Ready'" />
+        <Text class="font-medium text-[11px]" :style="theme().good" :text="'Ready'" />
       </SettingsRow>
     </SettingsGroup>
   </SettingsPane>
