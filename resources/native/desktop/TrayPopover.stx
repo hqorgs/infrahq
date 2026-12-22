@@ -6,7 +6,19 @@ import {
   infraFetch,
   verifyBiometricAction,
 } from '../infra-client'
-import { copyToClipboard, openExternalUrl, openNativeSettingsWindow } from '../desktop-sync'
+import {
+  copyToClipboard,
+  desktopScheme,
+  onDesktopMessage,
+  onDesktopScheme,
+  openExternalUrl,
+  openNativeSettingsWindow,
+} from '../desktop-sync'
+import { desktopTheme, selectedTheme } from './appearance'
+
+const scheme = state(desktopScheme())
+const themeId = state(selectedTheme(scheme()))
+const theme = derived(() => desktopTheme(scheme(), themeId()))
 
 const profile = state(activeProfile())
 const projectedCents = keptState('ihq.desktop.projectedSpendCents', 0)
@@ -89,53 +101,68 @@ function copyCloudApiEnv(): void {
   void copyToClipboard(`export LARAVEL_CLOUD_API_URL="${base}/api/cloud"`)
   flashStatus('Copied Cloud API URL')
 }
+
+onMount(() => {
+  const stopScheme = onDesktopScheme((next) => {
+    scheme.set(next)
+    themeId.set(selectedTheme(next))
+  })
+  const stopMessages = onDesktopMessage((msg) => {
+    if (msg.type === 'infrahq:theme' && typeof msg.id === 'string' && msg.scheme === scheme())
+      themeId.set(msg.id)
+  })
+  return () => {
+    stopScheme()
+    stopMessages()
+  }
+})
 </script>
 
-<View class="flex-col gap-[12px] p-[16px] w-[292px]" style="background-color: #12100E">
+<View material="popover" class="flex-col gap-[12px] p-[16px] w-[292px]" :style="{ backgroundColor: theme().terminalBackground }">
   <View class="flex-row items-center justify-between">
-    <Text class="font-bold text-[13px]" style="color: #ffffff" :text="'InfraHQ Menu Bar'" />
-    <Text class="font-mono text-[11px]" style="color: #F59E0B" :numberOfLines="1" :text="profile()?.name || 'Control Plane'" />
+    <Text class="font-bold text-[13px]" :style="theme().text" :text="'InfraHQ Menu Bar'" />
+    <Text class="font-mono text-[11px]" :style="theme().link" :numberOfLines="1" :text="profile()?.name || 'Control Plane'" />
   </View>
 
   <View class="flex-row gap-[8px]">
-    <View class="flex-1 flex-col justify-between p-[12px] h-[68px] border rounded-[12px]" style="background-color: #1B1814; border-color: #27221D">
-      <Text class="font-medium text-[10px]" style="color: #A8A29E" :text="'EST. MONTHLY'" />
-      <Text class="font-bold text-[18px]" style="color: #ffffff" :numberOfLines="1" :text="formatMoneyShort(projectedCents())" />
+    <View class="flex-1 flex-col justify-between p-[12px] h-[68px] border rounded-[12px]" :style="theme().card">
+      <Text class="font-medium text-[10px]" :style="theme().secondary" :text="'EST. MONTHLY'" />
+      <Text class="font-bold text-[18px]" :style="theme().text" :numberOfLines="1" :text="formatMoneyShort(projectedCents())" />
     </View>
-    <View class="flex-1 flex-col justify-between p-[12px] h-[68px] border rounded-[12px]" style="background-color: #1B1814; border-color: #27221D">
-      <Text class="font-medium text-[10px]" style="color: #A8A29E" :text="'POSTURE'" />
-      <Text class="font-bold text-[18px]" style="color: #34D399" :numberOfLines="1" :text="postureScore() + '/100'" />
+    <View class="flex-1 flex-col justify-between p-[12px] h-[68px] border rounded-[12px]" :style="theme().card">
+      <Text class="font-medium text-[10px]" :style="theme().secondary" :text="'POSTURE'" />
+      <Text class="font-bold text-[18px]" :style="theme().good" :numberOfLines="1" :text="postureScore() + '/100'" />
     </View>
   </View>
 
   <!-- Reserved fixed-height status strip (0px popover resize jump!) -->
   <View class="justify-center h-[18px]">
-    <Text class="font-mono text-[11px]" :style="statusNotice() ? 'color: #34D399' : 'color: #78716C'" :numberOfLines="1" :text="statusNotice() || 'Ready · AWS, GCP & Hetzner'" />
+    <Text class="font-mono text-[11px]" :style="statusNotice() ? theme().good : theme().caption" :numberOfLines="1" :text="statusNotice() || 'Ready · AWS, GCP & Hetzner'" />
   </View>
 
   <View class="flex-row gap-[8px]">
-    <Pressable class="flex-1 items-center justify-center h-[34px] rounded-[10px]" style="background-color: #D97706" @click="quickDeployFromTray()">
-      <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="busy() ? 'Deploying...' : '1-Click Deploy'" />
+    <Pressable class="flex-1 items-center justify-center h-[34px] border rounded-[10px]" :style="theme().primary" @click="quickDeployFromTray()">
+      <Text class="font-semibold text-[12px]" :style="theme().onPrimary" :text="busy() ? 'Deploying...' : '1-Click Deploy'" />
     </Pressable>
-    <Pressable class="items-center justify-center h-[34px] w-[62px] border rounded-[10px]" style="background-color: #1B1814; border-color: #3A332B" @click="refreshTray()">
-      <Text class="font-medium text-[11px]" style="color: #F5F2ED" :text="syncing() ? '...' : 'Sync'" />
+    <Pressable class="items-center justify-center h-[34px] w-[62px] border rounded-[10px]" :style="theme().button" @click="refreshTray()">
+      <Text class="font-medium text-[11px]" :style="theme().text" :text="syncing() ? '...' : 'Sync'" />
     </Pressable>
-    <Pressable class="items-center justify-center h-[34px] w-[54px] border rounded-[10px]" style="background-color: #1B1814; border-color: #3A332B" @click="openExternalUrl((profile()?.url || DEFAULT_INFRAHQ_URL) + '/dashboard')">
-      <Text class="font-medium text-[11px]" style="color: #F5F2ED" :text="'Web'" />
+    <Pressable class="items-center justify-center h-[34px] w-[54px] border rounded-[10px]" :style="theme().button" @click="openExternalUrl((profile()?.url || DEFAULT_INFRAHQ_URL) + '/dashboard')">
+      <Text class="font-medium text-[11px]" :style="theme().text" :text="'Web'" />
     </Pressable>
   </View>
 
   <View class="flex-row gap-[8px]">
-    <Pressable class="flex-1 items-center justify-center h-[28px] border rounded-[8px]" style="background-color: #1B1814; border-color: #2E2822" @click="hibernateStagingFromTray()">
-      <Text class="font-medium text-[11px]" style="color: #D6D3D1" :text="'Sleep Staging'" />
+    <Pressable class="flex-1 items-center justify-center h-[28px] border rounded-[8px]" :style="theme().card" @click="hibernateStagingFromTray()">
+      <Text class="font-medium text-[11px]" :style="theme().text" :text="'Sleep Staging'" />
     </Pressable>
-    <Pressable class="flex-1 items-center justify-center h-[28px] border rounded-[8px]" style="background-color: #1B1814; border-color: #2E2822" @click="copyCloudApiEnv()">
-      <Text class="font-medium text-[11px]" style="color: #D6D3D1" :text="'Copy Cloud API'" />
+    <Pressable class="flex-1 items-center justify-center h-[28px] border rounded-[8px]" :style="theme().card" @click="copyCloudApiEnv()">
+      <Text class="font-medium text-[11px]" :style="theme().text" :text="'Copy Cloud API'" />
     </Pressable>
   </View>
 
-  <Pressable class="flex-row items-center justify-between pt-[8px] border-t" style="border-color: #27221D" @click="openNativeSettingsWindow('workspaces')">
-    <Text class="text-[11px]" style="color: #A8A29E" :text="'Preferences & Workspaces'" />
-    <Text class="font-mono text-[10px]" style="color: #78716C" :text="'⌘,'" />
+  <Pressable class="flex-row items-center justify-between pt-[8px] border-t" :style="theme().line" @click="openNativeSettingsWindow('workspaces')">
+    <Text class="text-[11px]" :style="theme().secondary" :text="'Preferences & Workspaces'" />
+    <Text class="font-mono text-[10px]" :style="theme().caption" :text="'⌘,'" />
   </Pressable>
 </View>
