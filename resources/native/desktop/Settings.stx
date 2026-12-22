@@ -30,13 +30,18 @@ import {
   setPreferredTerminal,
   setRefreshIntervalSec,
 } from '../desktop-sync'
-import { desktopTheme, selectedTheme, selectTheme, themeOptions } from './appearance'
+import { desktopTheme, selectedTheme, selectedSidebarIconMode,
+  selectSidebarIconMode,
+  selectTheme,
+  sidebarIconModeOptions, themeOptions } from './appearance'
 
 const scheme = state(desktopScheme())
 const lightThemeId = state(selectedTheme('light'))
 const darkThemeId = state(selectedTheme('dark'))
 const lightThemes = themeOptions('light')
 const darkThemes = themeOptions('dark')
+const iconMode = state(selectedSidebarIconMode())
+const iconModeOptions = sidebarIconModeOptions
 const theme = derived(() => {
   const s = scheme()
   return desktopTheme(s, s === 'dark' ? darkThemeId() : lightThemeId())
@@ -53,6 +58,14 @@ function pickTheme(mode: 'light' | 'dark', event: unknown): void {
     darkThemeId.set(selectedTheme('dark'))
   else
     lightThemeId.set(selectedTheme('light'))
+}
+
+function pickIconMode(event: unknown): void {
+  const raw = (event && typeof event === 'object' && 'value' in event)
+    ? String((event as { value?: unknown }).value ?? '')
+    : String(event ?? '')
+  if (raw)
+    iconMode.set(selectSidebarIconMode(raw))
 }
 
 const currentPane = state(getInitialWindowParam('pane') || 'workspaces')
@@ -313,6 +326,9 @@ onMount(() => {
       </SettingsRow>
       <SettingsRow label="Dark theme" description="Used when macOS is in Dark Mode." symbol="moon.fill" tone="indigo" setting="dark-theme" keywords="theme dark appearance rex">
         <Picker testID="dark-theme" :options="darkThemes" :value="darkThemeId()" @change="pickTheme('dark', $event)" />
+      </SettingsRow>
+      <SettingsRow label="Sidebar icons" description="Match the active theme color, Classic Rex Green, or Monochrome." symbol="square.grid.2x2" tone="grey" setting="sidebar-icon-mode" keywords="icons color green monochrome rex theme sidebar">
+        <Picker testID="sidebar-icon-mode" :options="iconModeOptions" :value="iconMode()" @change="pickIconMode($event)" />
       </SettingsRow>
     </SettingsGroup>
     <SettingsGroup header="Display & Sync">

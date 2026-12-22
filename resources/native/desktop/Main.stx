@@ -33,12 +33,13 @@ import {
   openNativeSettingsWindow,
   setNativeAppMenus,
 } from '../desktop-sync'
-import { desktopTheme, selectedTheme } from './appearance'
+import { desktopTheme, selectedSidebarIconMode, selectedTheme, sidebarIcon } from './appearance'
 
 const scheme = state(desktopScheme())
 const commandHeld = state(false)
 const lightThemeId = state(selectedTheme('light'))
 const darkThemeId = state(selectedTheme('dark'))
+const iconMode = state(selectedSidebarIconMode())
 const theme = derived(() => {
   const s = scheme()
   return desktopTheme(s, s === 'dark' ? darkThemeId() : lightThemeId())
@@ -380,6 +381,7 @@ onMount(() => {
     if (msg.type === 'infrahq:theme') {
       lightThemeId.set(selectedTheme('light'))
       darkThemeId.set(selectedTheme('dark'))
+      iconMode.set(selectedSidebarIconMode())
     }
     if (msg.type === 'ihq:sync') {
       activeTerminalLabel.set(getPreferredTerminal())
@@ -427,7 +429,7 @@ onMount(() => {
           :style="activeSection() === 'overview' ? theme().selection : theme().plain"
           @click="activeSection.set('overview')"
         >
-          <Image testID="sidebar-icon-overview" source="bundle://sidebar/overview.svg" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
+          <Image testID="sidebar-icon-overview" :source="sidebarIcon(\'overview\', scheme(), scheme() === \'dark\' ? darkThemeId() : lightThemeId(), iconMode(), activeSection() === \'overview\')" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
           <DesktopSidebarLabel :style="activeSection() === 'overview' ? theme().text : theme().sidebarText" :text="'Overview'" />
           <Text :if="commandHeld()" class="text-[10px]" :style="theme().caption" :text="'⌘1'" />
         </DesktopSidebarItem>
@@ -437,31 +439,31 @@ onMount(() => {
         <!-- Primary Sections -->
         <DesktopSidebarList>
           <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'deployments' ? theme().selection : theme().plain" @click="activeSection.set('deployments')">
-            <Image testID="sidebar-icon-deployments" source="bundle://sidebar/deployments.svg" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
+            <Image testID="sidebar-icon-deployments" :source="sidebarIcon(\'deployments\', scheme(), scheme() === \'dark\' ? darkThemeId() : lightThemeId(), iconMode(), activeSection() === \'deployments\')" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
             <DesktopSidebarLabel :style="activeSection() === 'deployments' ? theme().text : theme().sidebarText" :text="'Deployments'" />
             <Text :if="commandHeld()" class="text-[10px]" :style="theme().caption" :text="'⌘2'" />
           </DesktopSidebarItem>
 
           <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'servers' ? theme().selection : theme().plain" @click="activeSection.set('servers')">
-            <Image testID="sidebar-icon-servers" source="bundle://sidebar/servers.svg" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
+            <Image testID="sidebar-icon-servers" :source="sidebarIcon(\'servers\', scheme(), scheme() === \'dark\' ? darkThemeId() : lightThemeId(), iconMode(), activeSection() === \'servers\')" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
             <DesktopSidebarLabel :style="activeSection() === 'servers' ? theme().text : theme().sidebarText" :text="'Servers'" />
             <Text :if="commandHeld()" class="text-[10px]" :style="theme().caption" :text="'⌘3'" />
           </DesktopSidebarItem>
 
           <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'fleet' ? theme().selection : theme().plain" @click="activeSection.set('fleet')">
-            <Image testID="sidebar-icon-fleet" source="bundle://sidebar/fleet.svg" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
+            <Image testID="sidebar-icon-fleet" :source="sidebarIcon(\'fleet\', scheme(), scheme() === \'dark\' ? darkThemeId() : lightThemeId(), iconMode(), activeSection() === \'fleet\')" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
             <DesktopSidebarLabel :style="activeSection() === 'fleet' ? theme().text : theme().sidebarText" :text="'Fleet'" />
             <Text :if="commandHeld()" class="text-[10px]" :style="theme().caption" :text="'⌘4'" />
           </DesktopSidebarItem>
 
           <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'spend' ? theme().selection : theme().plain" @click="activeSection.set('spend')">
-            <Image testID="sidebar-icon-spend" source="bundle://sidebar/spend.svg" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
+            <Image testID="sidebar-icon-spend" :source="sidebarIcon(\'spend\', scheme(), scheme() === \'dark\' ? darkThemeId() : lightThemeId(), iconMode(), activeSection() === \'spend\')" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
             <DesktopSidebarLabel :style="activeSection() === 'spend' ? theme().text : theme().sidebarText" :text="'Spend'" />
             <Text :if="commandHeld()" class="text-[10px]" :style="theme().caption" :text="'⌘5'" />
           </DesktopSidebarItem>
 
           <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'posture' ? theme().selection : theme().plain" @click="activeSection.set('posture')">
-            <Image testID="sidebar-icon-posture" source="bundle://sidebar/posture.svg" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
+            <Image testID="sidebar-icon-posture" :source="sidebarIcon(\'posture\', scheme(), scheme() === \'dark\' ? darkThemeId() : lightThemeId(), iconMode(), activeSection() === \'posture\')" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
             <DesktopSidebarLabel :style="activeSection() === 'posture' ? theme().text : theme().sidebarText" :text="'Security'" />
             <View :if="openAlertCount() > 0" class="items-center justify-center px-[6px] h-[18px] rounded-full" :style="theme().primary">
               <Text class="font-bold text-[10px]" :style="theme().onPrimary" :text="String(openAlertCount())" />
@@ -469,7 +471,7 @@ onMount(() => {
           </DesktopSidebarItem>
 
           <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'ops' ? theme().selection : theme().plain" @click="activeSection.set('ops')">
-            <Image testID="sidebar-icon-ops" source="bundle://sidebar/ops.svg" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
+            <Image testID="sidebar-icon-ops" :source="sidebarIcon(\'ops\', scheme(), scheme() === \'dark\' ? darkThemeId() : lightThemeId(), iconMode(), activeSection() === \'ops\')" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
             <DesktopSidebarLabel :style="activeSection() === 'ops' ? theme().text : theme().sidebarText" :text="'Ops'" />
             <Text :if="commandHeld()" class="text-[10px]" :style="theme().caption" :text="'⌘7'" />
           </DesktopSidebarItem>
