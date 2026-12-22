@@ -238,18 +238,18 @@ onMount(() => {
     <SettingsPaneHeader symbol="key.fill" tone="blue" title="Connect Workspace" description="Attach a hosted or self-hosted InfraHQ URL with a scoped API token." />
     <SettingsGroup header="Add Workspace">
       <SettingsRow label="Workspace Name" setting="ws-name">
-        <TextInput class="px-[8px] h-[26px] w-[200px] text-[12px] border rounded-[6px]" style="border-color: separator" placeholder="Production Fleet" :value="formName()" @input="formName.set(readEventText($event))" />
+        <TextInput class="px-[8px] h-[26px] w-[200px] text-[12px] border rounded-[6px]" :style="theme().line" placeholder="Production Fleet" :value="formName()" @input="formName.set(readEventText($event))" />
       </SettingsRow>
       <SettingsRow label="Host URL" setting="ws-url">
-        <TextInput class="px-[8px] h-[26px] w-[200px] text-[12px] border rounded-[6px]" style="border-color: separator" placeholder="https://infrahq.org" :value="formUrl()" @input="formUrl.set(readEventText($event))" />
+        <TextInput class="px-[8px] h-[26px] w-[200px] text-[12px] border rounded-[6px]" :style="theme().line" placeholder="https://infrahq.org" :value="formUrl()" @input="formUrl.set(readEventText($event))" />
       </SettingsRow>
       <SettingsRow label="API Token" setting="ws-token">
-        <TextInput class="px-[8px] h-[26px] w-[200px] text-[12px] border rounded-[6px]" style="border-color: separator" placeholder="ihq_pat_..." :value="formToken()" @input="formToken.set(readEventText($event))" />
+        <TextInput class="px-[8px] h-[26px] w-[200px] text-[12px] border rounded-[6px]" :style="theme().line" placeholder="ihq_pat_..." :value="formToken()" @input="formToken.set(readEventText($event))" />
       </SettingsRow>
       <SettingsRow label="Save connection" :description="notice() || 'Verifies and switches active workspace'" setting="ws-save">
         <View class="flex-row gap-[6px]">
-          <Pressable class="px-[10px] py-[5px] border rounded-[6px]" style="border-color: separator" @click="launchBrowserSignIn()">
-            <Text class="text-[12px]" style="color: label" :text="'Browser Sign-In'" />
+          <Pressable class="px-[10px] py-[5px] border rounded-[6px]" :style="theme().line" @click="launchBrowserSignIn()">
+            <Text class="text-[12px]" :style="theme().text" :text="'Browser Sign-In'" />
           </Pressable>
           <Pressable class="px-[12px] py-[5px] rounded-[6px] border" :style="theme().primary" @click="addWorkspace()">
             <Text class="font-semibold text-[12px]" :style="theme().onPrimary" :text="'Connect'" />
@@ -261,8 +261,8 @@ onMount(() => {
       <SettingsRow label="QR Pairing Token" :description="'Deep link: infrahq://pair?code=' + pairingCode()" setting="mobile-qr-pair">
         <View class="flex-row gap-[6px] items-center">
           <Text class="font-mono text-[11px]" :style="theme().link" :text="pairingCode()" />
-          <Pressable class="items-center justify-center py-[4px] w-[62px] border rounded-[6px]" style="border-color: separator" @click="rotatePairingCode()">
-            <Text class="text-[11px]" style="color: label" :text="'Rotate'" />
+          <Pressable class="items-center justify-center py-[4px] w-[62px] border rounded-[6px]" :style="theme().line" @click="rotatePairingCode()">
+            <Text class="text-[11px]" :style="theme().text" :text="'Rotate'" />
           </Pressable>
         </View>
       </SettingsRow>
@@ -273,8 +273,8 @@ onMount(() => {
     <SettingsPaneHeader symbol="magnifyingglass.circle.fill" tone="green" title="Read-Only Local Discovery" description="InfraHQ inspects ~/.aws/credentials, ~/.config/gcloud, ~/.config/hcloud/cli.toml, and ~/Code/Apps/*/config/cloud.ts without uploading secrets." />
     <SettingsGroup header="Detected Local Cloud Profiles">
       <SettingsRow label="Local Cloud Scan" :description="localProfiles().length + ' profile(s) available on this Mac'" setting="discovery-scan">
-        <Pressable class="items-center justify-center py-[4px] w-[86px] border rounded-[6px]" style="border-color: separator" @click="scanLocalDiscovery()">
-          <Text class="font-medium text-[11px]" style="color: label" :text="scanningDiscovery() ? 'Scanning' : 'Rescan'" />
+        <Pressable class="items-center justify-center py-[4px] w-[86px] border rounded-[6px]" :style="theme().line" @click="scanLocalDiscovery()">
+          <Text class="font-medium text-[11px]" :style="theme().text" :text="scanningDiscovery() ? 'Scanning' : 'Rescan'" />
         </Pressable>
       </SettingsRow>
       <SettingsRow :for="lp in localProfiles()" :key="lp.provider + lp.label" :label="lp.provider.toUpperCase() + ' · ' + lp.label" :description="lp.source" setting="discovery-item">

@@ -596,46 +596,46 @@ onMount(() => {
 
   <!-- MODE B: Rex Floating Workspace Pane -->
   <DesktopPane :if="activeSection() !== 'overview'" testID="workspace" :style="theme().pane">
-    <View class="flex-row items-center justify-between shrink-0 px-[16px] h-[48px] border-b" style="border-color: separator">
+    <View class="flex-row items-center justify-between shrink-0 px-[16px] h-[48px] border-b" :style="theme().line">
       <View class="flex-row gap-[8px] items-center">
-        <Text class="text-[13px]" style="color: secondaryLabel" :text="'InfraHQ'" />
-        <Text class="text-[12px]" style="color: secondaryLabel" :text="'›'" />
-        <Text class="font-semibold text-[13px]" style="color: label" :text="sectionTitle()" />
+        <Text class="text-[13px]" :style="theme().secondary" :text="'InfraHQ'" />
+        <Text class="text-[12px]" :style="theme().secondary" :text="'›'" />
+        <Text class="font-semibold text-[13px]" :style="theme().text" :text="sectionTitle()" />
       </View>
       <View class="flex-row gap-[8px] items-center">
-        <Pressable class="items-center justify-center px-[10px] h-[26px] border rounded-[7px]" style="border-color: separator; background-color: controlBackground" @click="openNativeSettingsWindow('terminal-ai')">
-          <Text class="font-medium text-[11px]" style="color: label" :text="'Term: ' + activeTerminalLabel()" />
+        <Pressable class="items-center justify-center px-[10px] h-[26px] border rounded-[7px]" :style="theme().card" @click="openNativeSettingsWindow('terminal-ai')">
+          <Text class="font-medium text-[11px]" :style="theme().text" :text="'Term: ' + activeTerminalLabel()" />
         </Pressable>
-        <Pressable class="items-center justify-center h-[26px] w-[78px] border rounded-[7px]" style="border-color: separator" @click="refreshAll()">
-          <Text class="font-medium text-[11px]" style="color: label" :text="loading() ? 'Syncing' : 'Refresh'" />
+        <Pressable class="items-center justify-center h-[26px] w-[78px] border rounded-[7px]" :style="theme().line" @click="refreshAll()">
+          <Text class="font-medium text-[11px]" :style="theme().text" :text="loading() ? 'Syncing' : 'Refresh'" />
         </Pressable>
       </View>
     </View>
 
     <!-- Deployments SplitView -->
     <View :if="activeSection() === 'deployments'" class="flex-1 flex-row min-h-0">
-      <ScrollView class="w-[340px] border-r" style="border-color: separator">
+      <ScrollView class="w-[340px] border-r" :style="theme().line">
         <View class="flex-col gap-[6px] p-[12px]">
-          <Pressable :for="d in deployments()" :key="d.id" @click="selectedDeployId.set(d.id)" class="flex-col gap-[3px] p-[10px] border rounded-[9px]" :style="selectedDeploy()?.id === d.id ? 'border-color: #38BDF8; background-color: controlBackground' : 'border-color: separator'">
-            <Text class="font-semibold text-[12px]" style="color: label" :numberOfLines="1" :text="d.commitMessage" />
-            <Text class="text-[11px]" style="color: secondaryLabel" :text="d.commitSha + ' · ' + d.branch + ' · ' + d.status" />
+          <Pressable :for="d in deployments()" :key="d.id" @click="selectedDeployId.set(d.id)" class="flex-col gap-[3px] p-[10px] border rounded-[9px]" :style="selectedDeploy()?.id === d.id ? theme().selected : theme().card">
+            <Text class="font-semibold text-[12px]" :style="theme().text" :numberOfLines="1" :text="d.commitMessage" />
+            <Text class="text-[11px]" :style="theme().secondary" :text="d.commitSha + ' · ' + d.branch + ' · ' + d.status" />
           </Pressable>
         </View>
       </ScrollView>
       <ScrollView class="flex-1">
         <View :if="selectedDeploy() !== null" class="flex-col gap-[12px] p-[18px]">
-          <Text class="font-bold text-[16px]" style="color: label" :text="selectedDeploy()?.commitMessage || ''" />
-          <Text class="text-[12px]" style="color: secondaryLabel" :text="(selectedDeploy()?.id || '') + ' · ' + (selectedDeploy()?.previewUrl || selectedDeploy()?.immutableUrl || '')" />
+          <Text class="font-bold text-[16px]" :style="theme().text" :text="selectedDeploy()?.commitMessage || ''" />
+          <Text class="text-[12px]" :style="theme().secondary" :text="(selectedDeploy()?.id || '') + ' · ' + (selectedDeploy()?.previewUrl || selectedDeploy()?.immutableUrl || '')" />
           <View class="flex-row gap-[8px]">
             <Pressable class="px-[12px] py-[7px] rounded-[8px]" style="background-color: #0284C7" @click="triggerQuickDeploy()">
               <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="'Deploy Now'" />
             </Pressable>
-            <Pressable class="px-[12px] py-[7px] border rounded-[8px]" style="border-color: separator" @click="rollbackSelectedDeploy()">
-              <Text class="font-semibold text-[12px]" style="color: label" :text="'Instant Rollback'" />
+            <Pressable class="px-[12px] py-[7px] border rounded-[8px]" :style="theme().line" @click="rollbackSelectedDeploy()">
+              <Text class="font-semibold text-[12px]" :style="theme().text" :text="'Instant Rollback'" />
             </Pressable>
           </View>
-          <View class="flex-col gap-[4px] p-[12px] border rounded-[10px]" style="border-color: separator; background-color: controlBackground">
-            <Text :for="line in (selectedDeploy()?.buildLogs || [])" :key="line" class="text-[11px]" style="color: label" :text="line" />
+          <View class="flex-col gap-[4px] p-[12px] border rounded-[10px]" :style="theme().card">
+            <Text :for="line in (selectedDeploy()?.buildLogs || [])" :key="line" class="text-[11px]" :style="theme().text" :text="line" />
           </View>
         </View>
       </ScrollView>
@@ -643,46 +643,46 @@ onMount(() => {
 
     <!-- Servers SplitView -->
     <View :if="activeSection() === 'servers'" class="flex-1 flex-row min-h-0">
-      <ScrollView class="w-[320px] border-r" style="border-color: separator">
+      <ScrollView class="w-[320px] border-r" :style="theme().line">
         <View class="flex-col gap-[6px] p-[12px]">
-          <Pressable :for="s in servers()" :key="s.id" @click="selectedServerId.set(s.id)" class="flex-col gap-[3px] p-[10px] border rounded-[9px]" :style="selectedServer()?.id === s.id ? 'border-color: #FB923C; background-color: controlBackground' : 'border-color: separator'">
-            <Text class="font-semibold text-[12px]" style="color: label" :text="s.name" />
-            <Text class="text-[11px]" style="color: secondaryLabel" :text="s.provider.toUpperCase() + ' · ' + s.instanceType + ' · ' + s.ipv4" />
+          <Pressable :for="s in servers()" :key="s.id" @click="selectedServerId.set(s.id)" class="flex-col gap-[3px] p-[10px] border rounded-[9px]" :style="selectedServer()?.id === s.id ? theme().selected : theme().card">
+            <Text class="font-semibold text-[12px]" :style="theme().text" :text="s.name" />
+            <Text class="text-[11px]" :style="theme().secondary" :text="s.provider.toUpperCase() + ' · ' + s.instanceType + ' · ' + s.ipv4" />
           </Pressable>
         </View>
       </ScrollView>
       <ScrollView class="flex-1">
         <View :if="selectedServer() !== null" class="flex-col gap-[10px] p-[18px]">
-          <Text class="font-bold text-[16px]" style="color: label" :text="selectedServer()?.name || ''" />
-          <Text class="text-[12px]" style="color: secondaryLabel" :text="(selectedServer()?.provider || '').toUpperCase() + ' · ' + (selectedServer()?.region || '') + ' · ' + (selectedServer()?.vcpus || 0) + ' vCPU · ' + (selectedServer()?.memoryGb || 0) + ' GB RAM · ' + formatMoney(selectedServer()?.monthlyCents || 0)" />
-          <Text class="text-[12px]" style="color: label" :text="'Proxy: ' + (selectedServer()?.proxyEngine || 'rpx') + ' · CIS Hardened: ' + (selectedServer()?.hardened ? 'Yes' : 'No')" />
+          <Text class="font-bold text-[16px]" :style="theme().text" :text="selectedServer()?.name || ''" />
+          <Text class="text-[12px]" :style="theme().secondary" :text="(selectedServer()?.provider || '').toUpperCase() + ' · ' + (selectedServer()?.region || '') + ' · ' + (selectedServer()?.vcpus || 0) + ' vCPU · ' + (selectedServer()?.memoryGb || 0) + ' GB RAM · ' + formatMoney(selectedServer()?.monthlyCents || 0)" />
+          <Text class="text-[12px]" :style="theme().text" :text="'Proxy: ' + (selectedServer()?.proxyEngine || 'rpx') + ' · CIS Hardened: ' + (selectedServer()?.hardened ? 'Yes' : 'No')" />
         </View>
       </ScrollView>
     </View>
 
     <!-- Fleet SplitView -->
     <View :if="activeSection() === 'fleet'" class="flex-1 flex-row min-h-0">
-      <View class="flex-1 flex-col border-r" style="border-color: separator">
-        <View class="p-[10px] border-b" style="border-color: separator">
-          <TextInput class="px-[10px] h-[30px] text-[12px] border rounded-[7px]" style="color: label; border-color: separator; background-color: controlBackground" placeholder="Filter AWS, GCP, Hetzner..." :value="search()" @input="search.set(readEventText($event))" />
+      <View class="flex-1 flex-col border-r" :style="theme().line">
+        <View class="p-[10px] border-b" :style="theme().line">
+          <TextInput class="px-[10px] h-[30px] text-[12px] border rounded-[7px]" :style="theme().field" placeholder="Filter AWS, GCP, Hetzner..." :value="search()" @input="search.set(readEventText($event))" />
         </View>
         <ScrollView class="flex-1">
           <View class="flex-col gap-[6px] p-[10px]">
-            <Pressable :for="r in filteredResources()" :key="r.id" @click="selectedResourceId.set(r.id)" class="flex-row items-center justify-between p-[10px] border rounded-[9px]" :style="selectedResource()?.id === r.id ? 'border-color: #34D399; background-color: controlBackground' : 'border-color: separator'">
+            <Pressable :for="r in filteredResources()" :key="r.id" @click="selectedResourceId.set(r.id)" class="flex-row items-center justify-between p-[10px] border rounded-[9px]" :style="selectedResource()?.id === r.id ? theme().selected : theme().card">
               <View class="flex-col">
-                <Text class="font-semibold text-[12px]" style="color: label" :text="r.name" />
-                <Text class="text-[11px]" style="color: secondaryLabel" :text="r.provider.toUpperCase() + ' · ' + r.kind + ' · ' + r.region" />
+                <Text class="font-semibold text-[12px]" :style="theme().text" :text="r.name" />
+                <Text class="text-[11px]" :style="theme().secondary" :text="r.provider.toUpperCase() + ' · ' + r.kind + ' · ' + r.region" />
               </View>
-              <Text class="font-semibold text-[11px]" style="color: secondaryLabel" :text="'CPU ' + r.cpuPct + '% · ' + formatMoney(r.monthlyCents)" />
+              <Text class="font-semibold text-[11px]" :style="theme().secondary" :text="'CPU ' + r.cpuPct + '% · ' + formatMoney(r.monthlyCents)" />
             </Pressable>
           </View>
         </ScrollView>
       </View>
       <View class="flex-col gap-[10px] p-[16px] w-[300px]">
-        <Text class="font-semibold text-[11px]" style="color: secondaryLabel" :text="'RESOURCE INSPECTOR'" />
+        <Text class="font-semibold text-[11px]" :style="theme().secondary" :text="'RESOURCE INSPECTOR'" />
         <View :if="selectedResource() !== null" class="flex-col gap-[8px]">
-          <Text class="font-bold text-[15px]" style="color: label" :text="selectedResource()?.name || ''" />
-          <Text class="text-[11px]" style="color: secondaryLabel" :text="selectedResource() ? connectCommandFor(selectedResource()!) : ''" />
+          <Text class="font-bold text-[15px]" :style="theme().text" :text="selectedResource()?.name || ''" />
+          <Text class="text-[11px]" :style="theme().secondary" :text="selectedResource() ? connectCommandFor(selectedResource()!) : ''" />
           <Pressable class="items-center justify-center h-[32px] rounded-[8px]" style="background-color: #D97706" @click="openSelectedTerminal()">
             <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="'Open ' + activeTerminalLabel()" />
           </Pressable>
@@ -693,18 +693,18 @@ onMount(() => {
     <!-- Spend Sheet -->
     <ScrollView :if="activeSection() === 'spend'" class="flex-1">
       <View class="flex-col gap-[12px] p-[18px]">
-        <Text class="font-bold text-[16px]" style="color: label" :text="'Multi-Cloud Monthly Spend (' + formatMoney(projectedSpendCents()) + ')'" />
-        <View class="flex-row items-center justify-between p-[12px] border rounded-[10px]" style="border-color: separator; background-color: controlBackground">
-          <Text class="font-semibold text-[13px]" style="color: label" :text="'Amazon Web Services (AWS)'" />
-          <Text class="font-bold text-[13px]" style="color: label" :text="formatMoney(awsSpendCents())" />
+        <Text class="font-bold text-[16px]" :style="theme().text" :text="'Multi-Cloud Monthly Spend (' + formatMoney(projectedSpendCents()) + ')'" />
+        <View class="flex-row items-center justify-between p-[12px] border rounded-[10px]" :style="theme().card">
+          <Text class="font-semibold text-[13px]" :style="theme().text" :text="'Amazon Web Services (AWS)'" />
+          <Text class="font-bold text-[13px]" :style="theme().text" :text="formatMoney(awsSpendCents())" />
         </View>
-        <View class="flex-row items-center justify-between p-[12px] border rounded-[10px]" style="border-color: separator; background-color: controlBackground">
-          <Text class="font-semibold text-[13px]" style="color: label" :text="'Google Cloud Platform (GCP)'" />
-          <Text class="font-bold text-[13px]" style="color: label" :text="formatMoney(gcpSpendCents())" />
+        <View class="flex-row items-center justify-between p-[12px] border rounded-[10px]" :style="theme().card">
+          <Text class="font-semibold text-[13px]" :style="theme().text" :text="'Google Cloud Platform (GCP)'" />
+          <Text class="font-bold text-[13px]" :style="theme().text" :text="formatMoney(gcpSpendCents())" />
         </View>
-        <View class="flex-row items-center justify-between p-[12px] border rounded-[10px]" style="border-color: separator; background-color: controlBackground">
-          <Text class="font-semibold text-[13px]" style="color: label" :text="'Hetzner Cloud (EU)'" />
-          <Text class="font-bold text-[13px]" style="color: label" :text="formatMoney(hetznerSpendCents())" />
+        <View class="flex-row items-center justify-between p-[12px] border rounded-[10px]" :style="theme().card">
+          <Text class="font-semibold text-[13px]" :style="theme().text" :text="'Hetzner Cloud (EU)'" />
+          <Text class="font-bold text-[13px]" :style="theme().text" :text="formatMoney(hetznerSpendCents())" />
         </View>
       </View>
     </ScrollView>
@@ -712,15 +712,15 @@ onMount(() => {
     <!-- Posture & Alerts Sheet -->
     <ScrollView :if="activeSection() === 'posture'" class="flex-1">
       <View class="flex-col gap-[10px] p-[18px]">
-        <Text class="font-bold text-[16px]" style="color: label" :text="'Security Posture Findings (Score ' + postureScore() + '/100)'" />
-        <View :for="f in postureFindings()" :key="f.id" class="flex-row gap-[10px] items-center justify-between p-[12px] border rounded-[10px]" style="border-color: separator; background-color: controlBackground">
+        <Text class="font-bold text-[16px]" :style="theme().text" :text="'Security Posture Findings (Score ' + postureScore() + '/100)'" />
+        <View :for="f in postureFindings()" :key="f.id" class="flex-row gap-[10px] items-center justify-between p-[12px] border rounded-[10px]" :style="theme().card">
           <View class="flex-1 flex-col gap-[3px]">
-            <Text class="font-semibold text-[12px]" style="color: label" :text="'[' + f.severity.toUpperCase() + '] ' + f.title" />
-            <Text class="text-[11px]" style="color: secondaryLabel" :text="f.provider.toUpperCase() + ' · ' + f.remediation" />
+            <Text class="font-semibold text-[12px]" :style="theme().text" :text="'[' + f.severity.toUpperCase() + '] ' + f.title" />
+            <Text class="text-[11px]" :style="theme().secondary" :text="f.provider.toUpperCase() + ' · ' + f.remediation" />
           </View>
           <View class="flex-row gap-[6px]">
-            <Pressable class="px-[9px] py-[5px] border rounded-[7px]" style="border-color: separator" @click="copyAiPrompt(f)">
-              <Text class="font-semibold text-[11px]" style="color: label" :text="'AI Prompt'" />
+            <Pressable class="px-[9px] py-[5px] border rounded-[7px]" :style="theme().line" @click="copyAiPrompt(f)">
+              <Text class="font-semibold text-[11px]" :style="theme().text" :text="'AI Prompt'" />
             </Pressable>
             <Pressable :if="f.status !== 'fixed'" class="px-[9px] py-[5px] rounded-[7px]" style="background-color: #D97706" @click="markPostureFixed(f.id)">
               <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Mark Fixed'" />
@@ -734,47 +734,47 @@ onMount(() => {
     <ScrollView :if="activeSection() === 'ops'" class="flex-1">
       <View class="flex-col gap-[14px] p-[18px]">
         <View class="flex-row items-center justify-between">
-          <Text class="font-bold text-[16px]" style="color: label" :text="'Operations, Local Clouds & HQ Suite'" />
+          <Text class="font-bold text-[16px]" :style="theme().text" :text="'Operations, Local Clouds & HQ Suite'" />
           <Pressable class="px-[10px] py-[5px] rounded-[7px]" style="background-color: #D97706" @click="openExternalUrl((activeProfile()?.url || DEFAULT_INFRAHQ_URL) + '/dashboard/integrations')">
             <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Manage HQ Suite'" />
           </Pressable>
         </View>
 
         <View class="flex-row gap-[10px]">
-          <View class="flex-1 flex-col gap-[4px] p-[12px] border rounded-[10px]" style="border-color: separator; background-color: controlBackground">
-            <Text class="font-semibold text-[10px]" style="color: secondaryLabel" :text="'DEPLOY FREEZE'" />
-            <Text class="font-bold text-[14px]" style="color: label" :text="activeFreezeReason() ? 'ACTIVE' : 'Clear (Deploys Open)'" />
+          <View class="flex-1 flex-col gap-[4px] p-[12px] border rounded-[10px]" :style="theme().card">
+            <Text class="font-semibold text-[10px]" :style="theme().secondary" :text="'DEPLOY FREEZE'" />
+            <Text class="font-bold text-[14px]" :style="theme().text" :text="activeFreezeReason() ? 'ACTIVE' : 'Clear (Deploys Open)'" />
           </View>
-          <View class="flex-1 flex-col gap-[4px] p-[12px] border rounded-[10px]" style="border-color: separator; background-color: controlBackground">
-            <Text class="font-semibold text-[10px]" style="color: secondaryLabel" :text="'LOCAL CLOUD PROFILES'" />
-            <Text class="font-bold text-[14px]" style="color: label" :text="localProfiles().length + ' detected on Mac'" />
+          <View class="flex-1 flex-col gap-[4px] p-[12px] border rounded-[10px]" :style="theme().card">
+            <Text class="font-semibold text-[10px]" :style="theme().secondary" :text="'LOCAL CLOUD PROFILES'" />
+            <Text class="font-bold text-[14px]" :style="theme().text" :text="localProfiles().length + ' detected on Mac'" />
           </View>
-          <View class="flex-1 flex-col gap-[4px] p-[12px] border rounded-[10px]" style="border-color: separator; background-color: controlBackground">
-            <Text class="font-semibold text-[10px]" style="color: secondaryLabel" :text="'CONNECTED HQ APPS'" />
-            <Text class="font-bold text-[14px]" style="color: label" :text="hqConnections().filter(h => h.connected).length + ' linked'" />
-          </View>
-        </View>
-
-        <View class="flex-col gap-[6px]">
-          <Text class="font-semibold text-[11px]" style="color: secondaryLabel" :text="'DETECTED LOCAL CLOUD CREDENTIALS (READ-ONLY)'" />
-          <View :if="localProfiles().length === 0" class="p-[12px] border rounded-[10px]" style="border-color: separator; background-color: controlBackground">
-            <Text class="text-[12px]" style="color: secondaryLabel" :text="'Run refresh or open Settings > Local Discovery to inspect ~/.aws, gcloud, and hcloud profiles.'" />
-          </View>
-          <View :for="lp in localProfiles()" :key="lp.provider + lp.label" class="flex-row items-center justify-between p-[10px] border rounded-[9px]" style="border-color: separator; background-color: controlBackground">
-            <Text class="font-semibold text-[12px]" style="color: label" :text="lp.provider.toUpperCase() + ' · ' + lp.label" />
-            <Text class="text-[11px]" style="color: secondaryLabel" :text="lp.source" />
+          <View class="flex-1 flex-col gap-[4px] p-[12px] border rounded-[10px]" :style="theme().card">
+            <Text class="font-semibold text-[10px]" :style="theme().secondary" :text="'CONNECTED HQ APPS'" />
+            <Text class="font-bold text-[14px]" :style="theme().text" :text="hqConnections().filter(h => h.connected).length + ' linked'" />
           </View>
         </View>
 
         <View class="flex-col gap-[6px]">
-          <Text class="font-semibold text-[11px]" style="color: secondaryLabel" :text="'HQ SUITE APPS'" />
-          <View :for="hq in hqConnections()" :key="hq.slug" class="flex-row items-center justify-between p-[10px] border rounded-[9px]" style="border-color: separator; background-color: controlBackground">
+          <Text class="font-semibold text-[11px]" :style="theme().secondary" :text="'DETECTED LOCAL CLOUD CREDENTIALS (READ-ONLY)'" />
+          <View :if="localProfiles().length === 0" class="p-[12px] border rounded-[10px]" :style="theme().card">
+            <Text class="text-[12px]" :style="theme().secondary" :text="'Run refresh or open Settings > Local Discovery to inspect ~/.aws, gcloud, and hcloud profiles.'" />
+          </View>
+          <View :for="lp in localProfiles()" :key="lp.provider + lp.label" class="flex-row items-center justify-between p-[10px] border rounded-[9px]" :style="theme().card">
+            <Text class="font-semibold text-[12px]" :style="theme().text" :text="lp.provider.toUpperCase() + ' · ' + lp.label" />
+            <Text class="text-[11px]" :style="theme().secondary" :text="lp.source" />
+          </View>
+        </View>
+
+        <View class="flex-col gap-[6px]">
+          <Text class="font-semibold text-[11px]" :style="theme().secondary" :text="'HQ SUITE APPS'" />
+          <View :for="hq in hqConnections()" :key="hq.slug" class="flex-row items-center justify-between p-[10px] border rounded-[9px]" :style="theme().card">
             <View class="flex-col">
-              <Text class="font-semibold text-[12px]" style="color: label" :text="hq.name" />
-              <Text class="text-[11px]" style="color: secondaryLabel" :text="hq.connected ? 'Connected' : 'Available for 1-click setup'" />
+              <Text class="font-semibold text-[12px]" :style="theme().text" :text="hq.name" />
+              <Text class="text-[11px]" :style="theme().secondary" :text="hq.connected ? 'Connected' : 'Available for 1-click setup'" />
             </View>
-            <Pressable class="px-[9px] py-[4px] border rounded-[6px]" style="border-color: separator" @click="openExternalUrl(hq.url || ((activeProfile()?.url || DEFAULT_INFRAHQ_URL) + '/dashboard/integrations'))">
-              <Text class="font-medium text-[11px]" style="color: label" :text="'Open'" />
+            <Pressable class="px-[9px] py-[4px] border rounded-[6px]" :style="theme().line" @click="openExternalUrl(hq.url || ((activeProfile()?.url || DEFAULT_INFRAHQ_URL) + '/dashboard/integrations'))">
+              <Text class="font-medium text-[11px]" :style="theme().text" :text="'Open'" />
             </Pressable>
           </View>
         </View>
