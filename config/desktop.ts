@@ -29,7 +29,7 @@ const config: DesktopConfig = {
           agent: {
             entry: 'app/Desktop/NativeAgent.ts',
             appRoutes: false,
-            port: 47906,
+            port: 47907,
           },
         }),
     urlSchemes: ['infrahq'],

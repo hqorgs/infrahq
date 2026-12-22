@@ -596,7 +596,7 @@ onMount(() => {
           <Pressable class="flex-1 flex-col gap-[6px] p-[18px] border rounded-[18px]" :style="theme().card" @click="activeSection.set('deployments')">
             <Text class="font-semibold text-[12px]" :style="theme().secondary" :text="'LATEST DEPLOYMENT'" />
             <Text class="font-bold text-[18px]" :style="theme().text" :numberOfLines="1" :text="selectedDeploy()?.commitMessage || 'Ready to deploy'" />
-            <Text class="text-[11px]" :style="theme().secondary" :text="(selectedDeploy()?.commitSha || '') + ' · ' + (selectedDeploy()?.previewUrl || '')" />
+            <Text class="text-[11px]" :style="theme().secondary" :text="[selectedDeploy()?.commitSha, selectedDeploy()?.previewUrl].filter(Boolean).join(' · ') || 'No deployments yet'" />
           </Pressable>
           <Pressable class="flex-1 flex-col gap-[6px] p-[18px] border rounded-[18px]" :style="theme().card" @click="activeSection.set('spend')">
             <Text class="font-semibold text-[12px]" :style="theme().secondary" :text="'PROJECTED BILL & SAVINGS'" />
