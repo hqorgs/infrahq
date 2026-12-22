@@ -1,16 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 34" width="40" height="34">
-  <defs>
-    <linearGradient id="glass" x2="0" y2="1">
-      <stop stop-color="#61656a"/>
-      <stop offset=".48" stop-color="#303336"/>
-      <stop offset="1" stop-color="#242628"/>
-    </linearGradient>
-    <linearGradient id="bevel" x2="0" y2="1">
-      <stop stop-color="#fff" stop-opacity=".25"/>
-      <stop offset=".65" stop-color="#fff" stop-opacity=".08"/>
-    </linearGradient>
-  </defs>
-  <rect x="2" y="2" width="36" height="30" rx="8.5" fill="url(#glass)" stroke="#000" stroke-opacity=".24"/>
-  <rect x="2.5" y="2.5" width="35" height="29" rx="8" fill="none" stroke="url(#bevel)"/>
-  <path d="M13 24v-6 M20 24V11 M27 24v-9 M10 24h20" fill="none" stroke="#7bea84" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 34" width="40" height="34"><defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="#8e9297"/><stop offset=".48" stop-color="#71747a"/><stop offset="1" stop-color="#61646a"/></linearGradient><linearGradient id="b" x2="0" y2="1"><stop stop-color="#fff" stop-opacity="0.4"/><stop offset=".7" stop-color="#fff" stop-opacity="0.12"/></linearGradient></defs><rect x="2" y="2" width="36" height="30" rx="8.5" fill="url(#g)" stroke="#000" stroke-opacity="0.2"/><rect x="2.6" y="2.6" width="34.8" height="28.8" rx="8" fill="none" stroke="url(#b)"/><path d="M13 24v-6 M20 24V11 M27 24v-9 M10 24h20" fill="none" stroke="#6cb1f9" stroke-opacity="1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>

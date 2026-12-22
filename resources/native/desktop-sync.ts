@@ -135,9 +135,10 @@ export function openNativeSettingsWindow(pane?: string): boolean {
         route: 'Settings',
         title: 'InfraHQ Settings',
         titlebarStyle: 'transparent',
-        width: 780,
+        trafficLights: [18, 18],
+        width: 900,
         height: 540,
-        minWidth: 660,
+        minWidth: 800,
         minHeight: 460,
         ...(pane ? { params: { pane } } : {}),
       })
