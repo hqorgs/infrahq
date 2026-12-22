@@ -27,6 +27,7 @@ import {
   getPreferredTerminal,
   onDesktopCommand,
   onDesktopMessage,
+  onDesktopCommandKey,
   onDesktopScheme,
   openExternalUrl,
   openNativeSettingsWindow,
@@ -35,6 +36,7 @@ import {
 import { desktopTheme, selectedTheme } from './appearance'
 
 const scheme = state(desktopScheme())
+const commandHeld = state(false)
 const lightThemeId = state(selectedTheme('light'))
 const darkThemeId = state(selectedTheme('dark'))
 const theme = derived(() => {
@@ -367,6 +369,7 @@ onMount(() => {
       activeSection.set('ops')
   })
 
+  const stopModifiers = onDesktopCommandKey(held => commandHeld.set(held))
   const stopScheme = onDesktopScheme((next) => {
     scheme.set(next)
     lightThemeId.set(selectedTheme('light'))
@@ -389,6 +392,7 @@ onMount(() => {
 
   void refreshAll()
   return () => {
+    stopModifiers()
     stopScheme()
     stopCmd()
     stopMsg()
@@ -413,7 +417,7 @@ onMount(() => {
               <Icon symbol="server.rack" class="h-[11px] w-[11px]" :style="theme().link" />
             </View>
             <Text class="flex-1 font-semibold text-[12px]" :style="theme().text" :numberOfLines="1" :text="activeProfile()?.name || 'InfraHQ'" />
-            <Text class="font-medium text-[10px]" :style="theme().caption" :text="'⌘K'" />
+            <Text :if="commandHeld()" class="font-medium text-[10px]" :style="theme().caption" :text="'⌘K'" />
           </Pressable>
         </View>
 
@@ -425,7 +429,7 @@ onMount(() => {
         >
           <Image testID="sidebar-icon-overview" source="bundle://sidebar/overview.svg" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
           <DesktopSidebarLabel :style="activeSection() === 'overview' ? theme().text : theme().sidebarText" :text="'Overview'" />
-          <Text class="text-[10px]" :style="theme().caption" :text="'⌘1'" />
+          <Text :if="commandHeld()" class="text-[10px]" :style="theme().caption" :text="'⌘1'" />
         </DesktopSidebarItem>
 
         <View class="mx-[4px] my-[10px] h-[1px]" :style="theme().track" />
@@ -435,25 +439,25 @@ onMount(() => {
           <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'deployments' ? theme().selection : theme().plain" @click="activeSection.set('deployments')">
             <Image testID="sidebar-icon-deployments" source="bundle://sidebar/deployments.svg" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
             <DesktopSidebarLabel :style="activeSection() === 'deployments' ? theme().text : theme().sidebarText" :text="'Deployments'" />
-            <Text class="text-[10px]" :style="theme().caption" :text="'⌘2'" />
+            <Text :if="commandHeld()" class="text-[10px]" :style="theme().caption" :text="'⌘2'" />
           </DesktopSidebarItem>
 
           <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'servers' ? theme().selection : theme().plain" @click="activeSection.set('servers')">
             <Image testID="sidebar-icon-servers" source="bundle://sidebar/servers.svg" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
             <DesktopSidebarLabel :style="activeSection() === 'servers' ? theme().text : theme().sidebarText" :text="'Servers'" />
-            <Text class="text-[10px]" :style="theme().caption" :text="'⌘3'" />
+            <Text :if="commandHeld()" class="text-[10px]" :style="theme().caption" :text="'⌘3'" />
           </DesktopSidebarItem>
 
           <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'fleet' ? theme().selection : theme().plain" @click="activeSection.set('fleet')">
             <Image testID="sidebar-icon-fleet" source="bundle://sidebar/fleet.svg" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
             <DesktopSidebarLabel :style="activeSection() === 'fleet' ? theme().text : theme().sidebarText" :text="'Fleet'" />
-            <Text class="text-[10px]" :style="theme().caption" :text="'⌘4'" />
+            <Text :if="commandHeld()" class="text-[10px]" :style="theme().caption" :text="'⌘4'" />
           </DesktopSidebarItem>
 
           <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'spend' ? theme().selection : theme().plain" @click="activeSection.set('spend')">
             <Image testID="sidebar-icon-spend" source="bundle://sidebar/spend.svg" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
             <DesktopSidebarLabel :style="activeSection() === 'spend' ? theme().text : theme().sidebarText" :text="'Spend'" />
-            <Text class="text-[10px]" :style="theme().caption" :text="'⌘5'" />
+            <Text :if="commandHeld()" class="text-[10px]" :style="theme().caption" :text="'⌘5'" />
           </DesktopSidebarItem>
 
           <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'posture' ? theme().selection : theme().plain" @click="activeSection.set('posture')">
@@ -467,7 +471,7 @@ onMount(() => {
           <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'ops' ? theme().selection : theme().plain" @click="activeSection.set('ops')">
             <Image testID="sidebar-icon-ops" source="bundle://sidebar/ops.svg" class="shrink-0 h-[17px] w-[20px] rounded-[5px]" :style="theme().sidebarIcon" :accessibilityHidden="true" />
             <DesktopSidebarLabel :style="activeSection() === 'ops' ? theme().text : theme().sidebarText" :text="'Ops'" />
-            <Text class="text-[10px]" :style="theme().caption" :text="'⌘7'" />
+            <Text :if="commandHeld()" class="text-[10px]" :style="theme().caption" :text="'⌘7'" />
           </DesktopSidebarItem>
         </DesktopSidebarList>
       </View>
@@ -478,7 +482,7 @@ onMount(() => {
           <Icon symbol="gearshape.fill" class="h-[14px] w-[14px]" :style="theme().sidebarText" />
           <DesktopSidebarLabel :style="theme().sidebarText" :text="'Settings'" />
           <View :if="hasPendingUpdate()" class="h-[7px] w-[7px] rounded-full" :style="theme().dotWarning" />
-          <Text class="text-[10px]" :style="theme().caption" :text="'⌘,'" />
+          <Text :if="commandHeld()" class="text-[10px]" :style="theme().caption" :text="'⌘,'" />
         </DesktopSidebarItem>
 
         <View class="mx-[4px] h-[1px]" :style="theme().track" />
@@ -502,7 +506,7 @@ onMount(() => {
 
   <!-- MODE A: Rex Floating Overview Pane -->
   <DesktopPane :if="activeSection() === 'overview'" testID="workspace-overview" :style="theme().pane">
-    <View class="flex-row items-center justify-between px-[24px] h-[48px] border-b shrink-0" :style="{ borderColor: theme().hairline }">
+    <View class="flex-row items-center justify-between px-[24px] h-[48px] border-b shrink-0" :style="{ borderColor: theme().strokeSubtle }">
       <Text class="font-medium text-[12px]" :style="theme().secondary" :text="syncedAt() ? ('Synced ' + syncedAt()) : 'InfraHQ'" />
       <Text class="font-semibold text-[13px]" :style="theme().text" :text="'Overview'" />
       <View class="flex-row gap-[8px] items-center">

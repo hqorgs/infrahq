@@ -408,3 +408,16 @@ export function onDesktopScheme(handler: (scheme: 'light' | 'dark') => void): ()
   catch {}
   return () => {}
 }
+
+export function onDesktopCommandKey(handler: (held: boolean) => void): () => void {
+  try {
+    const register = craftHandle()?.desktop?.onModifiers
+    if (typeof register === 'function') {
+      const stop = register((keys: { command?: boolean }) => handler(Boolean(keys?.command)))
+      if (typeof stop === 'function')
+        return stop
+    }
+  }
+  catch {}
+  return () => {}
+}
