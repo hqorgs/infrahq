@@ -1,5 +1,5 @@
 import type { DesktopScheme, DesktopSidebarIconMode } from '@stacksjs/stx/native/desktop'
-import { createDesktopAppearance } from '@stacksjs/stx/native/desktop'
+import { createDesktopAppearance, sidebarIconColor } from '@stacksjs/stx/native/desktop'
 import { notifyOtherWindows, readCraftStorage, writeCraftStorage } from '../desktop-sync'
 
 export type Scheme = DesktopScheme
@@ -46,4 +46,20 @@ export function sidebarIcon(
   return path
     ? appearance.sidebarIconUri(path, scheme, themeId, { mode, active })
     : `bundle://sidebar/${id}.svg`
+}
+
+export function sidebarIconPath(id: string): string {
+  return SIDEBAR_ICON_PATHS[id] ?? ''
+}
+
+export function sidebarIconStroke(
+  scheme: DesktopScheme,
+  themeId: string,
+  mode?: DesktopSidebarIconMode,
+): string {
+  return sidebarIconColor(appearance.paletteFor(scheme, themeId), mode ?? appearance.selectedSidebarIconMode())
+}
+
+export function sidebarIconTile(scheme: DesktopScheme): string {
+  return scheme === 'dark' ? '#282b30' : '#656970'
 }
