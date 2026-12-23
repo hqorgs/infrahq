@@ -1,4 +1,6 @@
 <script client>
+import type { LaunchSplashFrame, LaunchSplashPhase } from '@stacksjs/stx/native/desktop'
+import { computeLaunchSplashVisuals, playLaunchSplash, takeLaunchSplash } from '@stacksjs/stx/native/desktop'
 import type {
   InfraWorkspaceProfile,
   NativeAlertItem,
@@ -309,6 +311,47 @@ function chooseWorkspace(id: string): void {
   void refreshAll()
 }
 
+
+const _initialLaunchSplash = takeLaunchSplash()
+const _splashPhase = state<LaunchSplashPhase>(_initialLaunchSplash ? 'full' : 'done')
+const _splashCollapse = state(_initialLaunchSplash ? 0 : 1)
+const _splashOpacity = state(_initialLaunchSplash ? 1 : 0)
+const _splashExit = state(_initialLaunchSplash ? 0 : 1)
+const _splashGlyphs = [
+  { char: "I", base: [251, 251, 252] as const, muted: [93, 99, 121] as const, x: 0, cx: 5.23 },
+  { char: "n", base: [251, 251, 252] as const, muted: [93, 99, 121] as const, x: 10.5, cx: 21.66 },
+  { char: "f", base: [251, 251, 252] as const, muted: [93, 99, 121] as const, x: 32.9, cx: 39.67 },
+  { char: "r", base: [251, 251, 252] as const, muted: [93, 99, 121] as const, x: 46.5, cx: 53.3 },
+  { char: "a", base: [251, 251, 252] as const, muted: [93, 99, 121] as const, x: 60.1, cx: 70.65 },
+  { char: "H", base: [96, 165, 250] as const, muted: [41, 71, 120] as const, x: 81.2, cx: 95.43 },
+  { char: "Q", base: [96, 165, 250] as const, muted: [41, 71, 120] as const, x: 109.7, cx: 124.68 },
+] as const
+const splash = derived(() => computeLaunchSplashVisuals({
+  phase: _splashPhase(),
+  collapse: _splashCollapse(),
+  opacity: _splashOpacity(),
+  exit: _splashExit(),
+  scheme: scheme(),
+  backgroundHex: theme().backgroundHex || '#121214',
+  cursorHex: theme().cursorHex,
+  darkStartRgb: [14, 24, 56],
+  lightStartRgb: [14, 24, 56],
+  glyphs: _splashGlyphs,
+  stageWidth: 248,
+}))
+const dashboardShellStyle = derived(() => splash().dashboardStyle(theme().canvas))
+onMount(() => {
+  if (_splashPhase() === 'done')
+    return
+  return playLaunchSplash((frame: LaunchSplashFrame) => {
+    batch(() => {
+      _splashPhase.set(frame.phase)
+      _splashCollapse.set(frame.collapse)
+      _splashOpacity.set(frame.opacity)
+      _splashExit.set(frame.exit)
+    })
+  })
+})
 onMount(() => {
   setNativeAppMenus([
     {
@@ -403,7 +446,7 @@ onMount(() => {
 </script>
 
 <DesktopWindow testID="infrahq-desktop-main">
-  <DesktopLayout :style="theme().canvas">
+  <DesktopLayout :style="dashboardShellStyle()">
     <!-- 224px Rex Translucent Sidebar -->
     <DesktopSidebar class="w-[224px] justify-between pb-[14px] pt-[46px] px-[12px]">
       <View class="flex-col">
@@ -858,4 +901,5 @@ onMount(() => {
   <View :if="toastText() !== ''" class="absolute bottom-[16px] right-[20px] z-40 px-[14px] py-[8px] border rounded-[10px]" :style="theme().successTint">
     <Text class="font-medium text-[12px]" :style="theme().good" :text="toastText()" />
   </View>
+  <NativeLaunchSplash :splash="splash()" baseBgClass="bg-[#0e1838]" :stageWidth="248" :wordmarkWidth="162" />
 </DesktopWindow>
