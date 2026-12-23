@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { buildSafeRemoteConnectCommand, buildTerminalLaunchPlan, guardDesktopRequest, type SupportedTerminal } from './Agent'
+import { buildSafeRemoteConnectCommand, buildTerminalLaunchPlan, guardDesktopRequest, type SupportedTerminal } from './terminal-helpers'
 import { detectLocalCapabilities, discoverLocalCloudProfiles, discoverLocalStacksProjects } from './local-discovery'
 
 export interface ParsedDeepLink {
