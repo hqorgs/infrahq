@@ -620,9 +620,12 @@ onMount(() => {
               <Text class="font-semibold text-[11px]" :style="theme().text" :text="'Triage All'" />
             </Pressable>
           </View>
-          <View :if="loading() && alerts().length === 0" class="flex-col gap-[8px]">
-            <View class="h-[46px] rounded-[10px]" :style="theme().track" />
-            <View class="h-[46px] rounded-[10px]" :style="theme().track" />
+          <View :if="!loading() && alerts().length === 0" class="flex-row items-center gap-[8px] px-[12px] py-[14px] rounded-[10px]" :style="theme().track">
+            <Icon symbol="checkmark.shield" class="h-[14px] w-[14px]" :style="theme().good" />
+            <Text class="text-[12px]" :style="theme().secondary" :text="'No active alerts. All discovered cloud resources look healthy.'" />
+          </View>
+          <View :if="loading() && alerts().length === 0" class="flex-row items-center gap-[8px] px-[12px] py-[14px] rounded-[10px]" :style="theme().track">
+            <Text class="text-[12px]" :style="theme().secondary" :text="'Checking alerts and local cloud profiles…'" />
           </View>
           <View :for="a in alerts()" :key="a.id" class="flex-row items-center justify-between p-[10px] rounded-[10px]" :style="theme().track">
             <View class="flex-1 flex-col pr-[10px]">
