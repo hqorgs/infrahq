@@ -1,6 +1,36 @@
 <script client>
 import type { InfraWorkspaceProfile, PreferredEditor } from '../infra-client'
 import {
+  DEFAULT_INFRAHQ_URL,
+  getBiometricsEnabled,
+  getPreferredEditor,
+  getSelfTelemetryEnabled,
+  infraFetch,
+  loadWorkspaceProfiles,
+  readEventText,
+  saveWorkspaceProfiles,
+  setBiometricsEnabled,
+  setPreferredEditor,
+  setSelfTelemetryEnabled,
+} from '../infra-client'
+import {
+  desktopScheme,
+  getAppVersionLabel,
+  getDisplayCurrency,
+  getInitialWindowParam,
+  getLaunchAtLogin,
+  getPreferredTerminal,
+  getRefreshIntervalSec,
+  notifyOtherWindows,
+  onDesktopMessage,
+  onDesktopScheme,
+  openExternalUrl,
+  setDisplayCurrency,
+  setLaunchAtLogin,
+  setPreferredTerminal,
+  setRefreshIntervalSec,
+} from '../desktop-sync'
+import {
   desktopTheme,
   interfaceOptions,
   selectedAppearanceMode,
