@@ -219,7 +219,7 @@ async function refreshAll(): Promise<void> {
       const disc = await discRes.json()
       localProfiles.set(disc.data || [])
     }
-    syncedAt.set(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))
+    syncedAt.set("just now")
   }
   catch {
     // retain previous snapshot offline

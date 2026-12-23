@@ -266,7 +266,8 @@ onMount(() => {
   </template>
 
   <SettingsPane id="workspaces" title="Workspaces" :active="true" keywords="workspaces switch">
-    <SettingsPaneHeader symbol="server.rack" tone="orange" title="InfraHQ Workspaces" description="Switch between hosted InfraHQ workspaces and local self-hosted control planes." />
+    <SettingsPaneHeader
+      appIcon="bundle://AppIcon" symbol="server.rack" tone="orange" title="InfraHQ Workspaces" description="Switch between hosted InfraHQ workspaces and local self-hosted control planes." />
     <SettingsGroup header="Saved Workspaces">
       <SettingsRow :for="p in profiles()" :key="p.id" :label="p.name" :description="p.url + ' · ' + p.source" setting="workspace-item">
         <Pressable class="items-center justify-center py-[4px] w-[68px] border rounded-[6px]" :style="activePillStyle(p.id === activeId())" @click="activeId.set(p.id); saveWorkspaceProfiles(profiles(), p.id); notifyOtherWindows({ type: 'ihq:sync' })">
