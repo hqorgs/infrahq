@@ -1,39 +1,28 @@
 <script client>
 import type { InfraWorkspaceProfile, PreferredEditor } from '../infra-client'
 import {
-  DEFAULT_INFRAHQ_URL,
-  getBiometricsEnabled,
-  getPreferredEditor,
-  getSelfTelemetryEnabled,
-  infraFetch,
-  loadWorkspaceProfiles,
-  readEventText,
-  saveWorkspaceProfiles,
-  setBiometricsEnabled,
-  setPreferredEditor,
-  setSelfTelemetryEnabled,
-} from '../infra-client'
-import {
-  desktopScheme,
-  getAppVersionLabel,
-  getDisplayCurrency,
-  getInitialWindowParam,
-  getLaunchAtLogin,
-  getPreferredTerminal,
-  getRefreshIntervalSec,
-  notifyOtherWindows,
-  onDesktopMessage,
-  onDesktopScheme,
-  openExternalUrl,
-  setDisplayCurrency,
-  setLaunchAtLogin,
-  setPreferredTerminal,
-  setRefreshIntervalSec,
-} from '../desktop-sync'
-import { desktopTheme, selectedTheme, selectedSidebarIconMode,
+  desktopTheme,
+  interfaceOptions,
+  selectedAppearanceMode,
+  selectedCompactSidebar,
+  selectedExtendedPalette,
+  selectedShortcutHintMode,
+  selectedSidebarIconMode,
+  selectedSidebarPosition,
+  selectedTheme,
+  selectedTintWindow,
+  selectAppearanceMode,
+  selectCompactSidebar,
+  selectExtendedPalette,
+  selectShortcutHintMode,
   selectSidebarIconMode,
+  selectSidebarPosition,
   selectTheme,
-  sidebarIconModeOptions, themeOptions } from './appearance'
+  selectTintWindow,
+  sidebarIconModeOptions,
+  themeOptions,
+  themeSwatches,
+} from './appearance'
 
 const scheme = state(desktopScheme())
 const lightThemeId = state(selectedTheme('light'))
@@ -42,6 +31,14 @@ const lightThemes = themeOptions('light')
 const darkThemes = themeOptions('dark')
 const iconMode = state(selectedSidebarIconMode())
 const iconModeOptions = sidebarIconModeOptions
+const lightSwatches = themeSwatches('light')
+const darkSwatches = themeSwatches('dark')
+const appearanceMode = state(selectedAppearanceMode())
+const extendedPalette = state(selectedExtendedPalette())
+const shortcutHintMode = state(selectedShortcutHintMode())
+const tintWindow = state(selectedTintWindow())
+const compactSidebar = state(selectedCompactSidebar())
+const sidebarPosition = state(selectedSidebarPosition())
 const theme = derived(() => {
   const s = scheme()
   return desktopTheme(s, s === 'dark' ? darkThemeId() : lightThemeId())
@@ -233,6 +230,8 @@ onMount(() => {
     </SettingsSidebarGroup>
     <SettingsSidebarGroup>
       <SettingsSidebarItem id="general" label="General" symbol="gearshape.fill" tone="grey" keywords="currency eur usd refresh login updates" />
+      <SettingsSidebarItem id="interface" label="Interface" symbol="sidebar.left" tone="blue" keywords="appearance mode sidebar icons tint compact hints position rex" />
+      <SettingsSidebarItem id="themes" label="Themes" symbol="paintpalette.fill" tone="pink" keywords="theme palette colors light dark swatch rex" />
     </SettingsSidebarGroup>
   </template>
 
@@ -360,6 +359,157 @@ onMount(() => {
         <Pressable class="items-center justify-center py-[4px] w-[68px] border rounded-[6px]" :style="activePillStyle(selfTelemetryEnabled())" @click="toggleTelemetry()">
           <Text class="font-medium text-[11px]" :style="activePillTextStyle(selfTelemetryEnabled())" :text="selfTelemetryEnabled() ? 'Active' : 'Enable'" />
         </Pressable>
+      </SettingsRow>
+    </SettingsGroup>
+  </SettingsPane>
+
+  <SettingsPane id="interface" title="Interface" keywords="appearance system light dark sidebar icons green monochrome compact tint hints position">
+    <SettingsPaneHeader
+      symbol="sidebar.left"
+      tone="blue"
+      title="Interface"
+      description="Customize appearance mode, sidebar icons, vibrancy tinting, density, and shortcut hints."
+    />
+    <SettingsGroup header="Appearance">
+      <SettingsRow label="Appearance mode" description="Follow macOS or pin InfraHQ to Light or Dark mode." symbol="circle.lefthalf.filled" setting="appearance-mode" keywords="system light dark mode">
+        <View class="flex-row gap-[4px] items-center">
+          <Pressable
+            :for="opt in interfaceOptions.appearanceModes"
+            :key="opt.value"
+            :testID="'appearance-' + opt.value"
+            class="items-center justify-center px-[10px] h-[26px] border rounded-[6px]"
+            :style="appearanceMode() === opt.value ? theme().primary : theme().button"
+            @click="appearanceMode.set(selectAppearanceMode(opt.value))"
+          >
+            <Text class="h-[14px] font-medium text-[11px] text-center" :style="appearanceMode() === opt.value ? theme().onPrimary : theme().text" :text="opt.label" />
+          </Pressable>
+        </View>
+      </SettingsRow>
+      <SettingsRow label="Sidebar icons" description="Match the active theme, use Classic Rex Green, or switch to Monochrome." symbol="square.grid.2x2" tone="grey" setting="sidebar-icon-mode" keywords="icons color green monochrome rex theme sidebar">
+        <Picker testID="sidebar-icon-mode" accessibilityLabel="Sidebar icons" class="h-[26px] w-[180px]" :options="iconModeOptions" :value="iconMode()" @change="iconMode.set(selectSidebarIconMode(readEventText($event)))" />
+      </SettingsRow>
+      <SettingsRow label="Tint window background" description="Harmonize the sidebar and workspace glass with the active Rex palette." symbol="drop.fill" setting="tint-window" keywords="tint vibrancy glass background">
+        <Switch variant="mac" :checked="tintWindow()" @change="tintWindow.set(selectTintWindow($event))" />
+      </SettingsRow>
+    </SettingsGroup>
+    <SettingsGroup header="Sidebar & Shortcuts">
+      <SettingsRow label="Sidebar position" symbol="rectangle.split.2x1" setting="sidebar-position" keywords="left right sidebar position">
+        <View class="flex-row gap-[4px] items-center">
+          <Pressable
+            :for="pos in interfaceOptions.sidebarPositions"
+            :key="pos.value"
+            :testID="'sidebar-pos-' + pos.value"
+            class="items-center justify-center px-[10px] h-[26px] border rounded-[6px]"
+            :style="sidebarPosition() === pos.value ? theme().primary : theme().button"
+            @click="sidebarPosition.set(selectSidebarPosition(pos.value))"
+          >
+            <Text class="h-[14px] font-medium text-[11px] text-center" :style="sidebarPosition() === pos.value ? theme().onPrimary : theme().text" :text="pos.label" />
+          </Pressable>
+        </View>
+      </SettingsRow>
+      <SettingsRow label="Compact sidebar rows" description="Tighter row height for fitting more navigation items." symbol="list.bullet" setting="compact-sidebar" keywords="compact density row height">
+        <Switch variant="mac" :checked="compactSidebar()" @change="compactSidebar.set(selectCompactSidebar($event))" />
+      </SettingsRow>
+      <SettingsRow label="Show shortcut hints" description="Display ⌘ badges beside sidebar items." symbol="command" setting="shortcut-hints" keywords="shortcut hints command key">
+        <Picker testID="shortcut-hint-mode" accessibilityLabel="Show shortcut hints" class="h-[26px] w-[180px]" :options="interfaceOptions.shortcutHintModes" :value="shortcutHintMode()" @change="shortcutHintMode.set(selectShortcutHintMode(readEventText($event)))" />
+      </SettingsRow>
+    </SettingsGroup>
+  </SettingsPane>
+
+  <SettingsPane id="themes" title="Themes" keywords="themes palette colors light dark swatch rex">
+    <SettingsGroup :header="scheme() === 'light' ? 'Light Mode — Active' : 'Light Mode'" footer="Choose any of the 14 Rex light palettes. InfraHQ opens with Alpine Milk.">
+      <View class="flex-col gap-[10px] p-[12px]">
+        <ScrollView horizontal class="pb-[4px]">
+          <View class="flex-row gap-[10px] items-start">
+            <Pressable
+              :for="sw in lightSwatches"
+              :key="sw.id"
+              :testID="'swatch-' + sw.id"
+              class="flex-col items-center gap-[5px] w-[108px]"
+              @click="lightId.set(selectTheme('light', sw.id))"
+            >
+              <View
+                class="flex-col justify-between p-[8px] h-[64px] w-[104px] rounded-[11px]"
+                :style="{
+                  backgroundColor: sw.backgroundHex,
+                  borderColor: lightId() === sw.id ? sw.accentSolid : theme().strokeSubtle,
+                  borderWidth: lightId() === sw.id ? 2.5 : 1,
+                }"
+              >
+                <View class="flex-row items-center justify-between">
+                  <Text class="font-bold text-[15px]" :style="{ color: sw.foregroundHex }" :text="'Aa'" />
+                  <View class="flex-row items-center gap-[4px]">
+                    <View class="px-[5px] py-[2px] rounded-[4px]" :style="{ backgroundColor: sw.selectionHex }">
+                      <Text class="font-semibold text-[9px]" :style="{ color: sw.selectionTextHex }" :text="'~/'" />
+                    </View>
+                    <View class="h-[16px] w-[9px] rounded-[2px]" :style="{ backgroundColor: sw.cursorHex }" />
+                  </View>
+                </View>
+                <View class="flex-row items-center gap-[2px]">
+                  <View :for="(dot, di) in sw.ansi" :key="di" class="h-[9px] w-[9px] rounded-full" :style="{ backgroundColor: dot }" />
+                </View>
+              </View>
+              <Text
+                class="text-[11px] text-center"
+                :class="lightId() === sw.id ? 'font-semibold' : ''"
+                :style="lightId() === sw.id ? theme().text : theme().secondary"
+                :numberOfLines="1"
+                :text="sw.isDefault ? (sw.name + ' ★') : sw.name"
+              />
+            </Pressable>
+          </View>
+        </ScrollView>
+      </View>
+      <SettingsRow label="Use extended theme palette" description="Apply accent and surface tokens across every panel and chart." setting="extended-palette-light" keywords="extended palette tokens">
+        <Switch variant="mac" :checked="extendedPalette()" @change="extendedPalette.set(selectExtendedPalette($event))" />
+      </SettingsRow>
+    </SettingsGroup>
+
+    <SettingsGroup :header="scheme() === 'dark' ? 'Dark Mode — Active' : 'Dark Mode'" footer="Choose any of the 27 Rex dark palettes. InfraHQ opens with Cobalt Foundry.">
+      <View class="flex-col gap-[10px] p-[12px]">
+        <ScrollView horizontal class="pb-[4px]">
+          <View class="flex-row gap-[10px] items-start">
+            <Pressable
+              :for="sw in darkSwatches"
+              :key="sw.id"
+              :testID="'swatch-' + sw.id"
+              class="flex-col items-center gap-[5px] w-[108px]"
+              @click="darkId.set(selectTheme('dark', sw.id))"
+            >
+              <View
+                class="flex-col justify-between p-[8px] h-[64px] w-[104px] rounded-[11px]"
+                :style="{
+                  backgroundColor: sw.backgroundHex,
+                  borderColor: darkId() === sw.id ? sw.accentSolid : theme().strokeSubtle,
+                  borderWidth: darkId() === sw.id ? 2.5 : 1,
+                }"
+              >
+                <View class="flex-row items-center justify-between">
+                  <Text class="font-bold text-[15px]" :style="{ color: sw.foregroundHex }" :text="'Aa'" />
+                  <View class="flex-row items-center gap-[4px]">
+                    <View class="px-[5px] py-[2px] rounded-[4px]" :style="{ backgroundColor: sw.selectionHex }">
+                      <Text class="font-semibold text-[9px]" :style="{ color: sw.selectionTextHex }" :text="'~/'" />
+                    </View>
+                    <View class="h-[16px] w-[9px] rounded-[2px]" :style="{ backgroundColor: sw.cursorHex }" />
+                  </View>
+                </View>
+                <View class="flex-row items-center gap-[2px]">
+                  <View :for="(dot, di) in sw.ansi" :key="di" class="h-[9px] w-[9px] rounded-full" :style="{ backgroundColor: dot }" />
+                </View>
+              </View>
+              <Text
+                class="text-[11px] text-center"
+                :class="darkId() === sw.id ? 'font-semibold' : ''"
+                :style="darkId() === sw.id ? theme().text : theme().secondary"
+                :numberOfLines="1"
+                :text="sw.isDefault ? (sw.name + ' ★') : sw.name"
+              />
+            </Pressable>
+          </View>
+        </ScrollView>
+      </View>
+      <SettingsRow label="Use extended theme palette" description="Apply accent and surface tokens across every panel and chart." setting="extended-palette-dark" keywords="extended palette tokens">
+        <Switch variant="mac" :checked="extendedPalette()" @change="extendedPalette.set(selectExtendedPalette($event))" />
       </SettingsRow>
     </SettingsGroup>
   </SettingsPane>

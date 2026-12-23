@@ -33,7 +33,7 @@ import {
   openNativeSettingsWindow,
   setNativeAppMenus,
 } from '../desktop-sync'
-import { desktopTheme, selectedSidebarIconMode, selectedTheme, sidebarIconPath, sidebarIconStroke, sidebarIconTile } from './appearance'
+import { desktopTheme, selectedSidebarIconMode, selectedTheme, sidebarIconPath, sidebarIconStroke, sidebarIconFrameStyle, sidebarIconScreenStyle } from './appearance'
 
 const scheme = state(desktopScheme())
 const commandHeld = state(false)
@@ -429,12 +429,13 @@ onMount(() => {
           :style="activeSection() === 'overview' ? theme().selection : theme().plain"
           @click="activeSection.set('overview')"
         >
-          <svg testID="sidebar-icon-overview" viewBox="0 0 40 34" class="shrink-0 h-[17px] w-[20px]">
-  <rect :if="scheme() === 'light'" x="1.25" y="1.25" width="37.5" height="31.5" rx="9.25" fill="none" stroke="#ffffff" stroke-opacity="0.6" stroke-width="0.9" />
-  <rect x="2" y="2" width="36" height="30" rx="8.5" :fill="sidebarIconTile(scheme())" :fill-opacity="scheme() === 'dark' ? 0.82 : 0.9" stroke="#000000" :stroke-opacity="scheme() === 'dark' ? 0.45 : 0.24" stroke-width="0.85" />
-  <rect x="2.7" y="2.7" width="34.6" height="28.6" rx="7.9" fill="none" stroke="#ffffff" :stroke-opacity="scheme() === 'dark' ? 0.22 : 0.38" stroke-width="0.85" />
-  <path :d="sidebarIconPath('overview')" fill="none" :stroke="sidebarIconStroke(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode())" :stroke-opacity="activeSection() === 'overview' ? 1 : 0.92" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-</svg>
+          <View class="items-center justify-center shrink-0 h-[18px] w-[22px] rounded-[5px]" :style="sidebarIconFrameStyle(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode(), activeSection() === 'overview')">
+  <View class="items-center justify-center h-[14px] w-[18px] rounded-[3px]" :style="sidebarIconScreenStyle(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode(), activeSection() === 'overview')">
+    <svg testID="sidebar-icon-overview" viewBox="8 5 24 24" class="h-[11px] w-[11px]">
+      <path :d="sidebarIconPath('overview')" fill="none" :stroke="sidebarIconStroke(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode(), activeSection() === 'overview')" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  </View>
+</View>
           <DesktopSidebarLabel :style="activeSection() === 'overview' ? theme().text : theme().sidebarText" :text="'Overview'" />
           <Text :if="commandHeld()" class="text-[10px]" :style="theme().caption" :text="'⌘1'" />
         </DesktopSidebarItem>
@@ -444,56 +445,61 @@ onMount(() => {
         <!-- Primary Sections -->
         <DesktopSidebarList>
           <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'deployments' ? theme().selection : theme().plain" @click="activeSection.set('deployments')">
-            <svg testID="sidebar-icon-deployments" viewBox="0 0 40 34" class="shrink-0 h-[17px] w-[20px]">
-  <rect :if="scheme() === 'light'" x="1.25" y="1.25" width="37.5" height="31.5" rx="9.25" fill="none" stroke="#ffffff" stroke-opacity="0.6" stroke-width="0.9" />
-  <rect x="2" y="2" width="36" height="30" rx="8.5" :fill="sidebarIconTile(scheme())" :fill-opacity="scheme() === 'dark' ? 0.82 : 0.9" stroke="#000000" :stroke-opacity="scheme() === 'dark' ? 0.45 : 0.24" stroke-width="0.85" />
-  <rect x="2.7" y="2.7" width="34.6" height="28.6" rx="7.9" fill="none" stroke="#ffffff" :stroke-opacity="scheme() === 'dark' ? 0.22 : 0.38" stroke-width="0.85" />
-  <path :d="sidebarIconPath('deployments')" fill="none" :stroke="sidebarIconStroke(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode())" :stroke-opacity="activeSection() === 'deployments' ? 1 : 0.92" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-</svg>
+            <View class="items-center justify-center shrink-0 h-[18px] w-[22px] rounded-[5px]" :style="sidebarIconFrameStyle(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode(), activeSection() === 'deployments')">
+  <View class="items-center justify-center h-[14px] w-[18px] rounded-[3px]" :style="sidebarIconScreenStyle(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode(), activeSection() === 'deployments')">
+    <svg testID="sidebar-icon-deployments" viewBox="8 5 24 24" class="h-[11px] w-[11px]">
+      <path :d="sidebarIconPath('deployments')" fill="none" :stroke="sidebarIconStroke(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode(), activeSection() === 'deployments')" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  </View>
+</View>
             <DesktopSidebarLabel :style="activeSection() === 'deployments' ? theme().text : theme().sidebarText" :text="'Deployments'" />
             <Text :if="commandHeld()" class="text-[10px]" :style="theme().caption" :text="'⌘2'" />
           </DesktopSidebarItem>
 
           <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'servers' ? theme().selection : theme().plain" @click="activeSection.set('servers')">
-            <svg testID="sidebar-icon-servers" viewBox="0 0 40 34" class="shrink-0 h-[17px] w-[20px]">
-  <rect :if="scheme() === 'light'" x="1.25" y="1.25" width="37.5" height="31.5" rx="9.25" fill="none" stroke="#ffffff" stroke-opacity="0.6" stroke-width="0.9" />
-  <rect x="2" y="2" width="36" height="30" rx="8.5" :fill="sidebarIconTile(scheme())" :fill-opacity="scheme() === 'dark' ? 0.82 : 0.9" stroke="#000000" :stroke-opacity="scheme() === 'dark' ? 0.45 : 0.24" stroke-width="0.85" />
-  <rect x="2.7" y="2.7" width="34.6" height="28.6" rx="7.9" fill="none" stroke="#ffffff" :stroke-opacity="scheme() === 'dark' ? 0.22 : 0.38" stroke-width="0.85" />
-  <path :d="sidebarIconPath('servers')" fill="none" :stroke="sidebarIconStroke(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode())" :stroke-opacity="activeSection() === 'servers' ? 1 : 0.92" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-</svg>
+            <View class="items-center justify-center shrink-0 h-[18px] w-[22px] rounded-[5px]" :style="sidebarIconFrameStyle(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode(), activeSection() === 'servers')">
+  <View class="items-center justify-center h-[14px] w-[18px] rounded-[3px]" :style="sidebarIconScreenStyle(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode(), activeSection() === 'servers')">
+    <svg testID="sidebar-icon-servers" viewBox="8 5 24 24" class="h-[11px] w-[11px]">
+      <path :d="sidebarIconPath('servers')" fill="none" :stroke="sidebarIconStroke(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode(), activeSection() === 'servers')" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  </View>
+</View>
             <DesktopSidebarLabel :style="activeSection() === 'servers' ? theme().text : theme().sidebarText" :text="'Servers'" />
             <Text :if="commandHeld()" class="text-[10px]" :style="theme().caption" :text="'⌘3'" />
           </DesktopSidebarItem>
 
           <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'fleet' ? theme().selection : theme().plain" @click="activeSection.set('fleet')">
-            <svg testID="sidebar-icon-fleet" viewBox="0 0 40 34" class="shrink-0 h-[17px] w-[20px]">
-  <rect :if="scheme() === 'light'" x="1.25" y="1.25" width="37.5" height="31.5" rx="9.25" fill="none" stroke="#ffffff" stroke-opacity="0.6" stroke-width="0.9" />
-  <rect x="2" y="2" width="36" height="30" rx="8.5" :fill="sidebarIconTile(scheme())" :fill-opacity="scheme() === 'dark' ? 0.82 : 0.9" stroke="#000000" :stroke-opacity="scheme() === 'dark' ? 0.45 : 0.24" stroke-width="0.85" />
-  <rect x="2.7" y="2.7" width="34.6" height="28.6" rx="7.9" fill="none" stroke="#ffffff" :stroke-opacity="scheme() === 'dark' ? 0.22 : 0.38" stroke-width="0.85" />
-  <path :d="sidebarIconPath('fleet')" fill="none" :stroke="sidebarIconStroke(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode())" :stroke-opacity="activeSection() === 'fleet' ? 1 : 0.92" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-</svg>
+            <View class="items-center justify-center shrink-0 h-[18px] w-[22px] rounded-[5px]" :style="sidebarIconFrameStyle(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode(), activeSection() === 'fleet')">
+  <View class="items-center justify-center h-[14px] w-[18px] rounded-[3px]" :style="sidebarIconScreenStyle(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode(), activeSection() === 'fleet')">
+    <svg testID="sidebar-icon-fleet" viewBox="8 5 24 24" class="h-[11px] w-[11px]">
+      <path :d="sidebarIconPath('fleet')" fill="none" :stroke="sidebarIconStroke(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode(), activeSection() === 'fleet')" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  </View>
+</View>
             <DesktopSidebarLabel :style="activeSection() === 'fleet' ? theme().text : theme().sidebarText" :text="'Fleet'" />
             <Text :if="commandHeld()" class="text-[10px]" :style="theme().caption" :text="'⌘4'" />
           </DesktopSidebarItem>
 
           <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'spend' ? theme().selection : theme().plain" @click="activeSection.set('spend')">
-            <svg testID="sidebar-icon-spend" viewBox="0 0 40 34" class="shrink-0 h-[17px] w-[20px]">
-  <rect :if="scheme() === 'light'" x="1.25" y="1.25" width="37.5" height="31.5" rx="9.25" fill="none" stroke="#ffffff" stroke-opacity="0.6" stroke-width="0.9" />
-  <rect x="2" y="2" width="36" height="30" rx="8.5" :fill="sidebarIconTile(scheme())" :fill-opacity="scheme() === 'dark' ? 0.82 : 0.9" stroke="#000000" :stroke-opacity="scheme() === 'dark' ? 0.45 : 0.24" stroke-width="0.85" />
-  <rect x="2.7" y="2.7" width="34.6" height="28.6" rx="7.9" fill="none" stroke="#ffffff" :stroke-opacity="scheme() === 'dark' ? 0.22 : 0.38" stroke-width="0.85" />
-  <path :d="sidebarIconPath('spend')" fill="none" :stroke="sidebarIconStroke(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode())" :stroke-opacity="activeSection() === 'spend' ? 1 : 0.92" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-</svg>
+            <View class="items-center justify-center shrink-0 h-[18px] w-[22px] rounded-[5px]" :style="sidebarIconFrameStyle(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode(), activeSection() === 'spend')">
+  <View class="items-center justify-center h-[14px] w-[18px] rounded-[3px]" :style="sidebarIconScreenStyle(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode(), activeSection() === 'spend')">
+    <svg testID="sidebar-icon-spend" viewBox="8 5 24 24" class="h-[11px] w-[11px]">
+      <path :d="sidebarIconPath('spend')" fill="none" :stroke="sidebarIconStroke(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode(), activeSection() === 'spend')" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  </View>
+</View>
             <DesktopSidebarLabel :style="activeSection() === 'spend' ? theme().text : theme().sidebarText" :text="'Spend'" />
             <Text :if="commandHeld()" class="text-[10px]" :style="theme().caption" :text="'⌘5'" />
           </DesktopSidebarItem>
 
           <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'posture' ? theme().selection : theme().plain" @click="activeSection.set('posture')">
-            <svg testID="sidebar-icon-posture" viewBox="0 0 40 34" class="shrink-0 h-[17px] w-[20px]">
-  <rect :if="scheme() === 'light'" x="1.25" y="1.25" width="37.5" height="31.5" rx="9.25" fill="none" stroke="#ffffff" stroke-opacity="0.6" stroke-width="0.9" />
-  <rect x="2" y="2" width="36" height="30" rx="8.5" :fill="sidebarIconTile(scheme())" :fill-opacity="scheme() === 'dark' ? 0.82 : 0.9" stroke="#000000" :stroke-opacity="scheme() === 'dark' ? 0.45 : 0.24" stroke-width="0.85" />
-  <rect x="2.7" y="2.7" width="34.6" height="28.6" rx="7.9" fill="none" stroke="#ffffff" :stroke-opacity="scheme() === 'dark' ? 0.22 : 0.38" stroke-width="0.85" />
-  <path :d="sidebarIconPath('posture')" fill="none" :stroke="sidebarIconStroke(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode())" :stroke-opacity="activeSection() === 'posture' ? 1 : 0.92" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-</svg>
+            <View class="items-center justify-center shrink-0 h-[18px] w-[22px] rounded-[5px]" :style="sidebarIconFrameStyle(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode(), activeSection() === 'posture')">
+  <View class="items-center justify-center h-[14px] w-[18px] rounded-[3px]" :style="sidebarIconScreenStyle(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode(), activeSection() === 'posture')">
+    <svg testID="sidebar-icon-posture" viewBox="8 5 24 24" class="h-[11px] w-[11px]">
+      <path :d="sidebarIconPath('posture')" fill="none" :stroke="sidebarIconStroke(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode(), activeSection() === 'posture')" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  </View>
+</View>
             <DesktopSidebarLabel :style="activeSection() === 'posture' ? theme().text : theme().sidebarText" :text="'Security'" />
             <View :if="openAlertCount() > 0" class="items-center justify-center px-[6px] h-[18px] rounded-full" :style="theme().primary">
               <Text class="font-bold text-[10px]" :style="theme().onPrimary" :text="String(openAlertCount())" />
@@ -501,12 +507,13 @@ onMount(() => {
           </DesktopSidebarItem>
 
           <DesktopSidebarItem class="h-[34px]" :style="activeSection() === 'ops' ? theme().selection : theme().plain" @click="activeSection.set('ops')">
-            <svg testID="sidebar-icon-ops" viewBox="0 0 40 34" class="shrink-0 h-[17px] w-[20px]">
-  <rect :if="scheme() === 'light'" x="1.25" y="1.25" width="37.5" height="31.5" rx="9.25" fill="none" stroke="#ffffff" stroke-opacity="0.6" stroke-width="0.9" />
-  <rect x="2" y="2" width="36" height="30" rx="8.5" :fill="sidebarIconTile(scheme())" :fill-opacity="scheme() === 'dark' ? 0.82 : 0.9" stroke="#000000" :stroke-opacity="scheme() === 'dark' ? 0.45 : 0.24" stroke-width="0.85" />
-  <rect x="2.7" y="2.7" width="34.6" height="28.6" rx="7.9" fill="none" stroke="#ffffff" :stroke-opacity="scheme() === 'dark' ? 0.22 : 0.38" stroke-width="0.85" />
-  <path :d="sidebarIconPath('ops')" fill="none" :stroke="sidebarIconStroke(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode())" :stroke-opacity="activeSection() === 'ops' ? 1 : 0.92" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-</svg>
+            <View class="items-center justify-center shrink-0 h-[18px] w-[22px] rounded-[5px]" :style="sidebarIconFrameStyle(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode(), activeSection() === 'ops')">
+  <View class="items-center justify-center h-[14px] w-[18px] rounded-[3px]" :style="sidebarIconScreenStyle(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode(), activeSection() === 'ops')">
+    <svg testID="sidebar-icon-ops" viewBox="8 5 24 24" class="h-[11px] w-[11px]">
+      <path :d="sidebarIconPath('ops')" fill="none" :stroke="sidebarIconStroke(scheme(), (scheme() === 'dark' ? darkThemeId() : lightThemeId()), iconMode(), activeSection() === 'ops')" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  </View>
+</View>
             <DesktopSidebarLabel :style="activeSection() === 'ops' ? theme().text : theme().sidebarText" :text="'Ops'" />
             <Text :if="commandHeld()" class="text-[10px]" :style="theme().caption" :text="'⌘7'" />
           </DesktopSidebarItem>
