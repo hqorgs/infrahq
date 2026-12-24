@@ -6,6 +6,9 @@ export default defineModel({
   table: 'cron_heartbeats',
   primaryKey: 'id',
   autoIncrement: false,
+  indexes: [
+    { name: 'cron_heartbeats_recent_idx', columns: ["team_id","cron_id","received_at"] },
+  ],
   traits: {
     useTimestamps: false,
     belongsToTenant: true,

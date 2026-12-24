@@ -6,6 +6,9 @@ export default defineModel({
   table: 'app_sessions',
   primaryKey: 'id',
   autoIncrement: false,
+  indexes: [
+    { name: 'app_sessions_expiry_idx', columns: ["expires_at"] },
+  ],
   traits: {
     useTimestamps: false,
     belongsToTenant: true,

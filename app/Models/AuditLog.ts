@@ -6,6 +6,9 @@ export default defineModel({
   table: 'audit_logs',
   primaryKey: 'id',
   autoIncrement: false,
+  indexes: [
+    { name: 'audit_logs_recent_idx', columns: ["team_id","created_at"] },
+  ],
   traits: {
     useTimestamps: false,
     belongsToTenant: true,

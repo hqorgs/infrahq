@@ -22,6 +22,8 @@ export interface AppliedMigrationRecord {
   appliedAt: string
 }
 
+const checksumOf = (sql: string) => createHash('sha256').update(sql).digest('hex').slice(0, 16)
+
 function ensureMigrationsLedger(db: Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS _migrations (
@@ -60,9 +62,32 @@ export function listAppliedMigrations(db: Database): AppliedMigrationRecord[] {
 export function applyGeneratedModelMigrations(db: Database, migrationsDir = MIGRATIONS_DIR): { appliedFiles: number, skippedFiles: number, batch: number } {
   ensureMigrationsLedger(db)
   const files = listGeneratedSqliteMigrationFiles(migrationsDir)
-  const existing = new Set(
+  const applied = () => new Set(
     (db.query('SELECT filename FROM _migrations').all() as Array<{ filename: string }>).map(r => r.filename),
   )
+  const before = applied()
+  if (files.every(file => before.has(file)))
+    return { appliedFiles: 0, skippedFiles: files.length, batch: lastBatch(db) }
+
+  // All or nothing, and one process at a time: another one may have applied
+  // them while this one waited for the lock.
+  db.exec('BEGIN IMMEDIATE;')
+  try {
+    const result = applyMissing(db, migrationsDir, files, applied())
+    db.exec('COMMIT;')
+    return result
+  }
+  catch (error) {
+    db.exec('ROLLBACK;')
+    throw error
+  }
+}
+
+function lastBatch(db: Database): number {
+  return Math.max(1, (db.query('SELECT COALESCE(MAX(batch), 0) as b FROM _migrations').get() as { b: number }).b)
+}
+
+function applyMissing(db: Database, migrationsDir: string, files: string[], existing: Set<string>) {
   const maxBatchRow = db.query('SELECT COALESCE(MAX(batch), 0) as b FROM _migrations').get() as { b: number } | null
   const nextBatch = (maxBatchRow?.b ?? 0) + 1
   const insert = db.prepare('INSERT OR REPLACE INTO _migrations (filename, batch, checksum, applied_at) VALUES (?, ?, ?, ?)')
@@ -77,12 +102,35 @@ export function applyGeneratedModelMigrations(db: Database, migrationsDir = MIGR
       continue
     }
     const sql = readFileSync(join(migrationsDir, file), 'utf8')
-    const checksum = createHash('sha256').update(sql).digest('hex').slice(0, 16)
+    const checksum = checksumOf(sql)
     db.exec(sql)
     insert.run(file, nextBatch, checksum, now)
     appliedFiles++
   }
   return { appliedFiles, skippedFiles, batch: appliedFiles > 0 ? nextBatch : Math.max(1, nextBatch - 1) }
+}
+
+/**
+ * Adds the indexes a model gained after its table was created. The migration of
+ * an existing table does not run again, but its indexes can: they are all
+ * written as IF NOT EXISTS. The checksum tells which files have changed.
+ */
+export function refreshModelIndexes(db: Database, migrationsDir = MIGRATIONS_DIR): string[] {
+  const refreshed: string[] = []
+  for (const { filename, checksum } of listAppliedMigrations(db)) {
+    const path = join(migrationsDir, filename)
+    if (!existsSync(path))
+      continue
+    const sql = readFileSync(path, 'utf8')
+    const current = checksumOf(sql)
+    if (current === checksum)
+      continue
+    for (const [statement] of sql.matchAll(/^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS [^;]+;/gm))
+      db.exec(statement)
+    db.prepare('UPDATE _migrations SET checksum = ? WHERE filename = ?').run(current, filename)
+    refreshed.push(filename)
+  }
+  return refreshed
 }
 
 export function rollbackLastMigrationBatch(db: Database, migrationsDir = MIGRATIONS_DIR): {

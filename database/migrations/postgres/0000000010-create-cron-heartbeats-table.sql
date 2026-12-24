@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS "cron_heartbeats" (
   "exit_code" INTEGER NOT NULL DEFAULT 0,
   "received_at" TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS "cron_heartbeats_recent_idx" ON "cron_heartbeats" ("team_id", "cron_id", "received_at");
 CREATE INDEX IF NOT EXISTS "cron_heartbeats_team_id_idx" ON "cron_heartbeats" ("team_id");
 ALTER TABLE "cron_heartbeats" ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "cron_heartbeats_tenant_isolation" ON "cron_heartbeats";

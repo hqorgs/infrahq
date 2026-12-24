@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS "audit_logs" (
   "entry_hash" TEXT NOT NULL DEFAULT '',
   "created_at" TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS "audit_logs_recent_idx" ON "audit_logs" ("team_id", "created_at");
 CREATE INDEX IF NOT EXISTS "audit_logs_team_id_idx" ON "audit_logs" ("team_id");
 ALTER TABLE "audit_logs" ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "audit_logs_tenant_isolation" ON "audit_logs";

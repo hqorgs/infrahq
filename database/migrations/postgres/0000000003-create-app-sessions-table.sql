@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS "app_sessions" (
   "expires_at" TEXT NOT NULL,
   "created_at" TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS "app_sessions_expiry_idx" ON "app_sessions" ("expires_at");
 CREATE INDEX IF NOT EXISTS "app_sessions_team_id_idx" ON "app_sessions" ("team_id");
 ALTER TABLE "app_sessions" ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "app_sessions_tenant_isolation" ON "app_sessions";

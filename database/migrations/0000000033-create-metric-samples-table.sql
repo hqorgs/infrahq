@@ -8,4 +8,6 @@ CREATE TABLE IF NOT EXISTS "metric_samples" (
   "value" REAL NOT NULL,
   "sampled_at" TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS "metric_samples_series_idx" ON "metric_samples" ("team_id", "resource_id", "sampled_at");
+CREATE INDEX IF NOT EXISTS "metric_samples_age_idx" ON "metric_samples" ("team_id", "sampled_at");
 CREATE INDEX IF NOT EXISTS "metric_samples_team_id_idx" ON "metric_samples" ("team_id");

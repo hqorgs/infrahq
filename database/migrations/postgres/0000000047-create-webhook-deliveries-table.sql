@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS "webhook_deliveries" (
   "error" TEXT,
   "delivered_at" TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS "webhook_deliveries_recent_idx" ON "webhook_deliveries" ("team_id", "delivered_at");
 CREATE INDEX IF NOT EXISTS "webhook_deliveries_team_id_idx" ON "webhook_deliveries" ("team_id");
 ALTER TABLE "webhook_deliveries" ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "webhook_deliveries_tenant_isolation" ON "webhook_deliveries";

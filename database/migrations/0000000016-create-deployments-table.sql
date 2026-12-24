@@ -20,4 +20,6 @@ CREATE TABLE IF NOT EXISTS "deployments" (
   "created_at" TEXT NOT NULL,
   "finished_at" TEXT
 );
+CREATE INDEX IF NOT EXISTS "deployments_recent_idx" ON "deployments" ("team_id", "created_at");
+CREATE INDEX IF NOT EXISTS "deployments_project_idx" ON "deployments" ("team_id", "project_id", "created_at");
 CREATE INDEX IF NOT EXISTS "deployments_team_id_idx" ON "deployments" ("team_id");

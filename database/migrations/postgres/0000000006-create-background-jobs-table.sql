@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS "background_jobs" (
   "created_at" TEXT NOT NULL,
   "finished_at" TEXT
 );
+CREATE INDEX IF NOT EXISTS "background_jobs_recent_idx" ON "background_jobs" ("team_id", "created_at");
 CREATE INDEX IF NOT EXISTS "background_jobs_team_id_idx" ON "background_jobs" ("team_id");
 ALTER TABLE "background_jobs" ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "background_jobs_tenant_isolation" ON "background_jobs";

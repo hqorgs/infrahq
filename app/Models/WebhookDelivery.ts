@@ -6,6 +6,9 @@ export default defineModel({
   table: 'webhook_deliveries',
   primaryKey: 'id',
   autoIncrement: false,
+  indexes: [
+    { name: 'webhook_deliveries_recent_idx', columns: ["team_id","delivered_at"] },
+  ],
   traits: {
     useTimestamps: false,
     belongsToTenant: true,

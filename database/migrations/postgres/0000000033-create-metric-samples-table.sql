@@ -8,6 +8,8 @@ CREATE TABLE IF NOT EXISTS "metric_samples" (
   "value" DOUBLE PRECISION NOT NULL,
   "sampled_at" TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS "metric_samples_series_idx" ON "metric_samples" ("team_id", "resource_id", "sampled_at");
+CREATE INDEX IF NOT EXISTS "metric_samples_age_idx" ON "metric_samples" ("team_id", "sampled_at");
 CREATE INDEX IF NOT EXISTS "metric_samples_team_id_idx" ON "metric_samples" ("team_id");
 ALTER TABLE "metric_samples" ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "metric_samples_tenant_isolation" ON "metric_samples";

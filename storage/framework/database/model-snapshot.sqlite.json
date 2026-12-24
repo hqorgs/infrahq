@@ -195,7 +195,14 @@
           "unique": false
         }
       ],
-      "indexes": []
+      "indexes": [
+        {
+          "name": "app_sessions_expiry_idx",
+          "columns": [
+            "expires_at"
+          ]
+        }
+      ]
     },
     {
       "table": "app_users",
@@ -323,7 +330,15 @@
           "unique": false
         }
       ],
-      "indexes": []
+      "indexes": [
+        {
+          "name": "audit_logs_recent_idx",
+          "columns": [
+            "team_id",
+            "created_at"
+          ]
+        }
+      ]
     },
     {
       "table": "background_jobs",
@@ -403,7 +418,15 @@
           "unique": false
         }
       ],
-      "indexes": []
+      "indexes": [
+        {
+          "name": "background_jobs_recent_idx",
+          "columns": [
+            "team_id",
+            "created_at"
+          ]
+        }
+      ]
     },
     {
       "table": "backup_snapshots",
@@ -681,7 +704,16 @@
           "unique": false
         }
       ],
-      "indexes": []
+      "indexes": [
+        {
+          "name": "cron_heartbeats_recent_idx",
+          "columns": [
+            "team_id",
+            "cron_id",
+            "received_at"
+          ]
+        }
+      ]
     },
     {
       "table": "cron_jobs",
@@ -1186,7 +1218,23 @@
           "unique": false
         }
       ],
-      "indexes": []
+      "indexes": [
+        {
+          "name": "deployments_recent_idx",
+          "columns": [
+            "team_id",
+            "created_at"
+          ]
+        },
+        {
+          "name": "deployments_project_idx",
+          "columns": [
+            "team_id",
+            "project_id",
+            "created_at"
+          ]
+        }
+      ]
     },
     {
       "table": "dev_tunnels",
@@ -2474,7 +2522,23 @@
           "unique": false
         }
       ],
-      "indexes": []
+      "indexes": [
+        {
+          "name": "metric_samples_series_idx",
+          "columns": [
+            "team_id",
+            "resource_id",
+            "sampled_at"
+          ]
+        },
+        {
+          "name": "metric_samples_age_idx",
+          "columns": [
+            "team_id",
+            "sampled_at"
+          ]
+        }
+      ]
     },
     {
       "table": "policy_runbooks",
@@ -3490,7 +3554,15 @@
           "unique": false
         }
       ],
-      "indexes": []
+      "indexes": [
+        {
+          "name": "webhook_deliveries_recent_idx",
+          "columns": [
+            "team_id",
+            "delivered_at"
+          ]
+        }
+      ]
     }
   ]
 }

@@ -6,6 +6,9 @@ export default defineModel({
   table: 'background_jobs',
   primaryKey: 'id',
   autoIncrement: false,
+  indexes: [
+    { name: 'background_jobs_recent_idx', columns: ["team_id","created_at"] },
+  ],
   traits: {
     useTimestamps: false,
     belongsToTenant: true,

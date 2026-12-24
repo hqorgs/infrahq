@@ -6,6 +6,10 @@ export default defineModel({
   table: 'deployments',
   primaryKey: 'id',
   autoIncrement: false,
+  indexes: [
+    { name: 'deployments_recent_idx', columns: ["team_id","created_at"] },
+    { name: 'deployments_project_idx', columns: ["team_id","project_id","created_at"] },
+  ],
   traits: {
     useTimestamps: false,
     belongsToTenant: true,

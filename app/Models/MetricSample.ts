@@ -6,6 +6,10 @@ export default defineModel({
   table: 'metric_samples',
   primaryKey: 'id',
   autoIncrement: false,
+  indexes: [
+    { name: 'metric_samples_series_idx', columns: ["team_id","resource_id","sampled_at"] },
+    { name: 'metric_samples_age_idx', columns: ["team_id","sampled_at"] },
+  ],
   traits: {
     useTimestamps: false,
     belongsToTenant: true,
