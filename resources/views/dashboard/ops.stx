@@ -1,176 +1,129 @@
 @extends('layouts/dashboard')
 
 <script server>
-import { listDevTunnels, listGpuNodes, listPolicyRunbooks, listPostmortems } from '../../../app/Support/state-store'
+import { listDevTunnels, listGpuNodes, listPolicyRunbooks, listPostmortems, listProjects } from '../../../app/Support/state-store'
 import { pageWorkspace } from '../../../app/Support/page-context'
 
 definePageMeta({ middleware: ['workspace'] })
 
 const { teamId, can } = pageWorkspace()
-const pageTitle = 'SRE Automation, GPU Fleet, Edge KV & Sovereign Cloud'
+const pageTitle = 'Operations'
 const navActive = '/dashboard/ops'
 const opsSeedJson = JSON.stringify({
   gpuFleet: listGpuNodes(teamId),
   runbooks: listPolicyRunbooks(teamId),
   tunnels: listDevTunnels(teamId),
+  projects: listProjects(teamId).map(p => ({ id: p.id, name: p.name })),
   postmortems: can('audit.view') ? listPostmortems(teamId) : [],
 }).replace(/</g, '\\u003c')
 </script>
 
 <script client>
-const copilotQuestion = state('How much can we save by moving x86 nodes to ARM64 and Hetzner?')
+const copilotQuestion = state('')
 const activeTab = state<'copilot' | 'resilience'>('copilot')
 const copilotReply = state<any>(null)
+const copilotBusy = state(false)
 const sovereign = state<any>(null)
 const gpuFleet = state<any[]>([])
 const runbooks = state<any[]>([])
 const tunnels = state<any[]>([])
 const postmortems = state<any[]>([])
-const sqlInput = state('CREATE INDEX idx_users_email ON users(email);\nALTER TABLE orders ADD COLUMN tax_cents INTEGER NOT NULL;')
+const projects = state<any[]>([])
+const sqlInput = state('')
 const sqlResult = state<any>(null)
 const failoverPlan = state<any>(null)
+const drProjectId = state('')
+const drTarget = state('hetzner:fsn1')
 const unitEcon = state<any>(null)
-const notice = state('')
-const postmortemDraft = state<any>(null)
-const failoverDrillOut = state<any>(null)
-const tunnelReplayOut = state<any>(null)
-
-async function generateOpsPostmortem() {
-  const res = await apiFetch('/api/ops/postmortem-draft', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ incidentTitle: 'Production API 502 Spike', durationMinutes: 3, commitSha: 'a1b2c3d', rollbackToSha: '9f8e7d6' }),
-  })
-  if (res.ok)
-    postmortemDraft.set(await res.json())
-}
-
-async function runMultiRegionFailoverDrill() {
-  const res = await apiFetch('/api/ops/failover-drill', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
-  if (res.ok)
-    failoverDrillOut.set(await res.json())
-}
-
-async function replayLatestTunnelWebhook() {
-  const tid = tunnels()[0]?.id || 'tun-local'
-  const res = await apiFetch(`/api/tunnels/${encodeURIComponent(tid)}/replay`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ localTargetUrl: 'http://127.0.0.1:3000' }),
-  })
-  if (res.ok)
-    tunnelReplayOut.set(await res.json())
-}
+const gpuName = state('')
+const tunnelPort = state(3000)
+const incidentTitle = state('')
+const incidentSeverity = state('sev2')
+const incidentMinutes = state(30)
 
 async function loadAll() {
-  try {
-    const [sovRes, gpuRes, rbkRes, tunRes, pmRes, finRes] = await Promise.all([
-      fetch('/api/sovereign'),
-      fetch('/api/gpu'),
-      fetch('/api/runbooks'),
-      fetch('/api/tunnels'),
-      fetch('/api/postmortems'),
-      fetch('/api/finops/unit-economics'),
-    ])
-    if (sovRes.ok) sovereign.set(await sovRes.json())
-    if (gpuRes.ok) gpuFleet.set((await gpuRes.json()).data?.nodes || [])
-    if (rbkRes.ok) runbooks.set((await rbkRes.json()).data || [])
-    if (tunRes.ok) tunnels.set((await tunRes.json()).data || [])
-    if (pmRes.ok) postmortems.set((await pmRes.json()).data || [])
-    if (finRes.ok) unitEcon.set(await finRes.json())
+  const read = async (url: string, use: (body: any) => void) => {
+    const res = await apiAction(url, { method: 'GET' })
+    if (res.ok)
+      use(res.body)
   }
-  catch {
-    // ignore offline error
-  }
+  await Promise.all([
+    read('/api/sovereign', b => sovereign.set(b)),
+    read('/api/gpu', b => gpuFleet.set(b.data?.nodes || [])),
+    read('/api/runbooks', b => runbooks.set(b.data || [])),
+    read('/api/tunnels', b => tunnels.set(b.data || [])),
+    read('/api/postmortems', b => postmortems.set(b.data || [])),
+    read('/api/finops/unit-economics', b => unitEcon.set(b)),
+  ])
 }
 
 async function askCopilot() {
-  const res = await apiFetch('/api/copilot/query', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ question: copilotQuestion() }),
-  })
-  const body = await res.json()
-  if (body.ok)
+  if (copilotBusy())
+    return
+  copilotBusy.set(true)
+  const body = await apiDo('/api/copilot/query', { body: { question: copilotQuestion().trim() } })
+  copilotBusy.set(false)
+  if (body)
     copilotReply.set(body.data)
 }
 
 async function toggleEuSovereign() {
   const next = !sovereign()?.data?.euOnly
-  const res = await apiFetch('/api/sovereign', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ euOnly: next }),
-  })
-  if (res.ok) {
-    notice.set(next ? 'Enabled Sovereign EU-Only Data Residency Mode.' : 'Disabled EU-Only Residency Lock.')
+  if (await apiDo('/api/sovereign', { body: { euOnly: next } }, next ? 'Only regions in the EU are allowed now' : 'All regions are allowed again'))
     await loadAll()
-  }
 }
 
 async function addGpuWorker() {
-  const res = await apiFetch('/api/gpu', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name: `vllm-coder-${gpuFleet().length + 1}`, provider: 'hetzner', runtime: 'vllm' }),
-  })
-  if (res.ok) {
-    notice.set('Provisioned GPU AI Inference Worker with 15m idle auto-stop.')
-    await loadAll()
-  }
+  if (!await apiDo('/api/gpu', { body: { name: gpuName().trim(), provider: 'hetzner', runtime: 'vllm' } }, 'Added to your plan. InfraHQ does not rent GPU machines yet.'))
+    return
+  gpuName.set('')
+  await loadAll()
 }
 
 async function createTunnel() {
-  const res = await apiFetch('/api/tunnels', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ localPort: 3000, requireSso: true }),
-  })
-  const body = await res.json()
-  if (body.ok) {
-    notice.set(`Opened HTTPS tunnel: ${body.data.publicUrl} -> localhost:3000`)
+  if (await apiDo('/api/tunnels', { body: { localPort: tunnelPort(), requireSso: true } }, b => b.note))
     await loadAll()
-  }
 }
 
 async function runSqlLint() {
-  const res = await apiFetch('/api/migrations/lint', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ sql: sqlInput() }),
-  })
-  const body = await res.json()
-  if (body.ok)
+  const body = await apiDo('/api/migrations/lint', { body: { sql: sqlInput() } })
+  if (body)
     sqlResult.set(body.data)
 }
 
 async function planDrEject() {
-  const res = await apiFetch('/api/dr/failover', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ projectId: 'proj-infrahq-web', targetProvider: 'gcp', targetRegion: 'europe-west3' }),
-  })
-  const body = await res.json()
-  if (body.ok)
-    failoverPlan.set(body)
+  const [targetProvider, targetRegion] = drTarget().split(':')
+  failoverPlan.set(await apiDo('/api/dr/failover', { body: { projectId: drProjectId(), targetProvider, targetRegion } }))
+}
+
+async function writePostmortem() {
+  const end = Date.now()
+  const body = await apiDo('/api/postmortems', {
+    body: {
+      title: incidentTitle().trim(),
+      severity: incidentSeverity(),
+      windowStart: new Date(end - incidentMinutes() * 60_000).toISOString(),
+      windowEnd: new Date(end).toISOString(),
+    },
+  }, 'Draft written from the deployments and alerts of that time')
+  if (!body)
+    return
+  incidentTitle.set('')
+  await loadAll()
 }
 
 onMount(() => {
   try {
-    const raw = (globalThis as any).document?.getElementById?.('ihq-ops-seed')?.getAttribute?.('data-seed')
-    if (raw) {
-      const seed = JSON.parse(raw)
-      gpuFleet.set(seed.gpuFleet || [])
-      runbooks.set(seed.runbooks || [])
-      tunnels.set(seed.tunnels || [])
-      postmortems.set(seed.postmortems || [])
-      runSqlLint()
-      return
-    }
+    const seed = JSON.parse((globalThis as any).document?.getElementById?.('ihq-ops-seed')?.getAttribute?.('data-seed') || '')
+    gpuFleet.set(seed.gpuFleet || [])
+    runbooks.set(seed.runbooks || [])
+    tunnels.set(seed.tunnels || [])
+    postmortems.set(seed.postmortems || [])
+    projects.set(seed.projects || [])
+    drProjectId.set(seed.projects?.[0]?.id || '')
   }
   catch {}
-  loadAll()
-  runSqlLint()
+  void loadAll()
 })
 </script>
 
@@ -179,38 +132,35 @@ onMount(() => {
 <div class="flex flex-col gap-5">
   <div class="flex flex-wrap gap-3 items-center justify-between">
     <div role="tablist" aria-label="Ops views" class="inline-flex flex-wrap gap-1 p-1 bg-surface/90 border border-line rounded-control select-none">
-      <button type="button" role="tab" :aria-selected="activeTab() === 'copilot' ? 'true' : 'false'" @click="activeTab.set('copilot')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'copilot' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">Copilot &amp; GPU</button>
-      <button type="button" role="tab" :aria-selected="activeTab() === 'resilience' ? 'true' : 'false'" @click="activeTab.set('resilience')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'resilience' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">Resilience, Drills &amp; Tunnels</button>
+      <button type="button" role="tab" :aria-selected="activeTab() === 'copilot' ? 'true' : 'false'" @click="activeTab.set('copilot')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'copilot' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">Assistant &amp; tools</button>
+      <button type="button" role="tab" :aria-selected="activeTab() === 'resilience' ? 'true' : 'false'" @click="activeTab.set('resilience')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'resilience' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">Incidents &amp; recovery</button>
     </div>
     <div class="flex flex-wrap gap-2">
-      <button type="button" @click="toggleEuSovereign()" class="px-3 py-1.5 font-semibold text-xs border rounded-control" :class="sovereign()?.data?.euOnly ? 'bg-success/15 text-success border-success/40' : 'bg-surface text-fg-strong border-line'" :text="sovereign()?.data?.euOnly ? 'EU Sovereign: ON' : 'EU Sovereign Mode'"></button>
-      <button type="button" @click="planDrEject()" class="px-3 py-1.5 font-semibold text-danger text-xs bg-danger/10 hover:bg-danger/20 border border-danger/30 rounded-control">DR Eject Plan</button>
+      <button type="button" @click="toggleEuSovereign()" :aria-pressed="sovereign()?.data?.euOnly ? 'true' : 'false'" class="px-3 py-1.5 font-semibold text-xs border rounded-control" :class="sovereign()?.data?.euOnly ? 'bg-success/15 text-success border-success/40' : 'bg-surface text-fg-strong border-line'" :text="sovereign()?.data?.euOnly ? 'EU regions only: on' : 'EU regions only: off'"></button>
     </div>
   </div>
 
-  <div :show="notice() !== ''" role="status" aria-live="polite" class="px-4 py-2.5 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
-
   <div :show="activeTab() === 'copilot'" class="p-5 bg-panel border border-line rounded-panel ihq-tab-panel">
-    <h2 class="font-semibold text-base text-fg-strong">FinOps &amp; Fleet AI Copilot</h2>
+    <h2 class="font-semibold text-base text-fg-strong">Ask about your servers and spend</h2>
     <div class="flex flex-wrap gap-2 mt-3">
-      <input type="text" :value="copilotQuestion()" @input="copilotQuestion.set($event.target.value)" class="flex-1 px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control" />
-      <button type="button" @click="askCopilot()" class="px-4 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Ask Copilot</button>
+      <input aria-label="Question" type="text" placeholder="Which servers are idle?" :value="copilotQuestion()" @input="copilotQuestion.set($event.target.value)" class="flex-1 px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+      <button type="button" @click="askCopilot()" :disabled="copilotBusy() || !copilotQuestion().trim()" class="disabled:opacity-50 px-4 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Ask</button>
     </div>
     <div :show="copilotReply() !== null" class="mt-3 p-3.5 text-fg text-xs bg-surface border border-line rounded-control">
       <p class="leading-relaxed" :text="copilotReply()?.answer || ''"></p>
-      <p class="mt-2 font-mono text-[11px] text-fg-muted" :text="`Citations: ${(copilotReply()?.citations || []).join(' · ')}`"></p>
+      <p :show="(copilotReply()?.citations || []).length > 0" class="mt-2 font-mono text-[11px] text-fg-muted" :text="`Based on: ${(copilotReply()?.citations || []).join(' · ')}`"></p>
     </div>
   </div>
 
-  <div class="grid gap-6 grid-cols-1 lg:grid-cols-2">
+  <div :show="activeTab() === 'copilot'" class="grid gap-6 grid-cols-1 lg:grid-cols-2">
     <div class="flex flex-col gap-3 p-5 bg-panel border border-line rounded-panel">
       <div class="flex items-center justify-between">
-        <h2 class="font-semibold text-base text-fg-strong">Zero-Downtime SQL Migration Safety Linter</h2>
-        <button type="button" @click="runSqlLint()" class="px-3 py-1 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Lint SQL</button>
+        <h2 class="font-semibold text-base text-fg-strong">Check a migration for locks</h2>
+        <button type="button" @click="runSqlLint()" :disabled="!sqlInput().trim()" class="disabled:opacity-50 px-3 py-1 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Check</button>
       </div>
-      <textarea rows="3" :value="sqlInput()" @input="sqlInput.set($event.target.value)" class="p-3 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control"></textarea>
+      <textarea aria-label="Migration SQL" rows="3" placeholder="ALTER TABLE orders ADD COLUMN tax_cents INTEGER NOT NULL;" :value="sqlInput()" @input="sqlInput.set($event.target.value)" class="p-3 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control"></textarea>
       <div :show="sqlResult() !== null" class="flex flex-col gap-2">
-        <p class="font-mono text-xs" :class="sqlResult()?.safe ? 'text-success' : 'text-danger'" :text="sqlResult()?.safe ? 'SAFE: Zero table locks detected' : `BLOCKED: ${(sqlResult()?.issues || []).length} lock-unsafe DDL issue(s) found`"></p>
+        <p class="font-mono text-xs" :class="sqlResult()?.safe ? 'text-success' : 'text-danger'" :text="sqlResult()?.safe ? 'No statement here is known to lock a table for long.' : `${(sqlResult()?.issues || []).length} statement(s) could lock a table`"></p>
         <template :for="(iss, idx) in (sqlResult()?.issues || [])" :key="idx">
           <div class="p-2.5 text-xs bg-surface border border-line rounded-control">
             <p class="font-mono font-semibold text-danger" :text="`${iss.severity.toUpperCase()} · ${iss.rule}`"></p>
@@ -223,25 +173,31 @@ onMount(() => {
 
     <div class="flex flex-col gap-3 p-5 bg-panel border border-line rounded-panel">
       <div class="flex items-center justify-between">
-        <h2 class="font-semibold text-base text-fg-strong">GPU &amp; AI Inference Fleet (Scale-to-Zero)</h2>
-        <button type="button" @click="addGpuWorker()" class="px-3 py-1 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Provision vLLM Node</button>
+        <h2 class="font-semibold text-base text-fg-strong">GPU plan</h2>
+      </div>
+      <p class="text-fg-muted text-xs">Note down GPU machines to compare cost. InfraHQ does not rent them yet.</p>
+      <div class="flex gap-2">
+        <input aria-label="Name of the GPU machine" type="text" placeholder="Name" :value="gpuName()" @input="gpuName.set($event.target.value)" class="flex-1 min-w-0 px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        <button type="button" @click="addGpuWorker()" :disabled="!gpuName().trim()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control disabled:opacity-50">Add to plan</button>
       </div>
       <div class="flex flex-col gap-2">
         <template :for="g in gpuFleet()" :key="g.id">
           <div class="flex flex-wrap gap-2 items-center justify-between p-3 bg-surface border border-line rounded-control">
             <div>
               <p class="font-semibold text-fg-strong text-xs" :text="`${g.name} · ${g.gpuModel} (${g.vramGb} GB VRAM)`"></p>
-              <p class="font-mono text-[11px] text-fg-muted" :text="`${g.runtime} · ${g.modelId} · ${g.tokensPerSec} tok/s · Auto-stop ${g.autoStopIdleMinutes}m`"></p>
+              <p class="font-mono text-[11px] text-fg-muted" :text="`${g.runtime} · ${g.modelId}`"></p>
             </div>
-            <span class="px-2 py-0.5 font-mono text-[11px] text-success bg-success/10 rounded-pill" :text="`$${(g.hourlyCents / 100).toFixed(2)}/hr`"></span>
+            <span class="px-2 py-0.5 font-mono text-[11px] text-fg-muted bg-panel border border-line rounded-pill" :text="`about $${(g.hourlyCents / 100).toFixed(2)}/hr`"></span>
           </div>
         </template>
       </div>
       <div class="pt-3 border-line border-t">
         <div class="flex items-center justify-between mb-2">
-          <h3 class="font-semibold text-fg-strong text-xs">Local HTTPS Tunnels &amp; Webhook Replay</h3>
-          <button type="button" @click="createTunnel()" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Open Tunnel :3000</button>
+          <h3 class="font-semibold text-fg-strong text-xs">Tunnel addresses</h3>
+          <label class="inline-flex gap-1.5 items-center text-fg-muted text-xs">Local port <input type="number" min="1" max="65535" :value="tunnelPort()" @input="tunnelPort.set(Number($event.target.value) || 3000)" class="w-20 px-2 py-1 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" /></label>
+          <button type="button" @click="createTunnel()" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Reserve</button>
         </div>
+        <p class="mb-2 text-fg-muted text-xs">Reserves an address. InfraHQ does not run a tunnel server yet, so nothing answers there.</p>
         <div class="flex flex-col gap-1.5">
           <template :for="t in tunnels()" :key="t.publicUrl">
             <div class="p-2.5 font-mono text-[11px] bg-surface border border-line rounded-control" :text="`${t.publicUrl} -> localhost:${t.localPort} (${t.requireSso ? 'Team SSO' : 'Public'})`"></div>
@@ -251,8 +207,8 @@ onMount(() => {
     </div>
   </div>
 
-  <div :show="failoverPlan() !== null" class="p-5 bg-panel border border-danger/40 rounded-panel">
-    <h2 class="font-semibold text-base text-fg-strong" :text="`Multi-Cloud Failover Plan (Est. RTO: ${failoverPlan()?.estimatedRtoSeconds}s)`"></h2>
+  <div :show="failoverPlan() !== null && activeTab() === 'resilience'" class="p-5 bg-panel border border-danger/40 rounded-panel">
+    <h2 class="font-semibold text-base text-fg-strong" :text="`Steps to move ${failoverPlan()?.project} to ${failoverPlan()?.to?.provider}`"></h2>
     <div class="flex flex-col gap-1.5 mt-3 font-mono text-fg text-xs">
       <template :for="(step, idx) in (failoverPlan()?.steps || [])" :key="idx">
         <div class="p-2 bg-surface border border-line rounded-control" :text="step"></div>
@@ -260,9 +216,9 @@ onMount(() => {
     </div>
   </div>
 
-  <div :show="unitEcon() !== null" class="p-5 bg-panel border border-line rounded-panel">
-    <h2 class="font-semibold text-base text-fg-strong">Unit Economics &amp; ARM64 / Spot Savings Advisor</h2>
-    <p class="mt-1 font-mono text-fg-muted text-xs" :text="`Cost per resource: $${unitEcon()?.unitEconomics?.costPerNodeMonthlyUsd ?? 0}/mo · ARM64/Spot Savings Available: $${((unitEcon()?.arm64Advisor?.totalMonthlySavingsCents ?? 0) / 100).toFixed(0)}/mo`"></p>
+  <div :show="unitEcon() !== null && activeTab() === 'copilot'" class="p-5 bg-panel border border-line rounded-panel">
+    <h2 class="font-semibold text-base text-fg-strong">Cheaper machine types</h2>
+    <p class="mt-1 font-mono text-fg-muted text-xs" :text="`A resource costs $${unitEcon()?.unitEconomics?.costPerNodeMonthlyUsd ?? 0} a month on average. Possible savings: about $${((unitEcon()?.arm64Advisor?.totalMonthlySavingsCents ?? 0) / 100).toFixed(0)}/mo`"></p>
     <div class="grid gap-2 grid-cols-1 md:grid-cols-2 mt-3">
       <template :for="(rec, idx) in (unitEcon()?.arm64Advisor?.recommendations || [])" :key="idx">
         <div class="p-3 bg-surface border border-line rounded-control">
@@ -274,22 +230,50 @@ onMount(() => {
     </div>
   </div>
 
-  <!-- Round 11: Postmortem Generator, Failover Drill & Tunnel Webhook Replay (#987, #1009) -->
-  <div :show="activeTab() === 'resilience'" class="p-5 bg-panel border border-line rounded-panel ihq-tab-panel">
-    <div class="flex flex-wrap gap-3 items-center justify-between mb-3">
+  <div :show="activeTab() === 'resilience'" class="grid gap-6 grid-cols-1 lg:grid-cols-2 ihq-tab-panel">
+    <section class="flex flex-col gap-3 p-5 bg-panel border border-line rounded-panel">
       <div>
-        <h2 class="font-semibold text-fg-strong text-sm">Postmortem Generator, Multi-Region Failover Drill &amp; Tunnel Webhook Replay</h2>
-        <p class="text-fg-muted text-xs">Generate structured incident timelines, simulate cross-cloud DNS failover, and replay captured tunnel webhooks into localhost.</p>
+        <h2 class="font-semibold text-fg-strong text-sm">Write a postmortem</h2>
+        <p class="mt-0.5 text-fg-muted text-xs">Collects the deployments and alerts from the time of an incident into a draft for you to finish.</p>
       </div>
-      <div class="flex flex-wrap gap-1.5">
-        <button type="button" @click="generateOpsPostmortem()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Draft Postmortem</button>
-        <button type="button" @click="runMultiRegionFailoverDrill()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Run Failover Drill</button>
-        <button type="button" @click="replayLatestTunnelWebhook()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Tunnel Webhook Replay</button>
+      <input aria-label="What happened" type="text" placeholder="What happened" :value="incidentTitle()" @input="incidentTitle.set($event.target.value)" class="px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+      <div class="flex flex-wrap gap-2 items-center">
+        <select aria-label="Severity" :value="incidentSeverity()" @change="incidentSeverity.set($event.target.value)" class="px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">
+          <option value="sev1">Severity 1</option>
+          <option value="sev2">Severity 2</option>
+          <option value="sev3">Severity 3</option>
+        </select>
+        <label class="inline-flex gap-1.5 items-center text-fg-muted text-xs">Last <input type="number" min="1" max="10080" :value="incidentMinutes()" @input="incidentMinutes.set(Number($event.target.value) || 30)" class="w-20 px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control font-mono" /> minutes</label>
+        <button type="button" @click="writePostmortem()" :disabled="!incidentTitle().trim()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control disabled:opacity-50">Write draft</button>
       </div>
-    </div>
-    <p :show="failoverDrillOut() !== null" class="mb-2 font-mono text-success text-xs" :text="failoverDrillOut()?.summary || ''"></p>
-    <pre :show="postmortemDraft() !== null" class="overflow-x-auto mb-2 p-2.5 max-h-40 font-mono text-[11px] text-fg-strong bg-surface border border-line rounded-control" :text="JSON.stringify(postmortemDraft(), null, 2)"></pre>
-    <pre :show="tunnelReplayOut() !== null" class="overflow-x-auto p-2.5 font-mono text-[11px] text-fg-muted bg-surface border border-line rounded-control" :text="tunnelReplayOut()?.replayCurl || ''"></pre>
+      <p :show="postmortems().length === 0" class="text-fg-muted text-xs">No postmortems yet.</p>
+      <template :for="pm in postmortems()" :key="pm.id">
+        <details class="p-3 bg-surface border border-line rounded-control">
+          <summary class="font-medium text-fg-strong text-xs cursor-pointer" :text="`${pm.title} (${pm.createdAt.slice(0, 10)})`"></summary>
+          <pre class="overflow-x-auto mt-2 max-h-80 font-mono text-[11px] text-fg whitespace-pre-wrap" :text="pm.markdown"></pre>
+        </details>
+      </template>
+    </section>
+
+    <section class="flex flex-col gap-3 p-5 bg-panel border border-line rounded-panel">
+      <div>
+        <h2 class="font-semibold text-fg-strong text-sm">Plan a move to another cloud</h2>
+        <p class="mt-0.5 text-fg-muted text-xs">Lists the steps for when a provider is down. InfraHQ does not carry them out.</p>
+      </div>
+      <p :show="projects().length === 0" class="text-fg-muted text-xs">Add a project first.</p>
+      <div :show="projects().length > 0" class="flex flex-wrap gap-2">
+        <select aria-label="Project to move" :value="drProjectId()" @change="drProjectId.set($event.target.value)" class="px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">
+          <template :for="p in projects()" :key="p.id"><option :value="p.id" :text="p.name"></option></template>
+        </select>
+        <select aria-label="Where to" :value="drTarget()" @change="drTarget.set($event.target.value)" class="px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">
+          <option value="hetzner:fsn1">Hetzner, Falkenstein</option>
+          <option value="aws:eu-central-1">AWS, Frankfurt</option>
+          <option value="aws:us-east-1">AWS, Virginia</option>
+          <option value="gcp:europe-west3">Google Cloud, Frankfurt</option>
+        </select>
+        <button type="button" @click="planDrEject()" :disabled="!drProjectId()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control disabled:opacity-50">List the steps</button>
+      </div>
+    </section>
   </div>
 </div>
 @endsection
