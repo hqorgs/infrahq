@@ -268,10 +268,10 @@ describe('Round 2 Real PaaS Execution Engines', () => {
     expect(topo.nodes.length).toBeGreaterThan(0)
 
     expect(parseInfraDeepLink('infrahq://ssh/49.13.84.210?terminal=ghostty').action).toBe('ssh')
-    const deniedNative = await nativeAgentHandler(new Request('http://127.0.0.1:47906/api/desktop/status'))
+    const deniedNative = await nativeAgentHandler(new Request('http://127.0.0.1:47907/api/desktop/status'))
     expect(deniedNative.status).toBe(403)
-    const okNative = await nativeAgentHandler(new Request('http://127.0.0.1:47906/api/desktop/status', {
-      headers: { host: '127.0.0.1:47906', 'x-infrahq-desktop-token': getDesktopAgentToken() },
+    const okNative = await nativeAgentHandler(new Request('http://127.0.0.1:47907/api/desktop/status', {
+      headers: { host: '127.0.0.1:47907', 'x-infrahq-desktop-token': getDesktopAgentToken() },
     }))
     expect(okNative.status).toBe(200)
   })

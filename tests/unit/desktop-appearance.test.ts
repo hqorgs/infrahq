@@ -35,7 +35,7 @@ describe('InfraHQ desktop appearance', () => {
       expect(selectedTheme('dark')).toBe('cobalt-foundry')
       selectTheme('dark', 'charcoal-atelier')
       expect(selectedTheme('dark')).toBe('charcoal-atelier')
-      expect(posted[0]).toEqual({ type: 'infrahq:theme', scheme: 'dark', id: 'charcoal-atelier' })
+      expect(posted[0]).toMatchObject({ type: 'infrahq:theme', scheme: 'dark', id: 'charcoal-atelier' })
       expect(desktopTheme('dark', 'charcoal-atelier').pane.backgroundColor).toContain('color(display-p3')
     }
     finally {

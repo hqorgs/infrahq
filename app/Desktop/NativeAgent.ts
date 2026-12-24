@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { buildSafeRemoteConnectCommand, buildTerminalLaunchPlan, guardDesktopRequest, type SupportedTerminal } from './terminal-helpers'
+import { buildSafeRemoteConnectCommand, guardDesktopRequest, launchInTerminal, type SupportedTerminal } from './terminal-helpers'
 import { detectLocalCapabilities, discoverLocalCloudProfiles, discoverLocalStacksProjects } from './local-discovery'
 
 export interface ParsedDeepLink {
@@ -34,7 +34,7 @@ export function parseInfraDeepLink(rawUrl: string): ParsedDeepLink {
 
 /**
  * Local agent entry for pure native Craft AppKit macOS builds
- * (matches bughq/app/Desktop/NativeAgent.ts pattern on port 47906)
+ * (matches bughq/app/Desktop/NativeAgent.ts pattern on port 47907)
  * with CSRF protection, Keychain storage, deep-link parsing, and terminal handoff.
  */
 export default async function nativeAgentHandler(request: Request): Promise<Response> {
@@ -113,8 +113,15 @@ export default async function nativeAgentHandler(request: Request): Promise<Resp
     })
     if (!built.ok)
       return json({ ok: false, error: built.error }, 400)
-    const plan = buildTerminalLaunchPlan(terminal, built, '/tmp/infrahq-ssh-preview.command')
-    return json({ ok: true, terminal, launched: built.command, plan })
+    if (process.platform !== 'darwin')
+      return json({ ok: false, error: 'Opening a terminal is only supported on macOS.', command: built.command }, 501)
+    try {
+      launchInTerminal(terminal, built)
+      return json({ ok: true, terminal, launched: built.command })
+    }
+    catch (error) {
+      return json({ ok: false, error: error instanceof Error ? error.message : `Failed to launch ${terminal}` }, 500)
+    }
   }
 
   return json({ error: 'Not found' }, 404)

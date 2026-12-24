@@ -1,3 +1,8 @@
+import { execFileSync } from 'node:child_process'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import process from 'node:process'
 import { generateOpaqueToken, isValidIpv4Address } from '../Support/crypto'
 
 export type SupportedTerminal = 'terminal' | 'iterm' | 'ghostty' | 'warp' | 'rex'
@@ -32,22 +37,44 @@ function readHeader(request: any, name: string): string {
   return ''
 }
 
-const ALLOWED_DESKTOP_ORIGINS = [
-  'craft://',
-  'http://127.0.0.1',
-  'http://localhost',
-  'https://127.0.0.1',
-  'https://localhost',
-]
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
 
+function isLoopbackHost(host: string): boolean {
+  try {
+    return LOOPBACK_HOSTS.has(new URL(`http://${host}`).hostname)
+  }
+  catch {
+    return false
+  }
+}
+
+/** Compares the whole host: `http://localhost.example.com` only starts like ours. */
+function isDesktopOrigin(origin: string): boolean {
+  if (origin.startsWith('craft://'))
+    return true
+  try {
+    const url = new URL(origin)
+    return (url.protocol === 'http:' || url.protocol === 'https:') && LOOPBACK_HOSTS.has(url.hostname)
+  }
+  catch {
+    return false
+  }
+}
+
+/**
+ * Guards embedded desktop localhost routes against cross-site browser CSRF.
+ * Requires either:
+ *   - matching per-boot X-InfraHQ-Desktop-Token header, AND
+ *   - loopback Origin (if Origin header is sent by a browser)
+ */
 export function guardDesktopRequest(request: any): { ok: true } | { ok: false, status: 403, error: string } {
   const origin = readHeader(request, 'origin')
-  if (origin && !ALLOWED_DESKTOP_ORIGINS.some(prefix => origin.startsWith(prefix))) {
+  if (origin && !isDesktopOrigin(origin)) {
     return { ok: false, status: 403, error: `Blocked cross-origin request to desktop agent from ${origin}` }
   }
 
   const host = readHeader(request, 'host').toLowerCase()
-  if (host && !host.startsWith('127.0.0.1') && !host.startsWith('localhost') && !host.startsWith('[::1]')) {
+  if (host && !isLoopbackHost(host)) {
     return { ok: false, status: 403, error: `Desktop agent only accepts loopback host requests (got ${host})` }
   }
 
@@ -59,6 +86,10 @@ export function guardDesktopRequest(request: any): { ok: true } | { ok: false, s
   return { ok: true }
 }
 
+/**
+ * Constructs a strictly validated SSH/SSM connect command from structured fields.
+ * Rejects arbitrary flags (such as `-o ProxyCommand=...`) and invalid IPv4 octets.
+ */
 export function buildSafeRemoteConnectCommand(input: StructuredConnectRequest): {
   ok: true
   command: string
@@ -124,6 +155,10 @@ export function buildSafeRemoteConnectCommand(input: StructuredConnectRequest): 
   return { ok: true, command: argv.join(' '), argv, env }
 }
 
+/**
+ * Builds the platform-specific terminal invocation for macOS terminals
+ * (Terminal, iTerm2, Ghostty, Warp, Rex) without AppleScript string injection.
+ */
 export function buildTerminalLaunchPlan(
   terminal: SupportedTerminal,
   built: { command: string, argv: string[], env: Record<string, string> },
@@ -142,4 +177,31 @@ export function buildTerminalLaunchPlan(
     return { executable: 'open', args: ['-a', 'iTerm', scriptPath] }
   }
   return { executable: 'open', args: ['-a', 'Terminal', scriptPath] }
+}
+
+function createEphemeralLauncherScript(built: { argv: string[], env: Record<string, string> }): string {
+  const dir = mkdtempSync(join(tmpdir(), 'infrahq-ssh-'))
+  const file = join(dir, 'connect.command')
+  const envExports = Object.entries(built.env)
+    .map(([k, v]) => `export ${k}='${v.replace(/'/g, `'\\''`)}'`)
+    .join('\n')
+  const quotedArgv = built.argv.map(arg => `'${arg.replace(/'/g, `'\\''`)}'`).join(' ')
+  const body = [
+    '#!/bin/sh',
+    'set -e',
+    envExports,
+    `exec ${quotedArgv}`,
+  ].filter(Boolean).join('\n')
+  writeFileSync(file, `${body}\n`, { mode: 0o700 })
+  chmodSync(file, 0o700)
+  return file
+}
+
+/** Opens a terminal with the command in it. Throws when the terminal cannot be opened. */
+export function launchInTerminal(terminal: SupportedTerminal, built: { command: string, argv: string[], env: Record<string, string> }): void {
+  const scriptPath = createEphemeralLauncherScript(built)
+  // The terminal reads the script as it starts, so it only has to last that long.
+  setTimeout(() => rmSync(dirname(scriptPath), { recursive: true, force: true }), 8000).unref()
+  const plan = buildTerminalLaunchPlan(terminal, built, scriptPath)
+  execFileSync(plan.executable, plan.args, { env: { ...process.env, ...built.env }, timeout: 5000 })
 }

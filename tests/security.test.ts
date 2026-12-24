@@ -149,9 +149,11 @@ describe('Round 2 P0 Security & Auth Hardening', () => {
 
   it('guards desktop agent routes against cross-origin CSRF and supports all 5 terminals (#190, #199, #254)', () => {
     const token = getDesktopAgentToken()
-    expect(guardDesktopRequest({ headers: { host: '127.0.0.1:47906', origin: 'https://evil.example', 'x-infrahq-desktop-token': token } }).ok).toBe(false)
-    expect(guardDesktopRequest({ headers: { host: '127.0.0.1:47906', origin: 'http://127.0.0.1:47906' } }).ok).toBe(false)
-    expect(guardDesktopRequest({ headers: { host: '127.0.0.1:47906', origin: 'craft://infrahq', 'x-infrahq-desktop-token': token } }).ok).toBe(true)
+    expect(guardDesktopRequest({ headers: { host: '127.0.0.1:47907', origin: 'https://evil.example', 'x-infrahq-desktop-token': token } }).ok).toBe(false)
+    expect(guardDesktopRequest({ headers: { host: '127.0.0.1:47907', origin: 'http://localhost.evil.example', 'x-infrahq-desktop-token': token } }).ok).toBe(false)
+    expect(guardDesktopRequest({ headers: { host: '127.0.0.1.evil.example:47907', origin: 'http://127.0.0.1:47907', 'x-infrahq-desktop-token': token } }).ok).toBe(false)
+    expect(guardDesktopRequest({ headers: { host: '127.0.0.1:47907', origin: 'http://127.0.0.1:47907' } }).ok).toBe(false)
+    expect(guardDesktopRequest({ headers: { host: '127.0.0.1:47907', origin: 'craft://infrahq', 'x-infrahq-desktop-token': token } }).ok).toBe(true)
 
     expect(isValidIpv4Address('999.999.999.999')).toBe(false)
     expect(isValidIpv4Address('49.13.84.210')).toBe(true)
