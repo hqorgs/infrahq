@@ -8,32 +8,35 @@ const navActive = '/changelog'
 
 const releases = [
   {
-    version: 'Unreleased',
-    date: 'December 2026',
+    version: 'v1.0.0-rc.5',
+    date: '2026-12-23',
     title: 'Real deployments, real sign-in and strict workspace boundaries',
     highlights: [
       'Every query, webhook, export and compatibility API stays inside the workspace that asks',
       'Two-factor codes, passkeys and invitations work end to end, and API keys can be limited by project, address and role',
-      'Deployments, commands and backups run over SSH on connected servers. Anything only simulated says so',
+      'Sign in through your company with OpenID Connect, tied to an email domain you have shown to be yours',
+      'Forgotten passwords can be reset, by mail or from the command line',
+      'Deployments and commands run over SSH on connected servers. Anything only simulated says so',
+      'MySQL and Postgres databases on connected servers are backed up to your own storage on a schedule, and restored from there',
       'The scheduler now polls your clouds every five minutes, announces an alert once, and prunes old records',
       'Self-hosting runs the production server: container image, Helm chart and Linux installer',
       'A VS Code extension, and the Forge command line as a single file for macOS and Linux',
     ],
   },
   {
-    version: 'v1.5.0',
+    version: 'v1.0.0-rc.4',
     date: '2026-12-19',
     title: 'Drop-In Laravel Cloud, Vapor, Forge, Vercel & Netlify APIs, 12 Pantry Runtimes & 20/20 Zero-CLS',
     highlights: [
       'Drop-in compatibility APIs: Laravel Cloud JSON:API 1.0 (/api/cloud), Laravel Vapor CLI & vapor-core (/api/vapor), Laravel Forge v1 (/api/forge/v1), Vercel (/api/vercel) & Netlify (/api/netlify)',
       '12 Pantry-native polyglot runtimes (Laravel, WordPress, Rails 8, Stacks, Next.js, Nuxt, Astro, Django, FastAPI, Go, Rust, Phoenix) with fleet drift/CVE auditing and rolling canary upgrades',
       '20/20 (100%) Zero-CLS SSR-hydrated dashboard views, multiplexed SSE EventStream (/api/events/stream), and interactive multi-spec /docs/api Playground',
-      'Enterprise Security Control Center: pre-deploy secret leak scanner, SAML/OIDC SSO + SCIM, WAF OWASP packs, 2-person approval quorum, asciinema .cast SSH audit logs, and SOC 2/HIPAA evidence export',
+      'Enterprise Security Control Center: pre-deploy secret leak scanner, WAF OWASP packs, 2-person approval quorum, asciinema .cast SSH audit logs, and SOC 2/HIPAA evidence export',
       'Production /healthz, /readyz, Prometheus /metrics, Terraform HCL export, keyless OIDC CI workflows, public /status/{slug} pages, and 1-command self-host install.sh',
     ],
   },
   {
-    version: 'v1.4.0',
+    version: 'v1.0.0-rc.4',
     date: '2026-12-18',
     title: 'Model-Driven Migrations, BugHQ-Grade STX Mobile, 1-Click HQ Stack & Self-Dogfooding',
     highlights: [
@@ -45,7 +48,7 @@ const releases = [
     ],
   },
   {
-    version: 'v1.3.0',
+    version: 'v1.0.0-rc.4',
     date: '2026-12-18',
     title: 'AI Copilot, GPU Fleet, Preview Forward-Auth, Edge KV & Sovereign EU Mode',
     highlights: [
