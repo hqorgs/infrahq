@@ -4,7 +4,7 @@
 import { formatUsdCents } from '../../../app/Billing/limits'
 import { renderDailySpendChart, renderSpendSankey } from '../../../app/Services/ChartsAndMapsService'
 import { computeUnitEconomics, fetchCloudProviderStatuses, getArm64SpotRecommendations, getFleetSnapshot } from '../../../app/Services/InfraInventoryService'
-import { getBudgetSettings, getCloudCredits, listGpuNodes } from '../../../app/Support/state-store'
+import { getBudgetSettings, getCloudCredits, listEnvironments, listGpuNodes } from '../../../app/Support/state-store'
 import { pageWorkspace } from '../../../app/Support/page-context'
 
 definePageMeta({ middleware: ['workspace'] })
@@ -39,6 +39,9 @@ const spendSeedJson = JSON.stringify({
     currency: budget.currency || 'USD',
   },
   credits: cloudCredits,
+  // A sample workspace has no days of its own to compare.
+  dailySpendCents: snap.source === 'baseline' ? [] : snap.dailySpend.map(d => Math.round((d.aws + d.gcp + d.hetzner) * 100)),
+  environments: listEnvironments(teamId).filter(e => e.kind !== 'production').map(e => ({ id: e.id, name: e.name })),
   waste: wasteItems.map(w => ({ id: w.id, cents: w.monthlySavingsCents || 0 })),
 }).replace(/</g, '\\u003c')
 </script>
@@ -59,31 +62,22 @@ const arbitrageReport = state<any>(null)
 const anomalyReport = state<any>(null)
 const sleepSchedule = state<any>(null)
 
+const dailySpendCents = state<number[]>([])
+const environments = state<any[]>([])
+const sleepEnvId = state('')
+
 async function loadCrossCloudArbitrage() {
-  const res = await fetch('/api/finops/arbitrage')
-  if (res.ok)
-    arbitrageReport.set(await res.json())
+  arbitrageReport.set(await apiDo('/api/finops/arbitrage', { method: 'GET' }))
 }
 
 async function runSpendAnomalyCheck() {
-  const res = await apiFetch('/api/finops/anomaly-check', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ dailySpendCents: [320, 340, 310, 330, 480] }),
-  })
-  if (res.ok)
-    anomalyReport.set(await res.json())
+  anomalyReport.set(await apiDo('/api/finops/anomaly-check', { body: { dailySpendCents: dailySpendCents() } }))
 }
 
 async function planStagingSleep() {
-  const res = await apiFetch('/api/finops/staging-sleep', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ sleepCron: '0 20 * * 1-5', wakeCron: '0 7 * * 1-5', estimatedMonthlyCents: 6000 }),
-  })
-  if (res.ok)
-    sleepSchedule.set(await res.json())
+  sleepSchedule.set(await apiDo('/api/finops/staging-sleep', { body: { environmentId: sleepEnvId(), sleepCron: '0 20 * * 1-5', wakeCron: '0 7 * * 1-5' } }))
 }
+
 const selectedSavings = state<string[]>([])
 const wasteLookup = state<Array<{ id: string, cents: number }>>([])
 const baseProjectedUsd = state(0)
@@ -96,12 +90,6 @@ function fmtMoney(usdAmount: number): string {
   return `${symbols[c]}${Math.round(usdAmount * rates[c]).toLocaleString()}`
 }
 
-function fireToast(text: string) {
-  try {
-    (globalThis as any).window?.dispatchEvent?.(new CustomEvent('ihq:toast', { detail: { text } }))
-  }
-  catch {}
-}
 
 onMount(async () => {
   try {
@@ -125,6 +113,9 @@ onMount(async () => {
         gcpMonthlyCreditUsd.set(Number(seed.credits.gcp?.monthlyAllowanceUsd ?? 0))
         hetznerCreditPoolUsd.set(Number(seed.credits.hetzner?.balanceUsd ?? 0))
       }
+      dailySpendCents.set(seed.dailySpendCents || [])
+      environments.set(seed.environments || [])
+      sleepEnvId.set(seed.environments?.[0]?.id || '')
       if (Array.isArray(seed.waste) && seed.waste.length) {
         wasteLookup.set(seed.waste)
         selectedSavings.set(seed.waste.map((w: any) => w.id))
@@ -176,44 +167,31 @@ const newProjectedUsd = derived(() => Math.max(0, baseProjectedUsd() - simulated
 const budgetUsagePct = derived(() => Math.min(150, Math.round((newProjectedUsd() / Math.max(1, budgetUsd())) * 100)))
 
 async function saveBudget() {
-  const res = await apiFetch('/api/budgets', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
+  await apiDo('/api/budgets', {
+    body: {
       monthlyBudgetUsd: budgetUsd(),
       budgetAlertPct: alertPct(),
       hardCapEnabled: hardCapEnabled(),
       autoHibernateOnCap: autoHibernateOnCap(),
       currency: currency(),
-    }),
-  })
-  if (res.ok) {
-    fireToast(`Saved ${fmtMoney(budgetUsd())}/mo cap (alert ${alertPct()}%)`)
-  }
+    },
+  }, `Saved a budget of ${fmtMoney(budgetUsd())} a month, with an alert at ${alertPct()}%`)
 }
 
 async function saveCredits() {
   if (savingCredits())
     return
   savingCredits.set(true)
-  try {
-    const res = await apiFetch('/api/credits', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        aws: { mode: 'pool', balanceUsd: Number(awsCreditPoolUsd()) || 0, asOfDate: awsCreditAsOf().trim() },
-        gcp: { mode: 'monthly', monthlyAllowanceUsd: Number(gcpMonthlyCreditUsd()) || 0 },
-        hetzner: { mode: 'pool', balanceUsd: Number(hetznerCreditPoolUsd()) || 0 },
-      }),
-    })
-    if (res.ok) {
-      fireToast('Saved cloud credits. Refreshing net spend...')
-      setTimeout(() => location.reload(), 350)
-    }
-  }
-  finally {
-    savingCredits.set(false)
-  }
+  const body = await apiDo('/api/credits', {
+    body: {
+      aws: { mode: 'pool', balanceUsd: Number(awsCreditPoolUsd()) || 0, asOfDate: awsCreditAsOf().trim() },
+      gcp: { mode: 'monthly', monthlyAllowanceUsd: Number(gcpMonthlyCreditUsd()) || 0 },
+      hetzner: { mode: 'pool', balanceUsd: Number(hetznerCreditPoolUsd()) || 0 },
+    },
+  }, 'Saved your credits')
+  savingCredits.set(false)
+  if (body)
+    setTimeout(() => location.reload(), 350)
 }
 </script>
 
@@ -307,12 +285,12 @@ async function saveCredits() {
       </div>
       <div class="flex flex-wrap gap-3 items-end">
         <div>
-          <label class="block mb-1 text-fg-muted text-xs">Monthly Cap (USD)</label>
-          <input type="number" min="100" max="500000" step="50" :value="budgetUsd()" @input="budgetUsd.set(Number($event.target.value) || 500)" class="px-3 py-1.5 w-28 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          <label for="f-budget-usd" class="block mb-1 text-fg-muted text-xs">Monthly Cap (USD)</label>
+          <input id="f-budget-usd" type="number" min="100" max="500000" step="50" :value="budgetUsd()" @input="budgetUsd.set(Number($event.target.value) || 500)" class="px-3 py-1.5 w-28 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
         </div>
         <div>
-          <label class="block mb-1 text-fg-muted text-xs">Alert at (%)</label>
-          <input type="number" min="25" max="100" step="5" :value="alertPct()" @input="alertPct.set(Number($event.target.value) || 80)" class="px-3 py-1.5 w-20 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          <label for="f-alert-pct" class="block mb-1 text-fg-muted text-xs">Alert at (%)</label>
+          <input id="f-alert-pct" type="number" min="25" max="100" step="5" :value="alertPct()" @input="alertPct.set(Number($event.target.value) || 80)" class="px-3 py-1.5 w-20 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
         </div>
         <button type="button" @click="saveBudget()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control ihq-btn">Save Guardrail</button>
       </div>
@@ -327,20 +305,20 @@ async function saveCredits() {
         </div>
         <div class="flex flex-wrap gap-3 items-end">
           <div>
-            <label class="block mb-1 text-fg-muted text-xs">AWS Credit Pool (USD)</label>
-            <input type="number" min="0" max="1000000" step="50" :value="awsCreditPoolUsd()" @input="awsCreditPoolUsd.set(Number($event.target.value) || 0)" class="px-3 py-1.5 w-32 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+            <label for="f-aws-credit-pool-usd" class="block mb-1 text-fg-muted text-xs">AWS Credit Pool (USD)</label>
+            <input id="f-aws-credit-pool-usd" type="number" min="0" max="1000000" step="50" :value="awsCreditPoolUsd()" @input="awsCreditPoolUsd.set(Number($event.target.value) || 0)" class="px-3 py-1.5 w-32 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
           </div>
           <div>
-            <label class="block mb-1 text-fg-muted text-xs">AWS As-Of Date (Auto-Burn)</label>
-            <input type="date" :value="awsCreditAsOf()" @input="awsCreditAsOf.set($event.target.value)" class="px-2.5 py-1.5 w-36 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+            <label for="f-aws-credit-as-of" class="block mb-1 text-fg-muted text-xs">AWS As-Of Date (Auto-Burn)</label>
+            <input id="f-aws-credit-as-of" type="date" :value="awsCreditAsOf()" @input="awsCreditAsOf.set($event.target.value)" class="px-2.5 py-1.5 w-36 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
           </div>
           <div>
-            <label class="block mb-1 text-fg-muted text-xs">GCP Monthly Credit (USD/mo)</label>
-            <input type="number" min="0" max="100000" step="10" :value="gcpMonthlyCreditUsd()" @input="gcpMonthlyCreditUsd.set(Number($event.target.value) || 0)" class="px-3 py-1.5 w-32 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+            <label for="f-gcp-monthly-credit-usd" class="block mb-1 text-fg-muted text-xs">GCP Monthly Credit (USD/mo)</label>
+            <input id="f-gcp-monthly-credit-usd" type="number" min="0" max="100000" step="10" :value="gcpMonthlyCreditUsd()" @input="gcpMonthlyCreditUsd.set(Number($event.target.value) || 0)" class="px-3 py-1.5 w-32 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
           </div>
           <div>
-            <label class="block mb-1 text-fg-muted text-xs">Hetzner Credits (USD)</label>
-            <input type="number" min="0" max="100000" step="10" :value="hetznerCreditPoolUsd()" @input="hetznerCreditPoolUsd.set(Number($event.target.value) || 0)" class="px-3 py-1.5 w-28 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+            <label for="f-hetzner-credit-pool-usd" class="block mb-1 text-fg-muted text-xs">Hetzner Credits (USD)</label>
+            <input id="f-hetzner-credit-pool-usd" type="number" min="0" max="100000" step="10" :value="hetznerCreditPoolUsd()" @input="hetznerCreditPoolUsd.set(Number($event.target.value) || 0)" class="px-3 py-1.5 w-28 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
           </div>
           <button type="button" @click="saveCredits()" :disabled="savingCredits()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control ihq-btn" :text="savingCredits() ? 'Saving...' : 'Save Credits'">Save Credits</button>
         </div>
@@ -368,7 +346,7 @@ async function saveCredits() {
       <p class="font-mono text-[11px] text-fg-muted uppercase">Upstream Cloud Status</p>
       <div class="flex flex-wrap gap-1.5 mt-2">
         @foreach(upstreamStatuses as st)
-          <span class="px-2 py-0.5 font-mono text-[10px] uppercase rounded-pill"  title="{{ st.summary }}">{{ st.provider }}: {{ st.status }}</a>
+          <span class="px-2 py-0.5 font-mono text-[10px] uppercase rounded-pill" title="{{ st.summary }}">{{ st.provider }}: {{ st.status }}</span>
         @endforeach
       </div>
     </div>
@@ -388,7 +366,7 @@ async function saveCredits() {
   <div :show="activeTab() === 'overview'" class="overflow-hidden bg-panel border border-line rounded-panel ihq-tab-panel">
     <div class="flex items-center justify-between px-5 py-4 border-b border-line">
       <h2 class="font-semibold text-fg-strong text-sm">Spend by Provider &amp; Service</h2>
-      <span class="font-mono text-fg-muted text-xs">{{ snap.source === 'live' ? 'LIVE CLOUD BILLING' : 'BASELINE' }} · {{ snap.spend.length }} line items</span>
+      <span class="font-mono text-fg-muted text-xs">{{ snap.source === 'baseline' ? 'Sample data' : 'From your cloud accounts' }} · {{ snap.spend.length }} line items</span>
     </div>
     <div class="overflow-x-auto">
       <table class="w-full text-left text-xs">
@@ -461,26 +439,29 @@ async function saveCredits() {
   <div :show="activeTab() === 'savings' || activeTab() === 'guardrails'" class="p-5 bg-panel border border-line rounded-panel ihq-tab-panel">
     <div class="flex flex-wrap gap-3 items-center justify-between mb-3">
       <div>
-        <h2 class="font-semibold text-fg-strong text-sm">Arbitrage, Anomalies &amp; Staging Sleep</h2>
-        <p class="text-fg-muted text-xs">Surface live AWS/GCP to Hetzner ARM64 right-sizing savings, burn-rate spikes, and automated off-hours hibernation.</p>
+        <h2 class="font-semibold text-fg-strong text-sm">Cheaper providers, unusual days and quiet hours</h2>
+        <p class="text-fg-muted text-xs">Rough estimates to help you decide. Nothing is moved, stopped or scheduled from here.</p>
       </div>
       <div class="flex flex-wrap gap-1.5">
-        <button type="button" @click="loadCrossCloudArbitrage()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Analyze Arbitrage</button>
-        <button type="button" @click="runSpendAnomalyCheck()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Check Anomaly</button>
-        <button type="button" @click="planStagingSleep()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Schedule Staging Sleep</button>
+        <button type="button" @click="loadCrossCloudArbitrage()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Compare providers</button>
+        <button type="button" @click="runSpendAnomalyCheck()" :disabled="dailySpendCents().length < 2" :title="dailySpendCents().length < 2 ? 'Needs at least two days of billing data' : ''" class="disabled:opacity-50 px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Check the last day</button>
+        <select aria-label="Environment to put to sleep" :show="environments().length > 0" :value="sleepEnvId()" @change="sleepEnvId.set($event.target.value)" class="px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">
+          <template :for="env in environments()" :key="env.id"><option :value="env.id" :text="env.name"></option></template>
+        </select>
+        <button type="button" @click="planStagingSleep()" :disabled="!sleepEnvId()" class="disabled:opacity-50 px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Estimate quiet hours</button>
       </div>
     </div>
-    <p :show="anomalyReport() !== null" class="mb-2 font-mono text-xs" :class="anomalyReport()?.anomalyDetected ? 'text-danger' : 'text-success'" :text="`Burn deviation: ${anomalyReport()?.deviationPct || 0}% · Projected $${anomalyReport()?.projectedMonthlyUsd || 0}/mo`"></p>
-    <p :show="sleepSchedule() !== null" class="mb-2 font-mono text-success text-xs" :text="`Staging sleep ${sleepSchedule()?.sleepCron || ''} / wake ${sleepSchedule()?.wakeCron || ''} saves ~${sleepSchedule()?.estimatedSavingsPct || 0}% ($${sleepSchedule()?.estimatedMonthlySavingsUsd || 0}/mo)`"></p>
+    <p :show="anomalyReport() !== null" class="mb-2 font-mono text-xs" :class="anomalyReport()?.anomalyDetected ? 'text-danger' : 'text-success'" :text="`The last day was ${anomalyReport()?.deviationPct || 0}% off the average. At that rate a month costs $${anomalyReport()?.projectedMonthlyUsd || 0}.`"></p>
+    <p :show="sleepSchedule() !== null" class="mb-2 font-mono text-success text-xs" :text="`Asleep on weekday nights and weekends, it would cost about $${sleepSchedule()?.estimatedMonthlySavingsUsd || 0} less a month.`"></p>
     <div :show="arbitrageReport() !== null" class="flex flex-col gap-2">
-      <p class="font-mono text-success text-xs" :text="`Total cross-cloud arbitrage savings: $${arbitrageReport()?.totalPotentialSavingsUsd || 0}/mo`"></p>
+      <p class="font-mono text-success text-xs" :text="(arbitrageReport()?.recommendations || []).length === 0 ? 'Nothing here looks cheaper elsewhere.' : `Up to about $${arbitrageReport()?.totalPotentialSavingsUsd || 0} a month`"></p>
       <template :for="(rec, idx) in (arbitrageReport()?.recommendations || [])" :key="idx">
         <div class="flex flex-wrap gap-2 items-center justify-between p-3 bg-surface border border-line rounded-control">
           <div>
             <p class="font-semibold text-fg-strong text-xs" :text="`${rec.resourceName} (${rec.currentProvider.toUpperCase()} -> ${rec.suggestedTarget})`"></p>
             <p class="text-fg-muted text-xs" :text="rec.rationale"></p>
           </div>
-          <span class="font-mono font-semibold text-success text-xs" :text="`Save $${rec.estimatedMonthlySavingsUsd}/mo`"></span>
+          <span class="font-mono font-semibold text-success text-xs" :text="`about $${rec.estimatedMonthlySavingsUsd}/mo less`"></span>
         </div>
       </template>
     </div>

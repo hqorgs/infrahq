@@ -36,46 +36,30 @@ const postureSeedJson = JSON.stringify({
 <script client>
 const findings = state<any[]>([])
 const orphaned = state<any[]>([])
-const score = state(0)
+const score = state<number | null>(null)
 const severityFilter = state('all')
 const providerFilter = state('all')
 const euModeEnabled = state(false)
-const scanBusy = state(false)
 const remediateBusyId = state('')
 
 async function lockDownFinding(f: any) {
   if (remediateBusyId())
     return
   const url = `/api/posture/${encodeURIComponent(f.id)}/remediate`
-  const send = (payload: Record<string, unknown>) => apiFetch(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  })
   remediateBusyId.set(f.id)
   try {
     // The server names the command it would run, so what is agreed to is what runs.
-    const previewRes = await send({ execute: false })
-    const preview = await previewRes.json()
-    if (!previewRes.ok || !preview.ok) {
-      fireToast(preview.error || 'Could not prepare a fix')
+    const preview = await apiDo(url, { body: { execute: false } })
+    if (!preview)
       return
-    }
     if (!preview.executable) {
       await stxAlert(`${preview.output}\n\nCommand:\n${preview.command}`)
       return
     }
-    const ok = await stxConfirm(`Lock down "${f.title}" (${f.resourceName})?\n\nInfraHQ will run:\n${preview.command}`)
-    if (!ok)
+    if (!await stxConfirm(`Lock down "${f.title}" (${f.resourceName})?\n\nInfraHQ will run:\n${preview.command}`))
       return
-    const res = await send({ execute: true, expectedCommand: preview.command })
-    const body = await res.json()
-    if (!res.ok || !body.ok) {
-      fireToast(body.error || 'Remediation failed')
-      return
-    }
-    findings.set(findings().map(item => item.id === f.id ? { ...item, status: 'fixed' } : item))
-    fireToast(body.output || `Locked down ${f.resourceName}`)
+    if (await apiDo(url, { body: { execute: true, expectedCommand: preview.command } }, b => b.output || `Locked down ${f.resourceName}`))
+      findings.set(findings().map(item => item.id === f.id ? { ...item, status: 'fixed' } : item))
   }
   finally {
     remediateBusyId.set('')
@@ -83,61 +67,22 @@ async function lockDownFinding(f: any) {
 }
 
 async function cleanupOrphan(item: any) {
-  const ok = await stxConfirm(`Delete orphaned ${item.kind} "${item.name}" (${item.provider.toUpperCase()})?`)
-  if (!ok)
+  if (!await stxConfirm(`Delete ${item.kind} "${item.name}" (${item.provider.toUpperCase()})? This cannot be undone.`))
     return
-  const res = await apiFetch(`/api/resources/${encodeURIComponent(item.id)}/action`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ action: 'delete', confirmName: item.name }),
-  })
-  const body = await res.json()
-  if (res.ok && body.ok) {
+  if (await apiDo(`/api/resources/${encodeURIComponent(item.id)}/action`, { body: { action: 'delete', confirmName: item.name } }, b => b.receipt?.detail || `Deleted ${item.name}`))
     orphaned.set(orphaned().filter(x => x.id !== item.id))
-    fireToast(body.receipt?.detail || `Cleaned up ${item.name}`)
-  }
-  else {
-    fireToast(body.error || `Could not delete ${item.name}`)
-  }
 }
 
-function fireToast(text: string) {
-  try {
-    (globalThis as any).window?.dispatchEvent?.(new CustomEvent('ihq:toast', { detail: { text } }))
-  }
-  catch {}
-}
 
 async function toggleEuSovereignMode() {
-  const next = !euModeEnabled()
-  const res = await apiFetch('/api/compliance/eu-sovereign', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ enabled: next }),
-  })
-  if (res.ok) {
-    euModeEnabled.set(next)
-    fireToast(next ? 'EU Sovereign Residency enforced' : 'EU Sovereign Residency relaxed')
-  }
+  const body = await apiDo('/api/sovereign', { body: { euOnly: !euModeEnabled() } }, b => b.data.euOnly ? 'Only regions in the EU are allowed now' : 'All regions are allowed again')
+  if (body)
+    euModeEnabled.set(Boolean(body.data.euOnly))
 }
 
-async function runQuickSecurityScan() {
-  scanBusy.set(true)
-  try {
-    const res = await apiFetch('/api/security/malware/scan', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ fileName: 'release-bundle.tar.gz', content: 'clean-release-probe' }),
-    })
-    const data = await res.json()
-    fireToast(data.ok ? `Guardian scan: ${data.data?.verdict || 'clean'} (${data.data?.driver || 'auto'})` : 'Scan check completed')
-  }
-  finally {
-    scanBusy.set(false)
-  }
-}
 
 onMount(async () => {
+  void apiAction('/api/sovereign', { method: 'GET' }).then(res => euModeEnabled.set(Boolean(res.body?.data?.euOnly)))
   try {
     const seedEl = (globalThis as any).document?.getElementById?.('ihq-posture-seed')
     const seedTxt = seedEl?.getAttribute?.('data-seed')
@@ -154,54 +99,30 @@ onMount(async () => {
   }
   catch {}
 
-  try {
-    const res = await fetch('/api/posture')
-    if (res.ok) {
-      const data = await res.json()
-      const list = data.findings || data.data?.findings || []
-      findings.set(list)
-      const resolvedScore = typeof data.score === 'number'
-        ? data.score
-        : typeof data.postureScore === 'number'
-          ? data.postureScore
-          : typeof data.totals?.postureScore === 'number'
-            ? data.totals.postureScore
-            : Math.max(
-                0,
-                100
-                - list.filter((f: any) => (f.status || 'open') === 'open' && f.severity === 'critical').length * 14
-                - list.filter((f: any) => (f.status || 'open') === 'open' && f.severity === 'high').length * 8
-                - list.filter((f: any) => (f.status || 'open') === 'open').length * 2,
-              )
-      score.set(resolvedScore)
-    }
+  const res = await apiAction('/api/posture', { method: 'GET' })
+  if (!res.ok) {
+    showToast(res.error, 'error')
+    return
   }
-  catch {
-    // ignore
-  }
+  findings.set(res.body.findings || res.body.data?.findings || [])
+  score.set(res.body.score ?? res.body.postureScore ?? res.body.totals?.postureScore ?? null)
 })
 
-async function setStatus(id: string, status: 'open' | 'fixed' | 'muted') {
-  const res = await apiFetch(`/api/posture/${encodeURIComponent(id)}/status`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ status }),
-  })
-  const data = await res.json()
-  if (data.ok) {
-    findings.set(findings().map(f => f.id === id ? { ...f, status } : f))
-    score.set(data.score)
-    fireToast(`Marked finding ${id} as ${status} -> Posture Score ${data.score}/100`)
-  }
+async function setStatus(f: any, status: 'open' | 'fixed' | 'muted') {
+  const body = await apiDo(`/api/posture/${encodeURIComponent(f.id)}/status`, { body: { status } }, `${f.title}: ${status}`)
+  if (!body)
+    return
+  findings.set(findings().map(item => item.id === f.id ? { ...item, status } : item))
+  score.set(body.score)
 }
 
 async function copyCli(cmd: string) {
   try {
     await navigator.clipboard.writeText(cmd)
-    fireToast('Copied remediation CLI command')
+    showToast('Copied the command')
   }
   catch {
-    fireToast(cmd)
+    await stxAlert(cmd)
   }
 }
 </script>
@@ -219,7 +140,6 @@ async function copyCli(cmd: string) {
     </div>
     <div class="flex flex-wrap gap-2 items-center">
       <a href="/trust" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control">Trust Center</a>
-      <button type="button" @click="runQuickSecurityScan()" :disabled="scanBusy()" class="px-2.5 py-1 min-w-[68px] font-medium text-center text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control" :text="scanBusy() ? 'Scanning...' : 'Scan'">Scan</button>
       <button type="button" @click="toggleEuSovereignMode()" class="px-2.5 py-1 min-w-[82px] font-medium text-center text-xs border rounded-control" :class="euModeEnabled() ? 'bg-success/15 text-success border-success/40' : 'bg-panel text-fg-strong border-line'" :text="euModeEnabled() ? 'EU Only: ON' : 'EU Only'">EU Only</button>
       <a href="/api/export/compliance.json" download="infrahq-soc2-evidence-bundle.json" class="px-2.5 py-1 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Export SOC 2</a>
       <span class="px-2.5 py-1 font-bold font-mono tabular-nums text-fg-strong text-xs bg-panel border border-line rounded-control" :text="`${score() || {{ initialScore }}}/100`">{{ initialScore }}/100</span>
@@ -271,9 +191,9 @@ async function copyCli(cmd: string) {
           </div>
           <div class="flex gap-1.5 items-center">
             <button type="button" :show="f.status === 'open'" :disabled="remediateBusyId() === f.id" @click="lockDownFinding(f)" class="px-2.5 py-1 font-semibold text-white text-xs bg-danger hover:bg-danger/90 rounded-control ihq-btn" :text="remediateBusyId() === f.id ? 'Locking...' : 'Lock Down'">Lock Down</button>
-            <button type="button" :show="f.status === 'open'" @click="setStatus(f.id, 'fixed')" class="px-2.5 py-1 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control ihq-btn">Mark Fixed</button>
-            <button type="button" :show="f.status === 'open'" @click="setStatus(f.id, 'muted')" class="px-2.5 py-1 font-medium text-fg-muted text-xs bg-surface border border-line rounded-control ihq-btn">Mute</button>
-            <button type="button" :show="f.status !== 'open'" @click="setStatus(f.id, 'open')" class="px-2.5 py-1 font-medium text-fg-muted text-xs bg-surface border border-line rounded-control ihq-btn">Reopen</button>
+            <button type="button" :show="f.status === 'open'" @click="setStatus(f, 'fixed')" class="px-2.5 py-1 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control ihq-btn">Mark Fixed</button>
+            <button type="button" :show="f.status === 'open'" @click="setStatus(f, 'muted')" class="px-2.5 py-1 font-medium text-fg-muted text-xs bg-surface border border-line rounded-control ihq-btn">Mute</button>
+            <button type="button" :show="f.status !== 'open'" @click="setStatus(f, 'open')" class="px-2.5 py-1 font-medium text-fg-muted text-xs bg-surface border border-line rounded-control ihq-btn">Reopen</button>
           </div>
         </div>
         <p class="text-fg-muted text-sm" :text="f.description"></p>

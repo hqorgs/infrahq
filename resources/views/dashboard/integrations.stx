@@ -20,12 +20,10 @@ const selfMatrix = state<{ configuredCount: number, totalCoreServices: number, r
 const stackBusy = state(false)
 const orgToken = state('')
 const verifyBusy = state(false)
-const notice = state('')
-const errorNotice = state('')
-const dnsDomain = state('infrahq.org')
+const dnsDomain = state('')
 const dnsRecords = state<any[]>([])
 const connectingSlug = state('')
-const projectSlugInput = state('infrahq')
+const projectSlugInput = state('')
 const searchParams = useSearchParams()
 const cliConnectCode = state('')
 const cliConnectInfo = state<any>(null)
@@ -34,48 +32,22 @@ const cliApproving = state(false)
 
 async function loadCliConnect(code: string) {
   cliConnectCode.set(code)
-  try {
-    const res = await fetch(`/api/cli/connect/${encodeURIComponent(code)}/describe`)
-    if (res.ok) {
-      cliConnectInfo.set(await res.json())
-    }
-    else {
-      const body = await res.json().catch(() => ({}))
-      errorNotice.set(body.error || 'CLI connect request expired or invalid.')
-    }
-  }
-  catch {
-    errorNotice.set('Could not reach CLI connect describe endpoint.')
-  }
+  cliConnectInfo.set(await apiDo(`/api/cli/connect/${encodeURIComponent(code)}/describe`, { method: 'GET' }))
 }
 
 async function approveCliConnect() {
-  if (!cliConnectCode())
+  if (!cliConnectCode() || cliApproving())
     return
   cliApproving.set(true)
-  errorNotice.set('')
-  try {
-    const res = await apiFetch(`/api/cli/connect/${encodeURIComponent(cliConnectCode())}/approve`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        confirm: cliConfirmInput().trim().toUpperCase(),
-        project: projectSlugInput().trim() || cliConnectInfo()?.app || 'infrahq',
-      }),
-    })
-    const body = await res.json()
-    if (!res.ok || !body.ok) {
-      errorNotice.set(body.error || 'Could not approve CLI connection.')
-      return
-    }
-    notice.set(`Approved CLI device connection for ${cliConnectInfo()?.app || 'HQ App'} (${body.project}). You can return to your terminal now.`)
-    cliConnectCode.set('')
-    cliConnectInfo.set(null)
-    cliConfirmInput.set('')
-  }
-  finally {
-    cliApproving.set(false)
-  }
+  const body = await apiDo(`/api/cli/connect/${encodeURIComponent(cliConnectCode())}/approve`, {
+    body: { confirm: cliConfirmInput().trim().toUpperCase(), project: projectSlugInput().trim() || cliConnectInfo()?.app },
+  }, 'Approved. You can go back to your terminal.')
+  cliApproving.set(false)
+  if (!body)
+    return
+  cliConnectCode.set('')
+  cliConnectInfo.set(null)
+  cliConfirmInput.set('')
 }
 
 async function loadCatalog() {
@@ -89,75 +61,41 @@ async function loadCatalog() {
     selfMatrix.set((await selfRes.json()).data || { configuredCount: 0, totalCoreServices: 8, rows: [] })
 }
 
+/** The project and domain every service is set up for. */
+const stackTarget = () => ({ projectSlug: projectSlugInput().trim(), domain: dnsDomain().trim(), orgToken: orgToken().trim() || undefined })
+const targetReady = derived(() => projectSlugInput().trim() !== '' && dnsDomain().trim() !== '')
+
 async function provisionFullStack() {
+  if (stackBusy())
+    return
   stackBusy.set(true)
-  errorNotice.set('')
-  try {
-    const res = await apiFetch('/api/hq/provision-stack', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ projectSlug: projectSlugInput().trim() || 'infrahq', domain: dnsDomain().trim() || 'infrahq.org', orgToken: orgToken().trim() || undefined }),
-    })
-    const body = await res.json()
-    if (res.ok && body.ok) {
-      notice.set(`1-Click HQ Stack provisioned: ${body.summary.provisioned} services, ${body.summary.totalEnvKeys} env keys, ${body.summary.totalDnsRecords} DNS records.`)
-      await loadCatalog()
-    }
-    else {
-      errorNotice.set(body.error || 'Could not provision HQ stack.')
-    }
-  }
-  finally {
-    stackBusy.set(false)
-  }
+  const body = await apiDo('/api/hq/provision-stack', { body: stackTarget() }, b => `Connected ${b.summary.provisioned} services`)
+  stackBusy.set(false)
+  if (body)
+    await loadCatalog()
 }
 
 async function verifyAllConnections() {
+  if (verifyBusy())
+    return
   verifyBusy.set(true)
-  try {
-    const res = await apiFetch('/api/hq/verify-all', { method: 'POST' })
-    const body = await res.json()
-    if (res.ok && body.ok) {
-      notice.set(`Verified ${body.checked} HQ connections (${body.healthy} healthy).`)
-    }
-  }
-  finally {
-    verifyBusy.set(false)
-  }
+  await apiDo('/api/hq/verify-all', {}, b => b.checked ? `${b.healthy} of ${b.checked} connections answer` : 'Nothing is connected yet')
+  verifyBusy.set(false)
 }
 
 async function connectService(slug: string, defaultUrl: string) {
   connectingSlug.set(slug)
-  errorNotice.set('')
-  try {
-    const res = await apiFetch('/api/hq/provision', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ service: slug, url: defaultUrl, projectSlug: projectSlugInput().trim() || 'infrahq', domain: dnsDomain().trim() || 'infrahq.org', orgToken: orgToken().trim() || undefined }),
-    })
-    const body = await res.json()
-    if (body.ok) {
-      const byHand = (body.data?.dnsRecords || []).filter((r: any) => !r.created)
-      notice.set(`${slug} is connected.${byHand.length ? ` Add these DNS records yourself: ${byHand.map((r: any) => `${r.type} ${r.name} -> ${r.value}`).join('; ')}` : ''}`)
-      await loadCatalog()
-    }
-    else {
-      errorNotice.set(body.error || `Could not connect ${slug}.`)
-    }
-  }
-  finally {
-    connectingSlug.set('')
-  }
+  const body = await apiDo('/api/hq/provision', { body: { service: slug, url: defaultUrl, ...stackTarget() } }, `${slug} is connected`)
+  connectingSlug.set('')
+  if (!body)
+    return
+  dnsRecords.set((body.data?.dnsRecords || []).filter((r: any) => !r.created))
+  await loadCatalog()
 }
 
 async function previewCommsDns() {
-  const res = await apiFetch('/api/hq/commshq/dns-preview', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ domain: dnsDomain().trim() }),
-  })
-  const body = await res.json()
-  if (body.ok)
+  const body = await apiDo('/api/hq/commshq/dns-preview', { body: { domain: dnsDomain().trim() } })
+  if (body)
     dnsRecords.set(body.data || [])
 }
 
@@ -171,11 +109,10 @@ onMount(() => {
     }
   }
   catch {}
-  loadCatalog()
-  previewCommsDns()
+  void loadCatalog()
   const code = searchParams.get('connect')
   if (code)
-    loadCliConnect(code)
+    void loadCliConnect(code)
 })
 </script>
 
@@ -184,8 +121,8 @@ onMount(() => {
 <div class="flex flex-col gap-8">
   <div class="flex flex-wrap gap-4 items-end justify-between">
     <div class="flex flex-wrap gap-2 items-center">
-      <input type="text" placeholder="Project slug" :value="projectSlugInput()" @input="projectSlugInput.set($event.target.value)" class="px-3 py-1.5 w-32 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
-      <button type="button" @click="provisionFullStack()" :disabled="stackBusy()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control" :text="stackBusy() ? 'Provisioning...' : '1-Click Provision Full HQ Stack'">1-Click Provision Full HQ Stack</button>
+      <input aria-label="Project slug" type="text" placeholder="Project slug" :value="projectSlugInput()" @input="projectSlugInput.set($event.target.value)" class="px-3 py-1.5 w-32 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+      <button type="button" @click="provisionFullStack()" :disabled="stackBusy() || !targetReady()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control" :text="stackBusy() ? 'Connecting...' : 'Connect all services'">Connect all services</button>
       <button type="button" @click="verifyAllConnections()" :disabled="verifyBusy()" class="px-3 py-1.5 font-semibold text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control" :text="verifyBusy() ? 'Verifying...' : 'Verify All'">Verify All</button>
     </div>
   </div>
@@ -212,8 +149,6 @@ onMount(() => {
     </div>
   </div>
 
-  <div :show="notice() !== ''" role="status" aria-live="polite" class="px-4 py-2.5 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
-  <div :show="errorNotice() !== ''" role="alert" aria-live="assertive" class="px-4 py-2.5 font-mono text-danger text-xs bg-danger/10 border border-danger/30 rounded-control" :text="errorNotice()"></div>
 
   <div :show="cliConnectInfo() !== null" class="p-6 bg-panel border-2 border-accent/60 rounded-panel">
     <div class="flex flex-wrap gap-4 items-center justify-between">
@@ -223,7 +158,7 @@ onMount(() => {
         <p class="mt-1 text-fg-muted text-xs">Verify the confirmation code shown in your terminal before issuing scoped operator and read-only API keys.</p>
       </div>
       <div class="flex flex-wrap gap-2 items-center">
-        <input type="text" placeholder="XXXX-XXXX confirm code" :value="cliConfirmInput()" @input="cliConfirmInput.set($event.target.value)" class="px-3 py-2 w-48 font-mono text-fg-strong text-xs uppercase bg-surface border border-line rounded-control" />
+        <input aria-label="Confirmation code" type="text" placeholder="XXXX-XXXX confirm code" :value="cliConfirmInput()" @input="cliConfirmInput.set($event.target.value)" class="px-3 py-2 w-48 font-mono text-fg-strong text-xs uppercase bg-surface border border-line rounded-control" />
         <button type="button" @click="approveCliConnect()" :disabled="cliApproving()" class="px-4 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">
           <span :text="cliApproving() ? 'Authorizing...' : 'Approve & Issue Keys'">Approve &amp; Issue Keys</span>
         </button>
@@ -254,7 +189,7 @@ onMount(() => {
         </div>
         <div class="flex items-center justify-between pt-3 border-line border-t">
           <a :href="svc.url || svc.defaultUrl" target="_blank" rel="noopener" class="font-mono text-[11px] text-accent hover:underline" :text="(svc.url || svc.defaultUrl).replace(/^https?:\/\//, '')"></a>
-          <button type="button" @click="connectService(svc.slug, svc.defaultUrl)" :disabled="connectingSlug() === svc.slug" class="px-3 py-1 font-semibold text-xs rounded-control" :class="svc.connected ? 'bg-surface text-fg-strong border border-line' : 'bg-accent-solid text-accent-ink hover:bg-accent-solid-hover'" :text="svc.connected ? 'Reconnect' : 'Connect'"></button>
+          <button type="button" @click="connectService(svc.slug, svc.defaultUrl)" :disabled="connectingSlug() !== '' || !targetReady()" class="px-3 py-1 font-semibold text-xs rounded-control" :class="svc.connected ? 'bg-surface text-fg-strong border border-line' : 'bg-accent-solid text-accent-ink hover:bg-accent-solid-hover'" :text="svc.connected ? 'Reconnect' : 'Connect'"></button>
         </div>
       </article>
     </template>
@@ -267,8 +202,8 @@ onMount(() => {
         <p class="mt-1 text-fg-muted text-xs">A domain that sends mail through CommsHQ needs these SPF, DKIM, DMARC and Return-Path records.</p>
       </div>
       <div class="flex gap-2">
-        <input type="text" :value="dnsDomain()" @input="dnsDomain.set($event.target.value)" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
-        <button type="button" @click="previewCommsDns()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Generate Records</button>
+        <input aria-label="Domain" type="text" :value="dnsDomain()" @input="dnsDomain.set($event.target.value)" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        <button type="button" @click="previewCommsDns()" :disabled="!dnsDomain().trim()" class="disabled:opacity-50 px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Generate Records</button>
       </div>
     </div>
     <div class="flex flex-col gap-2">

@@ -1,7 +1,6 @@
 @extends('layouts/dashboard')
 
 <script server>
-import { evaluatePolicyAdmission } from '../../../app/Services/DevDatabaseAndAiService'
 import { getEnterpriseSsoConfig, listWafRulePacks } from '../../../app/Services/EnterpriseSecurityService'
 import { pageWorkspace } from '../../../app/Support/page-context'
 
@@ -11,16 +10,6 @@ const { teamId } = pageWorkspace()
 const pageTitle = 'Enterprise Governance, Policy-as-Code & OSCAL Compliance'
 const navActive = '/dashboard/governance'
 const govSeedJson = JSON.stringify({
-  policy: evaluatePolicyAdmission({
-    rules: [
-      { id: 'eu-prod', effect: 'deny', kind: 'require-eu-prod' },
-      { id: 'staging-budget', effect: 'deny', kind: 'max-staging-usd', limitUsd: 150 },
-      { id: 'no-public-db', effect: 'deny', kind: 'no-public-db' },
-    ],
-    environment: 'production',
-    region: 'us-east-1',
-    estimatedMonthlyUsd: 120,
-  }),
   wafPacks: listWafRulePacks(teamId),
   sso: getEnterpriseSsoConfig(teamId),
 }).replace(/</g, '\\u003c')
@@ -36,110 +25,70 @@ const policyResult = state<any>(null)
 const secretsProvider = state('1password')
 const syncPlan = state<any>(null)
 
+const secretKeys = state('')
+const providerKeys = state('')
+const packageList = state('')
 const licenseResult = state<any>(null)
 const secretScanInput = state('')
 const secretScanOut = state<any>(null)
 const wafPacks = state<any[]>([])
-const ssoIssuer = state('https://okta.example.com')
-const ssoDomain = state('infrahq.org')
-const ssoNotice = state('')
+const ssoIssuer = state('')
+const ssoDomain = state('')
+const ssoScim = state(false)
 const rotationPlan = state<any>(null)
 
-async function runSecretLeakScan() {
-  const res = await apiFetch('/api/security/secret-scan', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ content: secretScanInput() }),
-  })
-  if (res.ok)
-    secretScanOut.set(await res.json())
-}
+const names = (text: string) => text.split(/[\s,]+/).filter(Boolean)
 
-async function loadWafPacks() {
-  const res = await fetch('/api/security/waf-packs')
-  if (res.ok)
-    wafPacks.set((await res.json()).packs || [])
+async function runSecretLeakScan() {
+  secretScanOut.set(await apiDo('/api/security/secret-scan', { body: { content: secretScanInput() } }))
 }
 
 async function toggleWafPack(pack: any) {
-  const res = await apiFetch(`/api/security/waf-packs/${encodeURIComponent(pack.id)}`, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ enabled: !pack.enabled }),
-  })
-  if (res.ok)
-    wafPacks.set((await res.json()).packs || [])
+  const body = await apiDo(`/api/security/waf-packs/${encodeURIComponent(pack.id)}`, { method: 'PATCH', body: { enabled: !pack.enabled } })
+  if (body)
+    wafPacks.set(body.packs || [])
 }
 
 async function saveSsoConfig() {
-  const res = await apiFetch('/api/enterprise/sso', {
+  await apiDo('/api/enterprise/sso', {
     method: 'PUT',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ provider: 'okta', protocol: 'oidc', issuerUrl: ssoIssuer(), domain: ssoDomain(), enforced: true, scimEnabled: true }),
-  })
-  ssoNotice.set(res.ok ? `Saved OIDC SSO + SCIM config for ${ssoDomain()}` : `HTTP ${res.status}`)
+    body: { issuerUrl: ssoIssuer().trim(), domain: ssoDomain().trim(), scimEnabled: ssoScim() },
+  }, 'Saved. Sign-in does not use it yet.')
 }
 
 async function planKeyRotation() {
-  const res = await apiFetch('/api/security/key-rotation/plan', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ keyType: 'laravel_app_key', currentKeyMask: 'base64:****' }),
-  })
-  if (res.ok)
-    rotationPlan.set(await res.json())
+  rotationPlan.set(await apiDo('/api/security/key-rotation/plan', { body: { keyType: 'laravel_app_key', currentKeyMask: 'base64:****' } }))
 }
 
 async function evaluatePolicies() {
-  const res = await apiFetch('/api/policy/evaluate', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
+  const body = await apiDo('/api/policy/evaluate', {
+    body: {
       rules: [
         { id: 'eu-prod', effect: 'deny', kind: 'require-eu-prod' },
         { id: 'staging-budget', effect: 'deny', kind: 'max-staging-usd', limitUsd: 150 },
         { id: 'no-public-db', effect: 'deny', kind: 'no-public-db' },
       ],
       environment: envName(),
-      region: region(),
+      region: region().trim(),
       estimatedMonthlyUsd: stagingUsd(),
-    }),
+    },
   })
-  const body = await res.json()
-  if (body.ok)
+  if (body)
     policyResult.set(body.data)
 }
 
 async function previewSecretsSync() {
-  const res = await apiFetch('/api/secrets/sync-plan', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      provider: secretsProvider(),
-      localKeys: ['APP_KEY', 'DATABASE_URL', 'BUGHQ_KEY'],
-      remoteKeys: ['DATABASE_URL', 'BUGHQ_KEY', 'STRIPE_SECRET_KEY', 'COMMSHQ_KEY'],
-      direction: 'two-way',
-    }),
+  const body = await apiDo('/api/secrets/sync-plan', {
+    body: { provider: secretsProvider(), localKeys: names(secretKeys()), remoteKeys: names(providerKeys()), direction: 'two-way' },
   })
-  const body = await res.json()
-  if (body.ok)
+  if (body)
     syncPlan.set(body.data)
 }
 
 async function runLicenseAudit() {
-  const res = await apiFetch('/api/compliance/license-gate', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      packages: [
-        { name: '@stacksjs/orm', license: 'MIT' },
-        { name: 'bun-query-builder', license: 'MIT' },
-        { name: 'legacy-gpl-driver', license: 'GPL-3.0' },
-      ],
-    }),
-  })
-  const body = await res.json()
-  if (body.ok)
+  const packages = packageList().split('\n').map(line => line.trim().split(/\s+/)).filter(parts => parts[0]).map(([name, license = 'UNKNOWN']) => ({ name, license }))
+  const body = await apiDo('/api/compliance/license-gate', { body: { packages } })
+  if (body)
     licenseResult.set(body.data)
 }
 
@@ -148,16 +97,16 @@ onMount(() => {
     const raw = (globalThis as any).document?.getElementById?.('ihq-governance-seed')?.getAttribute?.('data-seed')
     if (raw) {
       const seed = JSON.parse(raw)
-      if (seed.policy)
-        policyResult.set(seed.policy)
+      if (seed.sso) {
+        ssoIssuer.set(seed.sso.issuerUrl || '')
+        ssoDomain.set(seed.sso.domain || '')
+        ssoScim.set(Boolean(seed.sso.scimEnabled))
+      }
       if (Array.isArray(seed.wafPacks))
         wafPacks.set(seed.wafPacks)
-      return
     }
   }
   catch {}
-  void evaluatePolicies()
-  void previewSecretsSync()
 })
 </script>
 
@@ -167,46 +116,58 @@ onMount(() => {
   <div class="flex flex-wrap gap-3 items-center justify-between">
     <div role="tablist" aria-label="Governance views" class="inline-flex flex-wrap gap-1 p-1 bg-surface/90 border border-line rounded-control select-none">
       <button type="button" role="tab" :aria-selected="activeTab() === 'policies' ? 'true' : 'false'" @click="activeTab.set('policies')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'policies' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">Policies &amp; Secrets</button>
-      <button type="button" role="tab" :aria-selected="activeTab() === 'security' ? 'true' : 'false'" @click="activeTab.set('security')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'security' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">WAF, SSO &amp; Secret Scan</button>
+      <button type="button" role="tab" :aria-selected="activeTab() === 'security' ? 'true' : 'false'" @click="activeTab.set('security')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'security' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">Firewall, sign-on &amp; secrets</button>
     </div>
     <a href="/api/compliance/oscal.json" download="infrahq-oscal-assessment.json" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">OSCAL Export</a>
   </div>
 
   <div :show="activeTab() === 'policies'" class="grid gap-6 grid-cols-1 lg:grid-cols-2 ihq-tab-panel">
     <div class="p-5 bg-panel border border-line rounded-panel">
-      <h2 class="font-semibold text-fg-strong text-sm">Policy Admission</h2>
+      <h2 class="font-semibold text-fg-strong text-sm">Try the deployment rules</h2>
+      <p class="mt-0.5 text-fg-muted text-xs">Production only in the EU, staging up to $150 a month, and no public databases.</p>
       <div class="flex flex-wrap gap-3 items-end mt-3">
         <div>
-          <label class="block mb-1 text-fg-muted text-xs">Environment</label>
-          <select :value="envName()" @change="envName.set($event.target.value)" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control">
+          <label for="f-env-name" class="block mb-1 text-fg-muted text-xs">Environment</label>
+          <select id="f-env-name" :value="envName()" @change="envName.set($event.target.value)" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control">
             <option value="production">production</option>
             <option value="staging">staging</option>
             <option value="preview">preview</option>
           </select>
         </div>
         <div>
-          <label class="block mb-1 text-fg-muted text-xs">Target Region</label>
-          <input type="text" :value="region()" @input="region.set($event.target.value)" class="px-3 py-1.5 w-32 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          <label for="f-region" class="block mb-1 text-fg-muted text-xs">Target Region</label>
+          <input id="f-region" type="text" :value="region()" @input="region.set($event.target.value)" class="px-3 py-1.5 w-32 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
         </div>
-        <button type="button" @click="evaluatePolicies()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Evaluate Admission</button>
+        <div>
+          <label for="f-monthly" class="block mb-1 text-fg-muted text-xs">Cost per month ($)</label>
+          <input id="f-monthly" type="number" min="0" :value="stagingUsd()" @input="stagingUsd.set(Number($event.target.value) || 0)" class="w-24 px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control font-mono" />
+        </div>
+        <button type="button" @click="evaluatePolicies()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Check</button>
       </div>
       <pre :show="policyResult() !== null" class="overflow-x-auto mt-4 p-3 font-mono text-fg text-xs bg-surface border border-line rounded-control" :text="JSON.stringify(policyResult(), null, 2)"></pre>
     </div>
 
     <div class="p-5 bg-panel border border-line rounded-panel">
-      <h2 class="font-semibold text-fg-strong text-sm">External Secrets Manager 2-Way Sync</h2>
+      <h2 class="font-semibold text-fg-strong text-sm">Compare secret names</h2>
+      <p class="mt-0.5 text-fg-muted text-xs">Paste the names from both sides to see what is missing where. Names only, no values.</p>
       <div class="flex flex-wrap gap-3 items-end mt-3">
-        <select :value="secretsProvider()" @change="secretsProvider.set($event.target.value)" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control">
+        <select aria-label="Secrets provider" :value="secretsProvider()" @change="secretsProvider.set($event.target.value)" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control">
           <option value="1password">1Password Connect</option>
           <option value="doppler">Doppler</option>
           <option value="vault">HashiCorp Vault</option>
           <option value="aws-secrets-manager">AWS Secrets Manager</option>
           <option value="infisical">Infisical</option>
         </select>
-        <button type="button" @click="previewSecretsSync()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Preview Sync Diff</button>
-        <button type="button" @click="runLicenseAudit()" class="px-3.5 py-1.5 font-semibold text-fg-strong text-xs bg-surface border border-line rounded-control">Run SBOM License Gate</button>
       </div>
+      <div class="grid gap-2 grid-cols-2 mt-3">
+        <textarea aria-label="Names in InfraHQ" rows="3" placeholder="Names in InfraHQ" :value="secretKeys()" @input="secretKeys.set($event.target.value)" class="px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control font-mono"></textarea>
+        <textarea aria-label="Names at the provider" rows="3" placeholder="Names at the provider" :value="providerKeys()" @input="providerKeys.set($event.target.value)" class="px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control font-mono"></textarea>
+      </div>
+      <button type="button" @click="previewSecretsSync()" :disabled="!secretKeys().trim() && !providerKeys().trim()" class="mt-3 px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control disabled:opacity-50">Compare</button>
       <pre :show="syncPlan() !== null" class="overflow-x-auto mt-4 p-3 font-mono text-fg text-xs bg-surface border border-line rounded-control" :text="JSON.stringify(syncPlan(), null, 2)"></pre>
+      <h2 class="mt-6 font-semibold text-fg-strong text-sm">Check licenses</h2>
+      <textarea aria-label="Packages and their licenses" rows="3" placeholder="One per line: package-name MIT" :value="packageList()" @input="packageList.set($event.target.value)" class="mt-2 w-full px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control font-mono"></textarea>
+      <button type="button" @click="runLicenseAudit()" :disabled="!packageList().trim()" class="mt-2 px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control disabled:opacity-50">Check licenses</button>
       <pre :show="licenseResult() !== null" class="overflow-x-auto mt-3 p-3 font-mono text-fg text-xs bg-surface border border-line rounded-control" :text="JSON.stringify(licenseResult(), null, 2)"></pre>
     </div>
   </div>
@@ -215,23 +176,23 @@ onMount(() => {
   <div :show="activeTab() === 'security'" class="grid gap-6 grid-cols-1 lg:grid-cols-2 ihq-tab-panel">
     <div class="flex flex-col gap-3 p-5 bg-panel border border-line rounded-panel">
       <div class="flex items-center justify-between">
-        <h2 class="font-semibold text-fg-strong text-sm">Pre-Deploy Secret Leak Scanner &amp; Dual-Key Rotation</h2>
+        <h2 class="font-semibold text-fg-strong text-sm">Find secrets in text</h2>
         <div class="flex gap-1.5">
-          <button type="button" @click="planKeyRotation()" class="px-2.5 py-1 font-mono text-[11px] text-fg-strong bg-surface border border-line rounded-control">Plan APP_KEY Rotation</button>
+          <button type="button" @click="planKeyRotation()" class="px-2.5 py-1 font-mono text-[11px] text-fg-strong bg-surface border border-line rounded-control">How to rotate APP_KEY</button>
           <a href="/api/compliance/evidence?profile=soc2" download="infrahq-soc2-evidence.json" class="px-2.5 py-1 font-mono text-[11px] text-accent bg-accent-soft/60 rounded-control">SOC 2 JSON</a>
         </div>
       </div>
-      <textarea rows="3" placeholder="Paste build log or config snippet to scan for AWS, Stripe, GitHub, or PEM leaks..." :value="secretScanInput()" @input="secretScanInput.set($event.target.value)" class="p-2.5 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control"></textarea>
-      <button type="button" @click="runSecretLeakScan()" class="self-start px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Scan for Secret Leaks</button>
+      <textarea aria-label="Text to scan for secrets" rows="3" placeholder="Paste build log or config snippet to scan for AWS, Stripe, GitHub, or PEM leaks..." :value="secretScanInput()" @input="secretScanInput.set($event.target.value)" class="p-2.5 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control"></textarea>
+      <button type="button" @click="runSecretLeakScan()" :disabled="!secretScanInput().trim()" class="disabled:opacity-50 self-start px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Scan</button>
       <pre :show="secretScanOut() !== null" class="overflow-x-auto p-2.5 max-h-36 font-mono text-[11px] bg-surface border border-line rounded-control" :text="JSON.stringify(secretScanOut(), null, 2)"></pre>
       <pre :show="rotationPlan() !== null" class="overflow-x-auto p-2.5 max-h-36 font-mono text-[11px] text-success bg-surface border border-line rounded-control" :text="JSON.stringify(rotationPlan(), null, 2)"></pre>
     </div>
 
     <div class="flex flex-col gap-3 p-5 bg-panel border border-line rounded-panel">
       <div class="flex items-center justify-between">
-        <h2 class="font-semibold text-fg-strong text-sm">WAF OWASP Rule Packs &amp; SAML/OIDC SSO + SCIM</h2>
-        <button type="button" @click="loadWafPacks()" class="px-2.5 py-1 font-mono text-[11px] text-fg-muted bg-surface border border-line rounded-control">Refresh WAF</button>
+        <h2 class="font-semibold text-fg-strong text-sm">Firewall rule packs</h2>
       </div>
+      <p class="text-fg-muted text-xs">Your choice is saved, but InfraHQ does not send it to a firewall yet.</p>
       <div class="flex flex-col gap-1.5">
         <template :for="(pack, idx) in wafPacks()" :key="idx">
           <div class="flex items-center justify-between p-2.5 bg-surface border border-line rounded-control">
@@ -243,12 +204,15 @@ onMount(() => {
           </div>
         </template>
       </div>
-      <div class="flex flex-wrap gap-2 pt-2 border-line border-t">
-        <input type="text" :value="ssoIssuer()" @input="ssoIssuer.set($event.target.value)" placeholder="OIDC Issuer URL" class="flex-1 px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
-        <input type="text" :value="ssoDomain()" @input="ssoDomain.set($event.target.value)" placeholder="Domain" class="px-2.5 py-1.5 w-32 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
-        <button type="button" @click="saveSsoConfig()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Save SSO</button>
+      <div class="pt-3 border-line border-t">
+        <h2 class="font-semibold text-fg-strong text-sm">Single sign-on</h2>
+        <p class="mt-0.5 text-fg-muted text-xs">You can store the details of your identity provider. Sign-in does not use them yet.</p>
       </div>
-      <p :show="ssoNotice() !== ''" class="font-mono text-success text-xs" :text="ssoNotice()"></p>
+      <div class="flex flex-wrap gap-2 items-center">
+        <input aria-label="OIDC Issuer URL" type="text" :value="ssoIssuer()" @input="ssoIssuer.set($event.target.value)" placeholder="OIDC Issuer URL" class="flex-1 px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        <input aria-label="Domain" type="text" :value="ssoDomain()" @input="ssoDomain.set($event.target.value)" placeholder="Domain" class="px-2.5 py-1.5 w-32 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        <button type="button" @click="saveSsoConfig()" :disabled="!ssoIssuer().trim() || !ssoDomain().trim()" class="disabled:opacity-50 px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Save</button>
+      </div>
     </div>
   </div>
 </div>

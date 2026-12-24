@@ -16,7 +16,6 @@ const marketplaceSeedJson = JSON.stringify(SELF_HOSTED_MARKETPLACE_BLUEPRINTS).r
 const blueprints = state<any[]>([])
 const category = state('All')
 const search = state('')
-const notice = state('')
 
 const filtered = derived(() => {
   const cat = category()
@@ -49,14 +48,14 @@ onMount(async () => {
   catch {}
 })
 
-async function deployBlueprint(bp: any) {
-  const res = await apiFetch('/api/deployments', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ projectId: 'proj-infrahq-web', branch: 'main', commitMessage: `1-Click Marketplace deploy: ${bp.name} (${bp.image})` }),
-  })
-  const data = await res.json()
-  notice.set(data.ok ? `Launched ${bp.name} on Hetzner ${bp.recommendedServer} ($${bp.monthlyHetznerUsd}/mo) -> ${data.deployment?.id}` : (data.error || 'Deploy queued'))
+async function copyImage(bp: any) {
+  try {
+    await navigator.clipboard.writeText(bp.image)
+    showToast(`Copied the image of ${bp.name}`)
+  }
+  catch {
+    await stxAlert(bp.image)
+  }
 }
 </script>
 
@@ -69,10 +68,10 @@ async function deployBlueprint(bp: any) {
         <button type="button" @click="category.set(cat)" class="px-2.5 py-1 font-medium text-xs rounded-control" :class="category() === cat ? 'bg-accent-soft text-accent-soft-ink' : 'bg-panel text-fg-muted border border-line'" :text="cat === 'All' ? `All (${blueprints().length})` : `${cat} (${blueprints().filter(b => b.category === cat).length})`"></button>
       </template>
     </div>
-    <input type="text" placeholder="Search 30 blueprints..." :value="search()" @input="search.set($event.target.value)" class="px-3 py-1.5 w-56 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+    <input aria-label="Search apps" type="text" placeholder="Search apps..." :value="search()" @input="search.set($event.target.value)" class="px-3 py-1.5 w-56 text-fg-strong text-xs bg-surface border border-line rounded-control" />
   </div>
 
-  <div :show="notice() !== ''" class="px-4 py-2.5 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
+  <p class="text-fg-muted text-sm">Open source apps you can host yourself, with a server size that fits. InfraHQ does not install them yet: use the image with Docker on your server.</p>
 
   <div class="grid gap-4 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
     <template :for="bp in filtered()" :key="bp.name">
@@ -80,7 +79,7 @@ async function deployBlueprint(bp: any) {
         <div>
           <div class="flex items-center justify-between">
             <h2 class="font-semibold text-base text-fg-strong" :text="bp.name"></h2>
-            <span class="px-2 py-0.5 font-mono text-[10px] text-success bg-success/15 rounded-pill" :text="`$${bp.monthlyHetznerUsd}/mo`"></span>
+            <span class="px-2 py-0.5 font-mono text-[10px] text-success bg-success/15 rounded-pill" :text="`about $${bp.monthlyHetznerUsd}/mo`"></span>
           </div>
           <p class="mt-1 text-fg-muted text-xs" :text="`Replaces ${bp.replacesSaas} · ${bp.category}`"></p>
           <p class="mt-2 font-mono text-[11px] text-fg-subtle truncate" :text="bp.image"></p>
@@ -91,8 +90,8 @@ async function deployBlueprint(bp: any) {
           </div>
         </div>
         <div class="flex items-center justify-between pt-3 border-line border-t">
-          <span class="font-mono text-[11px] text-fg-muted" :text="`Node: ${bp.recommendedServer}`"></span>
-          <button type="button" @click="deployBlueprint(bp)" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">1-Click Deploy</button>
+          <span class="font-mono text-[11px] text-fg-muted" :text="`Hetzner ${bp.recommendedServer}`"></span>
+          <button type="button" @click="copyImage(bp)" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Copy image</button>
         </div>
       </article>
     </template>

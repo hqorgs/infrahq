@@ -27,8 +27,6 @@ const invites = state<any[]>([])
 const inviteEmail = state('')
 const inviteRole = state('operator')
 const newTeamName = state('')
-const notice = state('')
-const errorMsg = state('')
 const lastAcceptUrl = state('')
 
 async function loadTeamData() {
@@ -51,84 +49,38 @@ async function loadTeamData() {
 }
 
 async function sendInvite() {
-  errorMsg.set('')
-  notice.set('')
   lastAcceptUrl.set('')
-  if (!inviteEmail().trim().includes('@')) {
-    errorMsg.set('Enter a valid teammate email address.')
+  const body = await apiDo('/api/team/invites', { body: { email: inviteEmail().trim(), role: inviteRole() } }, b => `Invited ${b.data.email} as ${b.data.role}`)
+  if (!body)
     return
-  }
-  const res = await apiFetch('/api/team/invites', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ email: inviteEmail().trim(), role: inviteRole() }),
-  })
-  const body = await res.json()
-  if (!res.ok || !body.ok) {
-    errorMsg.set(body.error || 'Could not send invite')
-    return
-  }
   inviteEmail.set('')
   lastAcceptUrl.set(body.acceptUrl || '')
-  notice.set(`Invited ${body.data.email} as ${body.data.role}.`)
   await loadTeamData()
 }
 
 async function createTeam() {
-  errorMsg.set('')
-  if (!newTeamName().trim())
+  if (!await apiDo('/api/teams', { body: { name: newTeamName().trim() } }, b => `Created ${b.data.name}. Switch to it from the account menu.`))
     return
-  const res = await apiFetch('/api/teams', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name: newTeamName().trim() }),
-  })
-  const body = await res.json()
-  if (!res.ok || !body.ok) {
-    errorMsg.set(body.error || 'Could not create team')
-    return
-  }
   newTeamName.set('')
-  notice.set(`Created workspace ${body.data.name} (${body.data.slug}).`)
   await loadTeamData()
 }
 
-async function changeRole(memberId: string, role: string) {
-  errorMsg.set('')
-  const res = await apiFetch(`/api/team/members/${encodeURIComponent(memberId)}`, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ role }),
-  })
-  const body = await res.json()
-  if (!res.ok || !body.ok) {
-    errorMsg.set(body.error || 'Role update failed')
-    return
-  }
-  notice.set(`Updated role to ${role}.`)
+async function changeRole(member: any, role: string) {
+  await apiDo(`/api/team/members/${encodeURIComponent(member.id)}`, { method: 'PATCH', body: { role } }, `${member.email} is now ${role}`)
+  // Also after a refusal: the menu has to go back to the role that still applies.
   await loadTeamData()
 }
 
-async function removeMember(memberId: string, email: string) {
-  const ok = await stxConfirm(`Remove ${email} from this workspace?`)
-  if (!ok)
+async function removeMember(member: any) {
+  if (!await stxConfirm(`Remove ${member.email} from this workspace?`))
     return
-  const res = await apiFetch(`/api/team/members/${encodeURIComponent(memberId)}`, { method: 'DELETE' })
-  const body = await res.json()
-  if (!res.ok || !body.ok) {
-    errorMsg.set(body.error || 'Could not remove member')
-    return
-  }
-  notice.set(`Removed ${email}.`)
-  await loadTeamData()
+  if (await apiDo(`/api/team/members/${encodeURIComponent(member.id)}`, { method: 'DELETE' }, `Removed ${member.email}`))
+    await loadTeamData()
 }
 
 async function revokeInvite(id: string) {
-  const res = await apiFetch(`/api/team/invites/${encodeURIComponent(id)}`, { method: 'DELETE' })
-  if (res.ok) {
-    notice.set('Revoked pending invitation.')
+  if (await apiDo(`/api/team/invites/${encodeURIComponent(id)}`, { method: 'DELETE' }, 'Invitation withdrawn'))
     await loadTeamData()
-  }
 }
 
 onMount(() => {
@@ -155,27 +107,25 @@ onMount(() => {
     <span class="px-2.5 py-1 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control" :text="`Active workspace: ${activeTeamId()}`"></span>
   </div>
 
-  <div :show="notice() !== ''" role="status" aria-live="polite" class="px-4 py-2.5 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
-  <div :show="errorMsg() !== ''" role="alert" aria-live="assertive" class="px-4 py-2.5 font-mono text-danger text-xs bg-danger/10 border border-danger/30 rounded-control" :text="errorMsg()"></div>
   <div :show="lastAcceptUrl() !== ''" class="px-4 py-2.5 font-mono text-accent text-xs bg-accent-soft/50 border border-accent/40 rounded-control" :text="`Invite link: ${lastAcceptUrl()}`"></div>
 
   <div class="grid gap-6 grid-cols-1 lg:grid-cols-12">
     <div class="flex flex-col gap-4 lg:col-span-5 p-6 bg-panel border border-line rounded-panel">
       <h2 class="font-semibold text-base text-fg-strong">Invite Teammate</h2>
-      <input type="email" placeholder="dev@company.com" :value="inviteEmail()" @input="inviteEmail.set($event.target.value)" class="px-3 py-2 text-fg-strong text-sm bg-surface border border-line rounded-control" />
-      <select :value="inviteRole()" @change="inviteRole.set($event.target.value)" class="px-3 py-2 text-fg-strong text-sm bg-surface border border-line rounded-control">
+      <input aria-label="Email address" type="email" placeholder="dev@company.com" :value="inviteEmail()" @input="inviteEmail.set($event.target.value)" class="px-3 py-2 text-fg-strong text-sm bg-surface border border-line rounded-control" />
+      <select aria-label="Role for the invitation" :value="inviteRole()" @change="inviteRole.set($event.target.value)" class="px-3 py-2 text-fg-strong text-sm bg-surface border border-line rounded-control">
         <option value="viewer">Viewer (Read-Only)</option>
         <option value="operator">Operator (Deploy, Rollback, SSH)</option>
         <option value="admin">Admin (Servers, Secrets, Accounts)</option>
         <option value="owner">Owner (Billing &amp; Break-Glass)</option>
       </select>
-      <button type="button" @click="sendInvite()" class="px-4 py-2 font-semibold text-accent-ink text-sm bg-accent-solid hover:bg-accent-solid-hover rounded-control">Send Invitation</button>
+      <button type="button" @click="sendInvite()" :disabled="!inviteEmail().includes('@')" class="disabled:opacity-50 px-4 py-2 font-semibold text-accent-ink text-sm bg-accent-solid hover:bg-accent-solid-hover rounded-control">Send Invitation</button>
 
       <div class="mt-4 pt-4 border-line border-t">
         <h3 class="mb-2 font-semibold text-fg-strong text-sm">Create Workspace</h3>
         <div class="flex gap-2">
-          <input type="text" placeholder="e.g. Acme Production" :value="newTeamName()" @input="newTeamName.set($event.target.value)" class="flex-1 px-3 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control" />
-          <button type="button" @click="createTeam()" class="px-3 py-1.5 font-semibold text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Create</button>
+          <input aria-label="Workspace name" type="text" placeholder="e.g. Acme Production" :value="newTeamName()" @input="newTeamName.set($event.target.value)" class="flex-1 px-3 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          <button type="button" @click="createTeam()" :disabled="!newTeamName().trim()" class="disabled:opacity-50 px-3 py-1.5 font-semibold text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Create</button>
         </div>
         <div class="flex flex-wrap gap-1.5 mt-3">
           <template :for="t in teams()" :key="t.slug">
@@ -195,13 +145,13 @@ onMount(() => {
               <p class="font-mono text-[11px] text-fg-muted" :text="`Joined ${(m.joinedAt || '').slice(0, 10)}`"></p>
             </div>
             <div class="flex gap-2 items-center">
-              <select :value="m.role" @change="changeRole(m.id, $event.target.value)" class="px-2 py-1 font-mono text-fg-strong text-xs bg-panel border border-line rounded-control">
+              <select aria-label="Role of this member" :value="m.role" @change="changeRole(m, $event.target.value)" class="px-2 py-1 font-mono text-fg-strong text-xs bg-panel border border-line rounded-control">
                 <option value="viewer">viewer</option>
                 <option value="operator">operator</option>
                 <option value="admin">admin</option>
                 <option value="owner">owner</option>
               </select>
-              <button type="button" @click="removeMember(m.id, m.email)" class="px-2 py-1 text-danger text-xs bg-panel hover:bg-danger/10 border border-line rounded-control">Remove</button>
+              <button type="button" @click="removeMember(m)" class="px-2 py-1 text-danger text-xs bg-panel hover:bg-danger/10 border border-line rounded-control">Remove</button>
             </div>
           </div>
         </template>

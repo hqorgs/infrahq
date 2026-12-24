@@ -28,44 +28,28 @@ const computeSeedJson = JSON.stringify({ count: computeNodes.length }).replace(/
 const providerFilter = state('all')
 const kindFilter = state('all')
 const query = state('')
-const actionNotice = state('')
-const actionError = state('')
 const busyNodeId = state('')
 
 async function copyCmd(cmd: string) {
   try {
     await navigator.clipboard.writeText(cmd)
-    actionNotice.set(`Copied: ${cmd}`)
-    setTimeout(() => actionNotice.set(''), 2600)
+    showToast('Copied the connect command')
   }
   catch {
-    actionNotice.set(cmd)
+    await stxAlert(cmd)
   }
 }
 
-async function runNodeAction(id: string, name: string, action: 'healthcheck' | 'snapshot' | 'reboot') {
-  actionError.set('')
-  if (action === 'reboot') {
-    const confirmed = await stxConfirm(`Reboot ${name}? Active connections on this node will briefly drop.`)
-    if (!confirmed)
-      return
-  }
-  busyNodeId.set(id)
+/** Names come from the cloud, so they travel in data attributes and never inside an expression. */
+async function runNodeAction(ev: Event, action: 'healthcheck' | 'snapshot' | 'reboot') {
+  const { nodeId = '', nodeName = '' } = (ev.currentTarget as HTMLElement).dataset
+  if (busyNodeId())
+    return
+  if (action === 'reboot' && !await stxConfirm(`Restart ${nodeName}? Its connections drop while it restarts.`))
+    return
+  busyNodeId.set(nodeId)
   try {
-    const res = await apiFetch(`/api/resources/${encodeURIComponent(id)}/action`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action }),
-    })
-    const body = await res.json()
-    if (!res.ok || !body.ok) {
-      actionError.set(body.error || `${name}: ${action} failed (HTTP ${res.status})`)
-      return
-    }
-    actionNotice.set(`${name}: ${action} -> ${body.receipt.status} (${body.receipt.latencyMs}ms · ${body.receipt.rbacScope} · ${body.receipt.id})`)
-  }
-  catch {
-    actionError.set(`${name}: network error while executing ${action}`)
+    await apiDo(`/api/resources/${encodeURIComponent(nodeId)}/action`, { body: { action } }, b => b.receipt.detail || `${nodeName}: ${action} ${b.receipt.status}`)
   }
   finally {
     busyNodeId.set('')
@@ -91,11 +75,9 @@ async function runNodeAction(id: string, name: string, action: 'healthcheck' | '
       <button type="button" @click="kindFilter.set(kindFilter() === 'database' ? 'all' : 'database')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="kindFilter() === 'database' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">Databases</button>
       <button type="button" @click="kindFilter.set(kindFilter() === 'serverless' ? 'all' : 'serverless')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="kindFilter() === 'serverless' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">Serverless</button>
     </div>
-    <input type="search" placeholder="Search host, IP, spec, region..." :value="query()" @input="query.set($event.target.value)" class="px-3 py-1.5 w-60 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+    <input aria-label="Search host, IP, spec, region" type="search" placeholder="Search host, IP, spec, region..." :value="query()" @input="query.set($event.target.value)" class="px-3 py-1.5 w-60 text-fg-strong text-xs bg-surface border border-line rounded-control" />
   </div>
 
-  <div :show="actionNotice() !== ''" role="status" aria-live="polite" class="px-4 py-2.5 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="actionNotice()"></div>
-  <div :show="actionError() !== ''" role="alert" aria-live="assertive" class="px-4 py-2.5 font-mono text-danger text-xs bg-danger/10 border border-danger/30 rounded-control" :text="actionError()"></div>
 
   <div class="grid gap-4 grid-cols-1 md:grid-cols-2">
     @foreach(computeNodes as node)
@@ -125,11 +107,11 @@ async function runNodeAction(id: string, name: string, action: 'healthcheck' | '
 
         <div class="flex flex-wrap gap-2 items-center justify-between">
           <div class="flex gap-1.5 items-center">
-            <button type="button" @click="runNodeAction('{{ node.id }}', '{{ node.name }}', 'healthcheck')" :disabled="busyNodeId() === '{{ node.id }}'" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Health Probe</button>
-            <button type="button" @click="runNodeAction('{{ node.id }}', '{{ node.name }}', 'snapshot')" :disabled="busyNodeId() === '{{ node.id }}'" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Snapshot</button>
-            <button type="button" @click="runNodeAction('{{ node.id }}', '{{ node.name }}', 'reboot')" :disabled="busyNodeId() === '{{ node.id }}'" class="px-2.5 py-1 font-medium text-danger text-xs bg-surface hover:bg-danger/10 border border-line rounded-control">Reboot</button>
+            <button type="button" data-node-id="{{ node.id }}" data-node-name="{{ node.name }}" @click="runNodeAction($event, 'healthcheck')" :disabled="busyNodeId() !== ''" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Health Probe</button>
+            <button type="button" data-node-id="{{ node.id }}" data-node-name="{{ node.name }}" @click="runNodeAction($event, 'snapshot')" :disabled="busyNodeId() !== ''" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Snapshot</button>
+            <button type="button" data-node-id="{{ node.id }}" data-node-name="{{ node.name }}" @click="runNodeAction($event, 'reboot')" :disabled="busyNodeId() !== ''" class="px-2.5 py-1 font-medium text-danger text-xs bg-surface hover:bg-danger/10 border border-line rounded-control">Reboot</button>
           </div>
-          <button type="button" @click="copyCmd('{{ node.connectCmd }}')" class="px-2.5 py-1 font-medium font-mono text-accent text-xs bg-accent-soft/60 hover:bg-accent-soft rounded-control">Copy SSH / SSM</button>
+          <button type="button" data-command="{{ node.connectCmd }}" @click="copyCmd($event.currentTarget.dataset.command)" class="px-2.5 py-1 font-medium font-mono text-accent text-xs bg-accent-soft/60 hover:bg-accent-soft rounded-control">Copy SSH / SSM</button>
         </div>
       </article>
     @endforeach

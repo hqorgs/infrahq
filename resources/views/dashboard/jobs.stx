@@ -20,7 +20,6 @@ const jobsSeedJson = JSON.stringify({
 const jobs = state<any[]>([])
 const counts = state<{ queued: number, running: number, completed: number, dlq: number }>({ queued: 0, running: 0, completed: 0, dlq: 0 })
 const queueFilter = state('all')
-const notice = state('')
 
 const filteredJobs = derived(() => {
   if (queueFilter() === 'all')
@@ -29,20 +28,16 @@ const filteredJobs = derived(() => {
 })
 
 async function loadJobs() {
-  const res = await fetch('/api/jobs')
-  if (res.ok) {
-    const body = await res.json()
+  const body = await apiDo('/api/jobs', { method: 'GET' })
+  if (body) {
     jobs.set(body.data?.jobs || [])
     counts.set(body.data?.counts || { queued: 0, running: 0, completed: 0, dlq: 0 })
   }
 }
 
 async function retryJob(id: string) {
-  const res = await apiFetch(`/api/jobs/${encodeURIComponent(id)}/retry`, { method: 'POST' })
-  if (res.ok) {
-    notice.set(`Re-queued job ${id}`)
+  if (await apiDo(`/api/jobs/${encodeURIComponent(id)}/retry`, {}, 'The job is back in the queue'))
     await loadJobs()
-  }
 }
 
 onMount(() => {
@@ -67,7 +62,6 @@ onMount(() => {
     <button type="button" @click="loadJobs()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Refresh Queues</button>
   </div>
 
-  <div :show="notice() !== ''" role="status" aria-live="polite" class="px-4 py-2.5 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
 
   <div class="grid gap-4 grid-cols-2 lg:grid-cols-4">
     <div class="p-4 bg-panel border border-line rounded-panel">
@@ -96,6 +90,7 @@ onMount(() => {
     <button type="button" @click="queueFilter.set('polling')" class="px-2.5 py-1 font-medium text-xs border rounded-control" :class="queueFilter() === 'polling' ? 'bg-accent-soft text-accent-soft-ink border-accent/40' : 'bg-surface text-fg-muted border-line'">polling</button>
   </div>
 
+  <p :show="filteredJobs().length === 0" class="text-fg-muted text-sm">No jobs here.</p>
   <div class="flex flex-col gap-2">
     <template :for="job in filteredJobs()" :key="job.id">
       <div class="flex flex-wrap gap-3 items-center justify-between p-4 bg-panel border border-line rounded-panel">
