@@ -410,8 +410,8 @@ describe('Round 10 Pillars 2-6: Cloud Execution, Pantry Polyglot, Security, FinO
     expect(generateSelfHostInstallScript()).toContain('https://pantry.dev')
     expect(buildSdkGeneratorManifest('https://infrahq.org').specs.laravelCloud).toContain('/api/cloud/openapi.json')
 
-    const cliRes = await runInfraCompatCliAction('ssh', 'forge-eu-01')
-    expect(String(cliRes.sshCommand)).toContain('CertificateFile=')
+    expect(await runInfraCompatCliAction('ssh', 'no-such-server')).toMatchObject({ ok: false })
+    expect(await runInfraCompatCliAction('ssh', 'forge-eu-01', '/nowhere/id.pub')).toMatchObject({ ok: false, error: expect.stringContaining('/nowhere/id.pub') })
 
     // Craft native helpers (#929, #933, #934, #937)
     expect(buildNativeTerminalLaunchCommand('ssh root@1.2.3.4', 'rex')).toContain('rex tab new')

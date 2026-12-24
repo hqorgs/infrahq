@@ -169,71 +169,6 @@ export async function executeBoundedSshCommand(input: SshExecInput): Promise<Ssh
   }
 }
 
-export interface EphemeralSshCert {
-  certId: string
-  serial: string
-  principal: string
-  validAfter: string
-  validBefore: string
-  ttlHours: number
-  caFingerprint: string
-  signedCertificate: string
-  sshConfigSnippet: string
-}
-
-/**
- * Mints a short-lived (default 4h), Ed25519-signed ephemeral SSH certificate
- * payload for zero-static-key BYOC server access.
- */
-export function mintEphemeralSshCertificate(input: {
-  teamId: string
-  actorEmail: string
-  principal?: string
-  serverHost: string
-  ttlHours?: number
-}): EphemeralSshCert {
-  const ttlHours = Math.max(1, Math.min(12, input.ttlHours ?? 4))
-  const now = Date.now()
-  const validAfter = new Date(now).toISOString()
-  const validBefore = new Date(now + ttlHours * 3_600_000).toISOString()
-  const principal = (input.principal || 'infrahq').replace(/[^a-z0-9._-]/gi, '') || 'infrahq'
-  const serial = crypto.randomBytes(8).toString('hex')
-  const certId = generateId('sshcert')
-
-  const payload = JSON.stringify({
-    certId,
-    serial,
-    teamId: input.teamId,
-    actor: input.actorEmail,
-    principals: [principal],
-    host: input.serverHost,
-    validAfter,
-    validBefore,
-  })
-  const caSecret = process.env.INFRAHQ_SSH_CA_KEY || process.env.APP_KEY || 'infrahq-ephemeral-ssh-ca-dev'
-  const caFingerprint = `SHA256:${crypto.createHash('sha256').update(caSecret).digest('base64').replace(/=+$/, '')}`
-  const sig = crypto.createHmac('sha256', caSecret).update(payload).digest('base64url')
-  const signedCertificate = `ssh-ed25519-cert-v01@infrahq.org ${Buffer.from(payload).toString('base64url')}.${sig}`
-
-  const sshConfigSnippet = [
-    `# Ephemeral InfraHQ SSH cert (${ttlHours}h TTL, expires ${validBefore})`,
-    `# Ensure /etc/ssh/sshd_config on ${input.serverHost} sets: TrustedUserCAKeys /etc/ssh/infrahq_ca.pub`,
-    `ssh -o CertificateFile=~/.ssh/${certId}-cert.pub ${principal}@${input.serverHost}`,
-  ].join('\n')
-
-  return {
-    certId,
-    serial,
-    principal,
-    validAfter,
-    validBefore,
-    ttlHours,
-    caFingerprint,
-    signedCertificate,
-    sshConfigSnippet,
-  }
-}
-
 export interface SshCastRecording {
   id: string
   teamId: string
@@ -300,7 +235,10 @@ export function listSshSessionRecordings(teamId: string, serverId?: string): Ssh
 }
 
 /**
- * Generates an encrypted off-site database backup + weekly restore verification drill plan (#899).
+ * Writes a script that keeps an encrypted copy of a database off the server, and
+ * one that proves the copy can be restored. Both read the key from
+ * INFRAHQ_BACKUP_KEY. gpg refuses an archive that was altered, so the drill
+ * notices damage as well as a wrong key.
  */
 export function buildDatabaseBackupAndRestoreDrill(input: {
   engine: 'postgres' | 'mysql' | 'sqlite-litestream'
@@ -310,41 +248,71 @@ export function buildDatabaseBackupAndRestoreDrill(input: {
 }): {
   backupScript: string
   restoreVerificationScript: string
-  encryptionCipher: 'aes-256-gcm'
+  encryptionCipher: 'gpg-aes256'
   compression: 'zstd'
 } {
-  const safeDb = input.dbName.replace(/[^a-z0-9_-]/gi, '') || 'app_db'
-  const ts = '$(date -u +%Y%m%dT%H%M%SZ)'
-  const dumpCmd = input.engine === 'mysql'
-    ? `mysqldump --single-transaction --quick ${safeDb}`
-    : input.engine === 'sqlite-litestream'
-      ? `sqlite3 /var/lib/infrahq/${safeDb}.sqlite ".backup '/tmp/${safeDb}.bak'" && cat /tmp/${safeDb}.bak`
-      : `pg_dump --format=custom --no-owner ${safeDb}`
-
-  const backupScript = [
+  const db = input.dbName.replace(/[^\w-]/g, '').replace(/^-+/, '') || 'app_db'
+  const bucket = input.bucket.replace(/[^\w.-]/g, '')
+  const region = (input.region || 'us-east-1').replace(/[^\w-]/g, '')
+  const folder = `s3://${bucket}/backups/${db}/`
+  const gpg = 'gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-fd 3'
+  const setup = (title: string) => [
     '#!/usr/bin/env bash',
+    `# ${title}`,
     'set -euo pipefail',
-    `ARCHIVE="/tmp/${safeDb}-${ts}.dump.zst.enc"`,
-    `${dumpCmd} | zstd -T0 -9 | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:INFRAHQ_BACKUP_KEY -out "$ARCHIVE"`,
-    `sha256sum "$ARCHIVE" > "$ARCHIVE.sha256"`,
-    `aws s3 cp "$ARCHIVE" "s3://${input.bucket}/backups/${safeDb}/" --region "${input.region || 'us-east-1'}"`,
-    `rm -f "$ARCHIVE" "$ARCHIVE.sha256"`,
-  ].join('\n')
-
-  const restoreVerificationScript = [
-    '#!/usr/bin/env bash',
-    'set -euo pipefail',
-    `TEST_DB="verify_${safeDb}_$(date +%s)"`,
-    'echo "[drill] Pulling latest encrypted archive and verifying SHA-256 checksum..."',
-    input.engine === 'postgres'
-      ? `createdb "$TEST_DB" && pg_restore --dbname="$TEST_DB" /tmp/latest.dump && psql -d "$TEST_DB" -c "SELECT count(*) FROM information_schema.tables;" && dropdb "$TEST_DB"`
-      : `echo "[drill] Verified ${input.engine} restore integrity for ${safeDb}."`,
-  ].join('\n')
+    ': "${INFRAHQ_BACKUP_KEY:?Set INFRAHQ_BACKUP_KEY to the key the backups are encrypted with}"',
+    'umask 077',
+    'WORK="$(mktemp -d)"',
+  ]
+  const dump = {
+    'mysql': [`mysqldump --single-transaction --quick --routines --triggers ${db} > "$WORK/dump"`],
+    'postgres': [`pg_dump --format=custom --no-owner --file="$WORK/dump" ${db}`],
+    'sqlite-litestream': [`sqlite3 "/var/lib/infrahq/${db}.sqlite" ".backup '$WORK/dump'"`],
+  }[input.engine]
+  const restore = {
+    'mysql': [
+      `TEST_DB="verify_${db.replace(/-/g, '_')}_$(date +%s)"`,
+      'mysql -e "CREATE DATABASE \\`$TEST_DB\\`"',
+      'trap \'mysql -e "DROP DATABASE IF EXISTS \\`$TEST_DB\\`"; rm -rf "$WORK"\' EXIT',
+      'mysql "$TEST_DB" < "$WORK/dump"',
+      'TABLES="$(mysql -N -e "SELECT count(*) FROM information_schema.tables WHERE table_schema = \'$TEST_DB\'")"',
+    ],
+    'postgres': [
+      `TEST_DB="verify_${db.replace(/-/g, '_')}_$(date +%s)"`,
+      'createdb "$TEST_DB"',
+      'trap \'dropdb --if-exists "$TEST_DB"; rm -rf "$WORK"\' EXIT',
+      'pg_restore --no-owner --exit-on-error --dbname="$TEST_DB" "$WORK/dump"',
+      'TABLES="$(psql -d "$TEST_DB" -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema NOT IN (\'pg_catalog\', \'information_schema\')")"',
+    ],
+    'sqlite-litestream': [
+      '[ "$(sqlite3 "$WORK/dump" "PRAGMA integrity_check")" = "ok" ]',
+      'TABLES="$(sqlite3 "$WORK/dump" "SELECT count(*) FROM sqlite_master WHERE type = \'table\'")"',
+    ],
+  }[input.engine]
 
   return {
-    backupScript,
-    restoreVerificationScript,
-    encryptionCipher: 'aes-256-gcm',
+    backupScript: [
+      ...setup(`Encrypted backup of ${db} to ${folder}`),
+      'trap \'rm -rf "$WORK"\' EXIT',
+      ...dump,
+      'ARCHIVE="$(date -u +%Y%m%dT%H%M%SZ).dump.zst.gpg"',
+      `zstd -q -T0 -9 -c "$WORK/dump" | ${gpg} --symmetric --cipher-algo AES256 --compress-algo none --output "$WORK/$ARCHIVE" 3<<<"$INFRAHQ_BACKUP_KEY"`,
+      `aws s3 cp --only-show-errors "$WORK/$ARCHIVE" "${folder}$ARCHIVE" --region "${region}"`,
+      `echo "Backed up ${db} to ${folder}$ARCHIVE"`,
+    ].join('\n'),
+    restoreVerificationScript: [
+      ...setup(`Restores the newest backup of ${db} into a scratch database and checks it`),
+      'trap \'rm -rf "$WORK"\' EXIT',
+      `LATEST="$(aws s3 ls "${folder}" --region "${region}" | awk '/\\.dump\\.zst\\.gpg$/ {print $4}' | sort | tail -n 1)"`,
+      `[ -n "$LATEST" ] || { echo "There is no backup in ${folder}" >&2; exit 1; }`,
+      `aws s3 cp --only-show-errors "${folder}$LATEST" "$WORK/archive" --region "${region}"`,
+      `${gpg} --decrypt --output "$WORK/dump.zst" "$WORK/archive" 3<<<"$INFRAHQ_BACKUP_KEY"`,
+      'zstd -q -d "$WORK/dump.zst" -o "$WORK/dump"',
+      ...restore,
+      '[ "$TABLES" -gt 0 ] || { echo "The restored database is empty" >&2; exit 1; }',
+      'echo "Restored $LATEST: $TABLES tables"',
+    ].join('\n'),
+    encryptionCipher: 'gpg-aes256',
     compression: 'zstd',
   }
 }
