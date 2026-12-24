@@ -104,8 +104,8 @@ export function seedDemoWorkspace(db: Database): void {
     `).run('env-prod-api', 'team-default', 'proj-stacks-api', 'production', 'production', 'main', null, 'https://stacks-api.infrahq.app', 'api.infrahq.org', 'active', 'none', 0, 20, 5, 'dep-5a20b4', 5400, '2026-12-18T09:15:00Z')
 
     db.prepare(`
-      INSERT INTO deployments (id, team_id, project_id, environment_id, branch, commit_sha, commit_message, author, status, immutable_url, preview_url, canary_pct, duration_ms, build_logs_json, phases_json, created_at, finished_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO deployments (id, team_id, project_id, environment_id, branch, commit_sha, commit_message, author, status, immutable_url, preview_url, canary_pct, duration_ms, build_logs_json, phases_json, simulated, created_at, finished_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
     `).run(
       'dep-9f82a1',
       'team-default',
@@ -142,8 +142,8 @@ export function seedDemoWorkspace(db: Database): void {
     )
 
     db.prepare(`
-      INSERT INTO deployments (id, team_id, project_id, environment_id, branch, commit_sha, commit_message, author, status, immutable_url, preview_url, canary_pct, duration_ms, build_logs_json, phases_json, created_at, finished_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO deployments (id, team_id, project_id, environment_id, branch, commit_sha, commit_message, author, status, immutable_url, preview_url, canary_pct, duration_ms, build_logs_json, phases_json, simulated, created_at, finished_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
     `).run(
       'dep-7c41e9',
       'team-default',
@@ -174,8 +174,8 @@ export function seedDemoWorkspace(db: Database): void {
     )
 
     db.prepare(`
-      INSERT INTO deployments (id, team_id, project_id, environment_id, branch, commit_sha, commit_message, author, status, immutable_url, preview_url, canary_pct, duration_ms, build_logs_json, phases_json, created_at, finished_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO deployments (id, team_id, project_id, environment_id, branch, commit_sha, commit_message, author, status, immutable_url, preview_url, canary_pct, duration_ms, build_logs_json, phases_json, simulated, created_at, finished_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
     `).run(
       'dep-5a20b4',
       'team-default',

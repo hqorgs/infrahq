@@ -103,6 +103,8 @@ export interface EnvironmentRecord {
   status: 'active' | 'hibernating' | 'maintenance' | 'stopped'
   maintenanceBypassSecret?: string
   protectionMode: 'none' | 'password' | 'team-sso' | 'ip-allowlist'
+  /** Deploys here wait until someone other than the person asking approves them. */
+  requireApproval?: boolean
   scaleMin: number
   scaleMax: number
   hibernationIdleMinutes: number
@@ -114,7 +116,7 @@ export interface EnvironmentRecord {
 
 export interface DeploymentPhase {
   name: string
-  status: 'pending' | 'running' | 'done' | 'failed'
+  status: 'pending' | 'running' | 'done' | 'failed' | 'skipped'
   durationMs: number
 }
 
@@ -135,6 +137,8 @@ export interface DeploymentRecord {
   buildLogs: string[]
   phases: DeploymentPhase[]
   rollbackOf?: string
+  /** Recorded without building or publishing anything, because no connected server runs the project. */
+  simulated?: boolean
   createdAt: string
   finishedAt?: string
 }
@@ -481,6 +485,7 @@ function ensureColumnMigrations(db: Database): void {
   safeAlter(`ALTER TABLE api_tokens ADD COLUMN allowed_projects_json TEXT DEFAULT '[]'`)
   safeAlter(`ALTER TABLE api_tokens ADD COLUMN allowed_cidrs_json TEXT DEFAULT '[]'`)
   safeAlter(`ALTER TABLE environments ADD COLUMN require_approval INTEGER NOT NULL DEFAULT 0`)
+  safeAlter(`ALTER TABLE deployments ADD COLUMN simulated INTEGER NOT NULL DEFAULT 0`)
   // Databases that created forge_records before these two indexes existed.
   safeAlter(`CREATE INDEX IF NOT EXISTS "forge_records_kind_idx" ON "forge_records" ("team_id", "kind")`)
   safeAlter(`CREATE INDEX IF NOT EXISTS "forge_records_server_idx" ON "forge_records" ("team_id", "kind", "server_id")`)
@@ -837,34 +842,7 @@ export function saveLocalCloudSelectionRecord(
 
 // --- Projects, Environments & Deployments ---
 
-export function listProjects(teamId = 'team-default'): ProjectRecord[] {
-  const rows = getDb().query('SELECT * FROM projects WHERE team_id = ? ORDER BY created_at DESC').all(teamId) as any[]
-  return rows.map(r => ({
-    id: r.id,
-    teamId: r.team_id,
-    slug: r.slug,
-    name: r.name,
-    repoUrl: r.repo_url,
-    gitProvider: r.git_provider,
-    defaultBranch: r.default_branch,
-    framework: r.framework,
-    rootDir: r.root_dir,
-    installCommand: r.install_command,
-    buildCommand: r.build_command,
-    outputDir: r.output_dir,
-    deployTarget: r.deploy_target,
-    provider: r.provider,
-    region: r.region,
-    deployHookToken: r.deploy_hook_token,
-    hqAddons: JSON.parse(r.hq_addons_json || '[]'),
-    createdAt: r.created_at,
-  }))
-}
-
-export function getProject(idOrSlug: string, teamId = 'team-default'): ProjectRecord | null {
-  const r = getDb().query('SELECT * FROM projects WHERE (id = ? OR slug = ?) AND team_id = ?').get(idOrSlug, idOrSlug, teamId) as any
-  if (!r)
-    return null
+function projectFromRow(r: any): ProjectRecord {
   return {
     id: r.id,
     teamId: r.team_id,
@@ -885,6 +863,20 @@ export function getProject(idOrSlug: string, teamId = 'team-default'): ProjectRe
     hqAddons: JSON.parse(r.hq_addons_json || '[]'),
     createdAt: r.created_at,
   }
+}
+
+export function listProjects(teamId = 'team-default'): ProjectRecord[] {
+  return getDb().query('SELECT * FROM projects WHERE team_id = ? ORDER BY created_at DESC').all(teamId).map(projectFromRow)
+}
+
+/** For events that name a repository rather than a team. Never for answering a person. */
+export function listProjectsOfEveryTeam(): ProjectRecord[] {
+  return getDb().query('SELECT * FROM projects ORDER BY created_at DESC').all().map(projectFromRow)
+}
+
+export function getProject(idOrSlug: string, teamId = 'team-default'): ProjectRecord | null {
+  const row = getDb().query('SELECT * FROM projects WHERE (id = ? OR slug = ?) AND team_id = ?').get(idOrSlug, idOrSlug, teamId)
+  return row ? projectFromRow(row) : null
 }
 
 export function findProjectByDeployHook(token: string): ProjectRecord | null {
@@ -938,11 +930,8 @@ export function updateProjectSource(
   return res.changes > 0
 }
 
-export function listEnvironments(teamId = 'team-default', projectId?: string): EnvironmentRecord[] {
-  const rows = projectId
-    ? getDb().query('SELECT * FROM environments WHERE team_id = ? AND project_id = ? ORDER BY updated_at DESC').all(teamId, projectId) as any[]
-    : getDb().query('SELECT * FROM environments WHERE team_id = ? ORDER BY updated_at DESC').all(teamId) as any[]
-  return rows.map(r => ({
+function environmentFromRow(r: any): EnvironmentRecord {
+  return {
     id: r.id,
     teamId: r.team_id,
     projectId: r.project_id,
@@ -955,6 +944,7 @@ export function listEnvironments(teamId = 'team-default', projectId?: string): E
     status: r.status,
     maintenanceBypassSecret: r.maintenance_bypass_secret || undefined,
     protectionMode: r.protection_mode,
+    requireApproval: Boolean(r.require_approval),
     scaleMin: r.scale_min,
     scaleMax: r.scale_max,
     hibernationIdleMinutes: r.hibernation_idle_minutes,
@@ -962,24 +952,32 @@ export function listEnvironments(teamId = 'team-default', projectId?: string): E
     activeDeploymentId: r.active_deployment_id || undefined,
     monthlyEstimateCents: r.monthly_estimate_cents,
     updatedAt: r.updated_at,
-  }))
+  }
+}
+
+export function listEnvironments(teamId = 'team-default', projectId?: string): EnvironmentRecord[] {
+  const rows = projectId
+    ? getDb().query('SELECT * FROM environments WHERE team_id = ? AND project_id = ? ORDER BY updated_at DESC').all(teamId, projectId)
+    : getDb().query('SELECT * FROM environments WHERE team_id = ? ORDER BY updated_at DESC').all(teamId)
+  return rows.map(environmentFromRow)
 }
 
 export function getEnvironment(id: string, teamId = 'team-default'): EnvironmentRecord | null {
-  const list = listEnvironments(teamId)
-  return list.find(e => e.id === id) ?? null
+  const row = getDb().query('SELECT * FROM environments WHERE id = ? AND team_id = ?').get(id, teamId)
+  return row ? environmentFromRow(row) : null
 }
 
 export function upsertEnvironment(env: EnvironmentRecord): void {
-  getDb().prepare(`
-    INSERT INTO environments (id, team_id, project_id, name, kind, branch, pr_number, vanity_url, custom_domain, status, maintenance_bypass_secret, protection_mode, scale_min, scale_max, hibernation_idle_minutes, db_branch_name, active_deployment_id, monthly_estimate_cents, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  const res = getDb().prepare(`
+    INSERT INTO environments (id, team_id, project_id, name, kind, branch, pr_number, vanity_url, custom_domain, status, maintenance_bypass_secret, protection_mode, require_approval, scale_min, scale_max, hibernation_idle_minutes, db_branch_name, active_deployment_id, monthly_estimate_cents, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       branch = excluded.branch,
       custom_domain = excluded.custom_domain,
       status = excluded.status,
       maintenance_bypass_secret = excluded.maintenance_bypass_secret,
       protection_mode = excluded.protection_mode,
+      require_approval = excluded.require_approval,
       scale_min = excluded.scale_min,
       scale_max = excluded.scale_max,
       hibernation_idle_minutes = excluded.hibernation_idle_minutes,
@@ -987,7 +985,11 @@ export function upsertEnvironment(env: EnvironmentRecord): void {
       active_deployment_id = excluded.active_deployment_id,
       monthly_estimate_cents = excluded.monthly_estimate_cents,
       updated_at = excluded.updated_at
-  `).run(env.id, env.teamId, env.projectId, env.name, env.kind, env.branch, env.prNumber ?? null, env.vanityUrl, env.customDomain || null, env.status, env.maintenanceBypassSecret || null, env.protectionMode, env.scaleMin, env.scaleMax, env.hibernationIdleMinutes, env.dbBranchName || null, env.activeDeploymentId || null, env.monthlyEstimateCents, env.updatedAt)
+    WHERE environments.team_id = excluded.team_id AND environments.project_id = excluded.project_id
+  `).run(env.id, env.teamId, env.projectId, env.name, env.kind, env.branch, env.prNumber ?? null, env.vanityUrl, env.customDomain || null, env.status, env.maintenanceBypassSecret || null, env.protectionMode, env.requireApproval ? 1 : 0, env.scaleMin, env.scaleMax, env.hibernationIdleMinutes, env.dbBranchName || null, env.activeDeploymentId || null, env.monthlyEstimateCents, env.updatedAt)
+  // The id is another team's. Say so, or the caller would think it was saved.
+  if (res.changes === 0)
+    throw new Error(`Environment ${env.id} belongs to another project.`)
 }
 
 export function deleteEnvironment(id: string, teamId = 'team-default'): boolean {
@@ -995,36 +997,7 @@ export function deleteEnvironment(id: string, teamId = 'team-default'): boolean 
   return res.changes > 0
 }
 
-export function listDeployments(teamId = 'team-default', projectId?: string, limit = 50): DeploymentRecord[] {
-  const rows = projectId
-    ? getDb().query('SELECT * FROM deployments WHERE team_id = ? AND project_id = ? ORDER BY created_at DESC LIMIT ?').all(teamId, projectId, limit) as any[]
-    : getDb().query('SELECT * FROM deployments WHERE team_id = ? ORDER BY created_at DESC LIMIT ?').all(teamId, limit) as any[]
-  return rows.map(r => ({
-    id: r.id,
-    teamId: r.team_id,
-    projectId: r.project_id,
-    environmentId: r.environment_id,
-    branch: r.branch,
-    commitSha: r.commit_sha,
-    commitMessage: r.commit_message,
-    author: r.author,
-    status: r.status,
-    immutableUrl: r.immutable_url,
-    previewUrl: r.preview_url || undefined,
-    canaryPct: r.canary_pct,
-    durationMs: r.duration_ms,
-    buildLogs: JSON.parse(r.build_logs_json || '[]'),
-    phases: JSON.parse(r.phases_json || '[]'),
-    rollbackOf: r.rollback_of || undefined,
-    createdAt: r.created_at,
-    finishedAt: r.finished_at || undefined,
-  }))
-}
-
-export function getDeployment(id: string, teamId = 'team-default'): DeploymentRecord | null {
-  const r = getDb().query('SELECT * FROM deployments WHERE id = ? AND team_id = ?').get(id, teamId) as any
-  if (!r)
-    return null
+function deploymentFromRow(r: any): DeploymentRecord {
   return {
     id: r.id,
     teamId: r.team_id,
@@ -1042,24 +1015,37 @@ export function getDeployment(id: string, teamId = 'team-default'): DeploymentRe
     buildLogs: JSON.parse(r.build_logs_json || '[]'),
     phases: JSON.parse(r.phases_json || '[]'),
     rollbackOf: r.rollback_of || undefined,
+    simulated: Boolean(r.simulated),
     createdAt: r.created_at,
     finishedAt: r.finished_at || undefined,
   }
 }
 
-export function insertDeployment(d: DeploymentRecord): void {
-  getDb().prepare(`
-    INSERT INTO deployments (id, team_id, project_id, environment_id, branch, commit_sha, commit_message, author, status, immutable_url, preview_url, canary_pct, duration_ms, build_logs_json, phases_json, rollback_of, created_at, finished_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(d.id, d.teamId, d.projectId, d.environmentId, d.branch, d.commitSha, d.commitMessage, d.author, d.status, d.immutableUrl, d.previewUrl || null, d.canaryPct, d.durationMs, JSON.stringify(d.buildLogs), JSON.stringify(d.phases), d.rollbackOf || null, d.createdAt, d.finishedAt || null)
+export function listDeployments(teamId = 'team-default', projectId?: string, limit = 50): DeploymentRecord[] {
+  const rows = projectId
+    ? getDb().query('SELECT * FROM deployments WHERE team_id = ? AND project_id = ? ORDER BY created_at DESC LIMIT ?').all(teamId, projectId, limit)
+    : getDb().query('SELECT * FROM deployments WHERE team_id = ? ORDER BY created_at DESC LIMIT ?').all(teamId, limit)
+  return rows.map(deploymentFromRow)
 }
 
-export function updateDeploymentStatus(id: string, patch: Partial<Pick<DeploymentRecord, 'status' | 'canaryPct' | 'durationMs' | 'buildLogs' | 'phases' | 'finishedAt'>>, teamId = 'team-default'): boolean {
+export function getDeployment(id: string, teamId = 'team-default'): DeploymentRecord | null {
+  const row = getDb().query('SELECT * FROM deployments WHERE id = ? AND team_id = ?').get(id, teamId)
+  return row ? deploymentFromRow(row) : null
+}
+
+export function insertDeployment(d: DeploymentRecord): void {
+  getDb().prepare(`
+    INSERT INTO deployments (id, team_id, project_id, environment_id, branch, commit_sha, commit_message, author, status, immutable_url, preview_url, canary_pct, duration_ms, build_logs_json, phases_json, rollback_of, simulated, created_at, finished_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(d.id, d.teamId, d.projectId, d.environmentId, d.branch, d.commitSha, d.commitMessage, d.author, d.status, d.immutableUrl, d.previewUrl || null, d.canaryPct, d.durationMs, JSON.stringify(d.buildLogs), JSON.stringify(d.phases), d.rollbackOf || null, d.simulated ? 1 : 0, d.createdAt, d.finishedAt || null)
+}
+
+export function updateDeploymentStatus(id: string, patch: Partial<Pick<DeploymentRecord, 'status' | 'canaryPct' | 'durationMs' | 'buildLogs' | 'phases' | 'finishedAt' | 'commitSha' | 'commitMessage' | 'author'>>, teamId = 'team-default'): boolean {
   const cur = getDeployment(id, teamId)
   if (!cur)
     return false
   const res = getDb().prepare(`
-    UPDATE deployments SET status = ?, canary_pct = ?, duration_ms = ?, build_logs_json = ?, phases_json = ?, finished_at = ?
+    UPDATE deployments SET status = ?, canary_pct = ?, duration_ms = ?, build_logs_json = ?, phases_json = ?, finished_at = ?, commit_sha = ?, commit_message = ?, author = ?
     WHERE id = ? AND team_id = ?
   `).run(
     patch.status ?? cur.status,
@@ -1068,6 +1054,9 @@ export function updateDeploymentStatus(id: string, patch: Partial<Pick<Deploymen
     JSON.stringify(patch.buildLogs ?? cur.buildLogs),
     JSON.stringify(patch.phases ?? cur.phases),
     patch.finishedAt ?? cur.finishedAt ?? null,
+    patch.commitSha ?? cur.commitSha,
+    patch.commitMessage ?? cur.commitMessage,
+    patch.author ?? cur.author,
     id,
     teamId,
   )
@@ -2163,6 +2152,10 @@ export function upsertTeamSubscription(sub: Partial<TeamSubscriptionRecord> & { 
 export function incrementTeamBuildMinutes(teamId: string, minutes: number): void {
   const cur = getTeamSubscription(teamId)
   upsertTeamSubscription({ teamId, buildMinutesUsed: cur.buildMinutesUsed + Math.max(0, Math.ceil(minutes)) })
+}
+
+export function getDeployApproval(id: string, teamId: string): DeployApprovalRecord | null {
+  return listDeployApprovals(teamId).find(approval => approval.id === id) ?? null
 }
 
 export function insertDeployApproval(a: DeployApprovalRecord): void {
