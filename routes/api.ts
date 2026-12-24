@@ -98,7 +98,7 @@ import {
   listHqEcosystemCatalog,
   previewTsCloudPlanDiff,
 } from '../app/Services/ServerlessAndAiService'
-import { mintEphemeralSshCertificate } from '../app/Services/SshExecutorService'
+import { issueSshCertificate } from '../app/Services/SshCertificateService'
 import { enforceSovereignRegion } from '../app/Services/MigrationAndSecurityGateService'
 import { createEncryptedWebhookChannel, testWebhookChannel } from '../app/Services/WebhookService'
 import { encryptSecretJson, generateId, generateOpaqueToken, hashApiToken } from '../app/Support/crypto'
@@ -1609,13 +1609,16 @@ route.post('/servers/{id}/ssh-cert', (request: any) => {
   if (!srv)
     return response.json({ ok: false, error: 'Server not found' }, 404)
   const body = readBody(request)
-  const cert = mintEphemeralSshCertificate({
+  const res = issueSshCertificate({
+    server: srv,
     teamId: g.ctx.teamId,
     actorEmail: g.ctx.actorEmail,
-    principal: body.principal ? String(body.principal) : srv.sshUser,
-    serverHost: srv.ipv4,
+    publicKey: String(body.publicKey || ''),
     ttlHours: body.ttlHours !== undefined ? Number(body.ttlHours) : 4,
   })
+  if (!res.ok)
+    return jsonStatus({ ok: false, error: res.error }, res.status)
+  const cert = res.certificate
   recordAuditLog({
     teamId: g.ctx.teamId,
     actor: g.ctx.actorEmail,

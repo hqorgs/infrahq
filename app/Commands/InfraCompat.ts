@@ -4,15 +4,17 @@
  *   - `buddy infra:compat cloud-sync`
  *   - `buddy infra:compat forge-import [token]`
  *   - `buddy infra:compat env-pull <projectId> [scope]`
- *   - `buddy infra:compat ssh <serverId>`
+ *   - `buddy infra:compat ssh <serverId> [publicKeyFile]`
  *   - `buddy infra:compat logs <projectId>`
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { defineCommand, log } from '@stacksjs/cli'
 import { applyVaporManifestYaml } from '../Services/Compat/VaporCompatService'
 import { importFromCompetitorProvider } from '../Services/Compat/VercelNetlifyCompatService'
 import { exportProjectDotEnv } from '../Services/DeploymentEngineService'
-import { mintEphemeralSshCertificate } from '../Services/SshExecutorService'
+import { issueSshCertificate } from '../Services/SshCertificateService'
 import { listDeployments, listServers } from '../Support/state-store'
 
 const LOCAL_CLI_CTX = {
@@ -47,9 +49,17 @@ export async function runInfraCompatCliAction(action: string, arg1 = '', arg2 = 
     }
     case 'ssh': {
       const srv = listServers(LOCAL_CLI_CTX.teamId).find(s => s.id === arg1 || s.name === arg1)
-      const host = srv?.ipv4 || arg1 || '10.88.0.10'
-      const cert = mintEphemeralSshCertificate({ teamId: LOCAL_CLI_CTX.teamId, actorEmail: LOCAL_CLI_CTX.actorEmail, serverHost: host })
-      return { serverId: srv?.id || host, certId: cert.certId, validBefore: cert.validBefore, sshCommand: cert.sshConfigSnippet }
+      if (!srv)
+        return { ok: false, error: `There is no server called ${arg1 || '(none given)'}.` }
+      const keyFile = arg2 || join(homedir(), '.ssh', 'id_ed25519.pub')
+      if (!keyFile.endsWith('.pub') || !existsSync(keyFile))
+        return { ok: false, error: `There is no public key at ${keyFile}.` }
+      const res = issueSshCertificate({ server: srv, teamId: LOCAL_CLI_CTX.teamId, actorEmail: LOCAL_CLI_CTX.actorEmail, publicKey: readFileSync(keyFile, 'utf8') })
+      if (!res.ok)
+        return { ok: false, error: res.error }
+      const certFile = keyFile.replace(/\.pub$/, '-cert.pub')
+      writeFileSync(certFile, `${res.certificate.certificate}\n`)
+      return { serverId: srv.id, certFile, validBefore: res.certificate.validBefore, sshCommand: `ssh -i ${keyFile.replace(/\.pub$/, '')} ${srv.sshUser}@${srv.ipv4}`, trustCommand: res.certificate.trustCommand }
     }
     case 'logs': {
       const deps = listDeployments(LOCAL_CLI_CTX.teamId, arg1 || undefined).slice(0, 5)

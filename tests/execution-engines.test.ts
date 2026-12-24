@@ -36,7 +36,7 @@ import {
 import { buildServiceTopologyGraph } from '../app/Services/InfraInventoryService'
 import { enrollServerInPrivateMesh } from '../app/Services/MeshNetworkService'
 import { connectHqService } from '../app/Services/ServerlessAndAiService'
-import { executeBoundedSshCommand, mintEphemeralSshCertificate } from '../app/Services/SshExecutorService'
+import { executeBoundedSshCommand } from '../app/Services/SshExecutorService'
 import { cachedSwr, clearSwrCache } from '../app/Support/cache-swr'
 import { signWebhookPayload } from '../app/Support/crypto'
 import { getRealtimeChannelHistory, publishRealtimeEvent, subscribeRealtimeChannel } from '../app/Support/realtime-bus'
@@ -69,18 +69,13 @@ afterAll(() => {
 })
 
 describe('Round 2 Real PaaS Execution Engines', () => {
-  it('runs bounded SSH dry-run, blocks destructive commands, and mints 4h SSH CA certs (#205, #245)', async () => {
+  it('runs bounded SSH dry-run, and blocks destructive commands (#205)', async () => {
     const blocked = await executeBoundedSshCommand({ host: '49.13.84.210', user: 'root', command: 'rm -rf /' })
     expect(blocked.ok).toBe(false)
 
     const dry = await executeBoundedSshCommand({ host: '198.51.100.10', user: 'infrahq', command: 'uptime' })
     expect(dry.ok).toBe(true)
     expect(dry.mode).toBe('dry-run')
-
-    const cert = mintEphemeralSshCertificate({ teamId: ctx.teamId, actorEmail: ctx.actorEmail, serverHost: '49.13.84.210', ttlHours: 4 })
-    expect(cert.ttlHours).toBe(4)
-    expect(cert.signedCertificate).toContain('ssh-ed25519-cert-v01@infrahq.org')
-    expect(cert.sshConfigSnippet).toContain('CertificateFile')
   })
 
   it('signs GitHub App RS256 JWTs and upserts sticky PR preview comments (#209)', async () => {

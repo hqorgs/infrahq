@@ -143,16 +143,29 @@ async function loadMeshPeers() {
     meshPeers.set((await res.json()).data || [])
 }
 
+const sshPublicKey = state('')
 async function handleMintSshCert() {
   const res = await apiFetch(`/api/servers/${encodeURIComponent(targetServerId())}/ssh-cert`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ ttlHours: 4 }),
+    body: JSON.stringify({ ttlHours: 4, publicKey: sshPublicKey().trim() }),
   })
   const body = await res.json()
   if (body.ok) {
-    generatedScript.set(body.data.sshConfigSnippet || '')
-    notice.set(`Minted 4h ephemeral SSH CA cert ${body.data.certId} (expires ${body.data.validBefore})`)
+    generatedScript.set([
+      '# 1. Save this as ~/.ssh/id_ed25519-cert.pub, next to your key',
+      body.data.certificate,
+      '',
+      '# 2. Once per server, as root: accept certificates from InfraHQ',
+      body.data.trustCommand,
+      '',
+      `# 3. Connect until ${body.data.validBefore}`,
+      body.data.sshCommand,
+    ].join('\n'))
+    notice.set(`Signed your key for 4 hours, until ${body.data.validBefore}.`)
+  }
+  else {
+    notice.set(body.error || 'Could not sign the key.')
   }
 }
 
@@ -593,7 +606,8 @@ onMount(() => {
         <p class="mt-0.5 text-fg-muted text-xs">Mint 4-hour audited SSH certificates, connect multi-cloud nodes on 10.99.x.x WireGuard mesh, or download a client profile for HQ VPN.</p>
       </div>
       <div class="flex flex-wrap gap-2">
-        <button type="button" @click="handleMintSshCert()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Mint 4h SSH Cert</button>
+        <input type="text" aria-label="Your SSH public key" placeholder="ssh-ed25519 AAAA... (your public key)" :value="sshPublicKey()" @input="sshPublicKey.set($event.target.value)" class="px-3 py-1.5 w-64 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        <button type="button" @click="handleMintSshCert()" :disabled="!sshPublicKey().trim()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control disabled:opacity-50">Sign for 4 Hours</button>
         <button type="button" @click="handleEnrollMesh()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Enroll WireGuard Mesh</button>
         <button type="button" @click="handleVpnProfile()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Download VPN Profile</button>
         <button type="button" @click="handleRollingBroadcast()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Plan Rolling Broadcast</button>
