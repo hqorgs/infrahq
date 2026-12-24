@@ -17,6 +17,10 @@ const PLACES: Array<[file: string, pattern: RegExp]> = [
   ['deploy/helm/infrahq/Chart.yaml', /^(appVersion: ")[^"]+/m],
   ['deploy/podman/infrahq.container', /^(Image=\S+:)\S+$/m],
   ['packages/terraform-provider/schema.json', /^( {2}"version": ")[^"]+/m],
+  // The apps are compiled on their own, so they cannot read package.json.
+  ['resources/native/Main.stx', /('v)[^ ']+(?= · Read-Only Default')/],
+  ['resources/native/desktop-sync.ts', /(\(ver \|\| ')[^']+/],
+  ['.github/workflows/desktop-release.yml', /^( +default: ')[^']+/m],
 ]
 
 /** Brings the files up to date, or only names the ones that are behind. */

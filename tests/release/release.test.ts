@@ -14,11 +14,11 @@ afterAll(() => rmSync(copy, { recursive: true, force: true }))
 
 describe('versions', () => {
   test('one version is carried into every deployment file', () => {
-    for (const file of ['package.json', 'deploy', 'packages/terraform-provider'])
+    for (const file of ['package.json', 'deploy', 'packages/terraform-provider', 'resources/native', '.github/workflows'])
       cpSync(join(ROOT, file), join(copy, file), { recursive: true })
     writeFileSync(join(copy, 'package.json'), JSON.stringify({ version: '9.8.7-rc.1' }))
 
-    const files = ['deploy/helm/infrahq/Chart.yaml', 'deploy/podman/infrahq.container', 'packages/terraform-provider/schema.json']
+    const files = ['deploy/helm/infrahq/Chart.yaml', 'deploy/podman/infrahq.container', 'packages/terraform-provider/schema.json', 'resources/native/Main.stx', 'resources/native/desktop-sync.ts', '.github/workflows/desktop-release.yml']
     expect(syncVersion({ root: copy, check: true })).toEqual(files)
     expect(readFileSync(join(copy, files[0]!), 'utf8')).not.toContain('9.8.7')
     expect(syncVersion({ root: copy })).toEqual(files)
@@ -26,6 +26,8 @@ describe('versions', () => {
     expect(readFileSync(join(copy, files[0]!), 'utf8')).toContain('version: 9.8.7-rc.1\nappVersion: "9.8.7-rc.1"')
     expect(readFileSync(join(copy, files[1]!), 'utf8')).toContain('Image=ghcr.io/hqorgs/infrahq:9.8.7-rc.1\n')
     expect(JSON.parse(readFileSync(join(copy, files[2]!), 'utf8')).version).toBe('9.8.7-rc.1')
+    expect(readFileSync(join(copy, files[3]!), 'utf8')).toContain('v9.8.7-rc.1 · Read-Only Default')
+    expect(readFileSync(join(copy, files[4]!), 'utf8')).toContain('9.8.7-rc.1')
   })
 
   test('the app reports the version in package.json', () => {

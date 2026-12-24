@@ -58,7 +58,7 @@ jobs:
             ver="${GITHUB_REF_NAME#desktop-v}"
             ver="${ver#v}"
           fi
-          case "$ver" in main|master|'') ver="1.0.0-rc.1" ;; esac
+          case "$ver" in main|master|'') ver="$(bun -p "require('./package.json').version")" ;; esac
           bundle_ver="${ver%%-*}"
           MACOS_APP_VERSION="$bundle_ver" DESKTOP_DISTRIBUTION="${SIGN_ID:+developer-id}" DESKTOP_SIGNING_IDENTITY="$SIGN_ID" ./buddy build:desktop --native
           app_path="storage/framework/desktop/macos/InfraHQ.app"

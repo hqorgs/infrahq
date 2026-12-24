@@ -1,5 +1,6 @@
 import { renderString } from '@stacksjs/stx'
 import { build, defaultConfig } from '@stacksjs/ts-css/engine'
+import { APP_VERSION } from '../app/Support/version'
 import { formatUsdCents, INFRA_PLAN_LIST } from '../app/Billing/limits'
 import {
   renderDailySpendChart,
@@ -39,7 +40,7 @@ const fleet = await getFleetSnapshot({ sample: true })
 if (fleet.source !== 'baseline')
   throw new Error('Refusing to publish live inventory')
 
-const releaseVersion = '1.0.0-rc.4'
+const releaseVersion = APP_VERSION
 const dmgUrl = `https://github.com/hqorgs/infrahq/releases/download/v${releaseVersion}/InfraHQ-${releaseVersion}-darwin-arm64.dmg`
 
 const plans = INFRA_PLAN_LIST.map(plan => ({
@@ -56,7 +57,7 @@ const plans = INFRA_PLAN_LIST.map(plan => ({
         `Up to ${plan.maxTeamMembers} team members (flat rate)`,
         `${plan.maxServers} BYOC servers & ${plan.maxPreviewEnvironments} PR previews`,
         plan.complianceExports ? 'SOC 2 evidence bundles & deploy freezes' : 'Posture checks & hard spend caps',
-        plan.sso ? 'SAML / OIDC SSO + 20-tool MCP server' : '20-tool DevOps MCP server included',
+        plan.sso ? 'Single sign-on (OIDC) + 20-tool MCP server' : '20-tool DevOps MCP server included',
       ]
     : [
         'Unlimited cloud accounts & team members',
