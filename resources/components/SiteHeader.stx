@@ -39,6 +39,9 @@ const activeLocale = keptState<'en' | 'de' | 'fr' | 'es' | 'ja'>('ihq.locale', '
         <i class="h-4 w-4 i-hugeicons-github"></i>
         GitHub
       </a>
+      <a href="/auth/login" class="hidden sm:inline-flex items-center px-2 py-1.5 font-medium text-fg-muted hover:text-fg-strong text-sm transition-colors">
+        Sign in
+      </a>
       <a href="/dashboard" class="inline-flex gap-1.5 items-center px-3.5 py-1.5 font-semibold text-accent-ink text-sm bg-accent-solid hover:bg-accent-solid-hover rounded-control transition-colors">
         Open Cockpit
       </a>

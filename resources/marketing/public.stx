@@ -159,7 +159,7 @@
           </article>
           <article class="p-6 bg-slate-900/70 border border-slate-800 rounded-xl">
             <h3 class="font-semibold text-base text-white">Billing alerts arrive after the spike</h3>
-            <p class="mt-2 leading-relaxed text-slate-400 text-sm">Email warnings show up hours after a runaway preview or NAT Gateway burns through budget. InfraHQ hibernates preview environments automatically at 100% of your cap.</p>
+            <p class="mt-2 leading-relaxed text-slate-400 text-sm">Email warnings show up hours after a runaway preview or NAT Gateway burns through budget. InfraHQ checks every five minutes and alerts you as soon as projected spend reaches your cap.</p>
           </article>
         </div>
       </div>

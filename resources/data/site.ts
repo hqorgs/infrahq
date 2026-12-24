@@ -155,7 +155,7 @@ export const corePillars = [
   {
     icon: 'i-hugeicons-dollar-circle',
     title: 'Hard spend caps & zero surprise bills',
-    body: 'Track AWS, GCP, and Hetzner invoices in USD, EUR, or GBP with Sankey flows and automatic preview hibernation when budgets hit 100%, eliminating viral bandwidth bill shock.',
+    body: 'Track AWS, GCP, and Hetzner invoices in USD, EUR, or GBP with Sankey flows and an alert as soon as projected spend reaches your budget.',
   },
   {
     icon: 'i-hugeicons-shield-02',
@@ -183,7 +183,7 @@ export const vercelComparison = [
   { capability: 'Bandwidth & egress pricing', infrahq: 'BYOC Hetzner (20 TB free/server) or Cloudflare', competitor: '1 TB included on Pro, then $150/TB overage' },
   { capability: 'Team seat tax', infrahq: 'Flat team pricing ($29-$79/mo) or $0 MIT self-host', competitor: '$20/member/month + $150/mo deployment protection' },
   { capability: 'Persistent servers, queues & databases', infrahq: 'First-class BYOC VPS, systemd daemons, Postgres/Valkey', competitor: 'Serverless/edge only; external DB/workers required' },
-  { capability: 'Hard spend cap & auto-hibernate', infrahq: 'Built-in circuit breaker auto-hibernates previews', competitor: 'Soft spend alerts; overages still bill' },
+  { capability: 'Spend cap alerts', infrahq: 'Checked every five minutes, previews set to hibernating', competitor: 'Soft spend alerts; overages still bill' },
   { capability: 'Deployment protection & deploy freezes', infrahq: 'Included on Team + MIT self-host', competitor: 'Paid add-on / Enterprise' },
 ]
 

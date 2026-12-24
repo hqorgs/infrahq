@@ -20,7 +20,7 @@ const navActive = '/compare/vercel'
       <tbody class="divide-line divide-y">
         <tr><td class="p-4 font-semibold text-fg-strong">Bring Your Own Cloud (Hetzner / AWS / GCP)</td><td class="p-4 text-success">Native BYOC + bare-metal SSH</td><td class="p-4 text-fg-muted">Proprietary cloud only</td></tr>
         <tr><td class="p-4 font-semibold text-fg-strong">30-App Self-Hosted Blueprints</td><td class="p-4 text-success">Built-in + auto-TLS + encrypted backups</td><td class="p-4 text-fg-muted">Templates on Railway compute</td></tr>
-        <tr><td class="p-4 font-semibold text-fg-strong">Hard Spend Cap &amp; Auto-Hibernate</td><td class="p-4 text-success">Built-in FinOps circuit breaker</td><td class="p-4 text-fg-muted">Usage-based metered billing</td></tr>
+        <tr><td class="p-4 font-semibold text-fg-strong">Spend Cap Alerts</td><td class="p-4 text-success">Checked every five minutes</td><td class="p-4 text-fg-muted">Usage-based metered billing</td></tr>
         <tr><td class="p-4 font-semibold text-fg-strong">Native Craft macOS + iOS/Android Apps + MCP</td><td class="p-4 text-success">Included (zero Electron, 20 MCP tools)</td><td class="p-4 text-fg-muted">Web + CLI only</td></tr>
       </tbody>
     </table>

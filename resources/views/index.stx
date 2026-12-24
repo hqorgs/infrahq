@@ -45,7 +45,7 @@ const faqs = [
   },
   {
     q: 'How do hard spend caps prevent viral bandwidth bills?',
-    a: 'When projected spend reaches 100% of a workspace budget, InfraHQ automatically hibernates non-production preview environments and fires webhook alerts instead of letting overages pile up.',
+    a: 'When projected spend reaches 100% of a workspace budget, InfraHQ sends a webhook alert and sets your preview environments to hibernating. It does not switch off machines, and production is left alone.',
   },
   {
     q: 'Is the macOS app signed and notarized by Apple?',
