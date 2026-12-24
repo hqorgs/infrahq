@@ -121,20 +121,20 @@ async function copyProvisionCli(cmd: string, label: string) {
   <div class="grid gap-6 grid-cols-1 lg:grid-cols-12">
     <div class="flex flex-col gap-5 lg:col-span-5 p-6 bg-panel border border-line rounded-panel">
       <div>
-        <div class="flex justify-between text-sm"><label class="font-medium text-fg-strong">vCPUs</label><span class="font-mono tabular-nums text-accent" :text="vcpus()">8</span></div>
-        <input type="range" min="2" max="64" step="2" :value="vcpus()" @input="vcpus.set(Number($event.target.value))" class="mt-2 w-full accent-amber-600" />
+        <div class="flex justify-between text-sm"><label for="vcpus" class="font-medium text-fg-strong">vCPUs</label><span class="font-mono tabular-nums text-accent" :text="vcpus()">8</span></div>
+        <input id="vcpus" type="range" min="2" max="64" step="2" :value="vcpus()" @input="vcpus.set(Number($event.target.value))" class="mt-2 w-full accent-amber-600" />
       </div>
       <div>
-        <div class="flex justify-between text-sm"><label class="font-medium text-fg-strong">RAM (GB)</label><span class="font-mono tabular-nums text-accent" :text="memoryGb()">32</span></div>
-        <input type="range" min="4" max="256" step="4" :value="memoryGb()" @input="memoryGb.set(Number($event.target.value))" class="mt-2 w-full accent-amber-600" />
+        <div class="flex justify-between text-sm"><label for="memory-gb" class="font-medium text-fg-strong">RAM (GB)</label><span class="font-mono tabular-nums text-accent" :text="memoryGb()">32</span></div>
+        <input id="memory-gb" type="range" min="4" max="256" step="4" :value="memoryGb()" @input="memoryGb.set(Number($event.target.value))" class="mt-2 w-full accent-amber-600" />
       </div>
       <div>
-        <div class="flex justify-between text-sm"><label class="font-medium text-fg-strong">SSD Storage (GB)</label><span class="font-mono tabular-nums text-accent" :text="diskGb()">250</span></div>
-        <input type="range" min="40" max="4000" step="40" :value="diskGb()" @input="diskGb.set(Number($event.target.value))" class="mt-2 w-full accent-amber-600" />
+        <div class="flex justify-between text-sm"><label for="disk-gb" class="font-medium text-fg-strong">SSD Storage (GB)</label><span class="font-mono tabular-nums text-accent" :text="diskGb()">250</span></div>
+        <input id="disk-gb" type="range" min="40" max="4000" step="40" :value="diskGb()" @input="diskGb.set(Number($event.target.value))" class="mt-2 w-full accent-amber-600" />
       </div>
       <div>
-        <div class="flex justify-between text-sm"><label class="font-medium text-fg-strong">Monthly Egress (TB)</label><span class="font-mono tabular-nums text-accent" :text="`${egressTb()} TB`">5 TB</span></div>
-        <input type="range" min="0" max="50" step="1" :value="egressTb()" @input="egressTb.set(Number($event.target.value))" class="mt-2 w-full accent-amber-600" />
+        <div class="flex justify-between text-sm"><label for="egress-tb" class="font-medium text-fg-strong">Monthly Egress (TB)</label><span class="font-mono tabular-nums text-accent" :text="`${egressTb()} TB`">5 TB</span></div>
+        <input id="egress-tb" type="range" min="0" max="50" step="1" :value="egressTb()" @input="egressTb.set(Number($event.target.value))" class="mt-2 w-full accent-amber-600" />
       </div>
       <div class="mt-2 p-4 bg-success/10 border border-success/30 rounded-control">
         <p class="font-mono text-[11px] text-success uppercase">Hetzner vs AWS Annual Delta</p>

@@ -35,16 +35,16 @@ const result = derived(() => {
   <div class="p-6 space-y-5 bg-panel border border-line rounded-panel">
     <div class="grid gap-5 grid-cols-1 md:grid-cols-3">
       <div>
-        <label class="block mb-1 text-fg-muted text-xs">Team Members: <strong class="font-mono text-fg-strong" :text="seats()"></strong></label>
-        <input type="range" min="1" max="60" :value="seats()" @input="seats.set(Number($event.target.value))" class="w-full" />
+        <label for="seats" class="block mb-1 text-fg-muted text-xs">Team Members: <strong class="font-mono text-fg-strong" :text="seats()"></strong></label>
+        <input id="seats" type="range" min="1" max="60" :value="seats()" @input="seats.set(Number($event.target.value))" class="w-full" />
       </div>
       <div>
-        <label class="block mb-1 text-fg-muted text-xs">Egress Bandwidth (TB): <strong class="font-mono text-fg-strong" :text="`${bandwidthTb()} TB`"></strong></label>
-        <input type="range" min="1" max="50" :value="bandwidthTb()" @input="bandwidthTb.set(Number($event.target.value))" class="w-full" />
+        <label for="bandwidth-tb" class="block mb-1 text-fg-muted text-xs">Egress Bandwidth (TB): <strong class="font-mono text-fg-strong" :text="`${bandwidthTb()} TB`"></strong></label>
+        <input id="bandwidth-tb" type="range" min="1" max="50" :value="bandwidthTb()" @input="bandwidthTb.set(Number($event.target.value))" class="w-full" />
       </div>
       <div>
-        <label class="block mb-1 text-fg-muted text-xs">Function GB-Hours: <strong class="font-mono text-fg-strong" :text="fnGbHours()"></strong></label>
-        <input type="range" min="100" max="15000" step="100" :value="fnGbHours()" @input="fnGbHours.set(Number($event.target.value))" class="w-full" />
+        <label for="fn-gb-hours" class="block mb-1 text-fg-muted text-xs">Function GB-Hours: <strong class="font-mono text-fg-strong" :text="fnGbHours()"></strong></label>
+        <input id="fn-gb-hours" type="range" min="100" max="15000" step="100" :value="fnGbHours()" @input="fnGbHours.set(Number($event.target.value))" class="w-full" />
       </div>
     </div>
     <label class="inline-flex gap-2 items-center text-fg-muted text-xs cursor-pointer">

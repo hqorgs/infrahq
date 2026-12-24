@@ -49,16 +49,16 @@ const calc = derived(() => {
     <h2 class="mb-4 font-semibold text-base text-fg-strong">Vercel Pro vs InfraHQ + Hetzner Bill Estimator</h2>
     <div class="grid gap-6 grid-cols-1 md:grid-cols-3 mb-5">
       <div>
-        <label class="block mb-1 text-fg-muted text-xs">Team Seats: <strong class="font-mono text-fg-strong" :text="seats()">8</strong></label>
-        <input type="range" min="1" max="50" step="1" :value="seats()" @input="seats.set(Number($event.target.value))" class="w-full" />
+        <label for="seats" class="block mb-1 text-fg-muted text-xs">Team Seats: <strong class="font-mono text-fg-strong" :text="seats()">8</strong></label>
+        <input id="seats" type="range" min="1" max="50" step="1" :value="seats()" @input="seats.set(Number($event.target.value))" class="w-full" />
       </div>
       <div>
-        <label class="block mb-1 text-fg-muted text-xs">Monthly Bandwidth (TB): <strong class="font-mono text-fg-strong" :text="`${bandwidthTb()} TB`">5 TB</strong></label>
-        <input type="range" min="1" max="40" step="1" :value="bandwidthTb()" @input="bandwidthTb.set(Number($event.target.value))" class="w-full" />
+        <label for="bandwidth-tb" class="block mb-1 text-fg-muted text-xs">Monthly Bandwidth (TB): <strong class="font-mono text-fg-strong" :text="`${bandwidthTb()} TB`">5 TB</strong></label>
+        <input id="bandwidth-tb" type="range" min="1" max="40" step="1" :value="bandwidthTb()" @input="bandwidthTb.set(Number($event.target.value))" class="w-full" />
       </div>
       <div>
-        <label class="block mb-1 text-fg-muted text-xs">Function GB-Hours: <strong class="font-mono text-fg-strong" :text="fnGbHours()">1800</strong></label>
-        <input type="range" min="100" max="10000" step="100" :value="fnGbHours()" @input="fnGbHours.set(Number($event.target.value))" class="w-full" />
+        <label for="fn-gb-hours" class="block mb-1 text-fg-muted text-xs">Function GB-Hours: <strong class="font-mono text-fg-strong" :text="fnGbHours()">1800</strong></label>
+        <input id="fn-gb-hours" type="range" min="100" max="10000" step="100" :value="fnGbHours()" @input="fnGbHours.set(Number($event.target.value))" class="w-full" />
       </div>
     </div>
     <label class="inline-flex gap-2 items-center mb-5 text-fg-muted text-xs cursor-pointer">

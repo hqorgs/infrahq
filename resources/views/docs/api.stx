@@ -108,7 +108,7 @@ onMount(() => {
     <span class="text-fg-muted" :text="`${endpoints().length} endpoints`"></span>
   </div>
 
-  <input type="search" placeholder="Filter endpoints (e.g. deploy, environment, server, cache, webhook, mcp)..." :value="filter()" @input="filter.set($event.target.value)" class="px-3.5 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
+  <input aria-label="Filter endpoints" type="search" placeholder="Filter endpoints (e.g. deploy, environment, server, cache, webhook, mcp)..." :value="filter()" @input="filter.set($event.target.value)" class="px-3.5 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
 
   <pre :show="tryResult() !== ''" class="overflow-x-auto p-3.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" :text="tryResult()"></pre>
 

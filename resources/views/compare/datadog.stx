@@ -38,16 +38,16 @@ const calc = derived(() => {
     <h2 class="mb-4 font-semibold text-base text-fg-strong">Interactive Monthly Bill Estimator</h2>
     <div class="grid gap-6 grid-cols-1 md:grid-cols-3 mb-6">
       <div>
-        <label class="block mb-1 text-fg-muted text-xs">Hosts (EC2 / GCE / Hetzner): <strong class="font-mono text-fg-strong" :text="hosts()">18</strong></label>
-        <input type="range" min="2" max="120" step="1" :value="hosts()" @input="hosts.set(Number($event.target.value))" class="w-full" />
+        <label for="hosts" class="block mb-1 text-fg-muted text-xs">Hosts (EC2 / GCE / Hetzner): <strong class="font-mono text-fg-strong" :text="hosts()">18</strong></label>
+        <input id="hosts" type="range" min="2" max="120" step="1" :value="hosts()" @input="hosts.set(Number($event.target.value))" class="w-full" />
       </div>
       <div>
-        <label class="block mb-1 text-fg-muted text-xs">Active Containers: <strong class="font-mono text-fg-strong" :text="containers()">120</strong></label>
-        <input type="range" min="0" max="600" step="10" :value="containers()" @input="containers.set(Number($event.target.value))" class="w-full" />
+        <label for="containers" class="block mb-1 text-fg-muted text-xs">Active Containers: <strong class="font-mono text-fg-strong" :text="containers()">120</strong></label>
+        <input id="containers" type="range" min="0" max="600" step="10" :value="containers()" @input="containers.set(Number($event.target.value))" class="w-full" />
       </div>
       <div>
-        <label class="block mb-1 text-fg-muted text-xs">Monthly Log Ingestion (GB): <strong class="font-mono text-fg-strong" :text="`${logGb()} GB`">150 GB</strong></label>
-        <input type="range" min="10" max="1000" step="10" :value="logGb()" @input="logGb.set(Number($event.target.value))" class="w-full" />
+        <label for="log-gb" class="block mb-1 text-fg-muted text-xs">Monthly Log Ingestion (GB): <strong class="font-mono text-fg-strong" :text="`${logGb()} GB`">150 GB</strong></label>
+        <input id="log-gb" type="range" min="10" max="1000" step="10" :value="logGb()" @input="logGb.set(Number($event.target.value))" class="w-full" />
       </div>
     </div>
     <div class="grid gap-4 grid-cols-1 md:grid-cols-3 tabular-nums">
