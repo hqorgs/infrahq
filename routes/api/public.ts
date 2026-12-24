@@ -117,10 +117,12 @@ route.post('/stacks/provision', (request: any) => {
   const body = readBody(request)
   const fw = String(body.framework || 'laravel')
   const framework: OptimizedFramework = (fw in PANTRY_STACK_PROFILES ? fw : 'laravel') as OptimizedFramework
+  if (!body.domain)
+    return response.json({ ok: false, error: 'domain is required' }, 422)
   const result = provisionPantryFrameworkStack({
     framework,
     name: String(body.name || `${framework}-prod`),
-    domain: String(body.domain || `${framework}.infrahq.app`),
+    domain: String(body.domain),
     provider: (body.provider || 'hetzner') as any,
     region: body.region ? String(body.region) : undefined,
     vcpus: body.vcpus ? Number(body.vcpus) : undefined,

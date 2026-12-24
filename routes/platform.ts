@@ -534,10 +534,12 @@ route.post('/shadow-traffic/preview', (request: any) => {
   if (g.denied)
     return g.denied
   const body = readBody(request)
+  if (!body.domain)
+    return response.json({ ok: false, error: 'domain is required' }, 422)
   return response.json({
     ok: true,
     config: generateShadowTrafficRpxConfig({
-      domain: String(body.domain || 'infrahq.org'),
+      domain: String(body.domain),
       primaryPort: Number(body.primaryPort || 3570),
       shadowPort: Number(body.shadowPort || 3571),
       shadowPct: Number(body.shadowPct || 5),
@@ -776,7 +778,7 @@ route.get('/mesh/client-profile', (request: any) => {
   const g = guard(request, 'servers.ssh')
   if (g.denied)
     return g.denied
-  const device = String(request?.get?.('device') || 'macbook-pro')
+  const device = String(request?.get?.('device') || 'my-device')
   return response.json({ ok: true, data: buildVpnClientMeshProfile(g.ctx.teamId, device) })
 })
 

@@ -26,6 +26,8 @@ beforeAll(async () => {
   const load = (file: string) => import(`../../routes/${file}?real-input`)
   await route.group({ prefix: '/api/vapor' }, () => load('vapor'))
   await route.group({ prefix: '/api' }, () => load('platform'))
+  await route.group({ prefix: '/api' }, () => load('api/public'))
+  await load('round4')
   await load('round10')
 })
 
@@ -73,6 +75,19 @@ describe('things InfraHQ only writes down', () => {
     expect(gpu.body).toMatchObject({ ok: true, simulated: true })
     expect(gpu.body.data ?? gpu.body.node).toMatchObject({ status: 'stopped', tokensPerSec: 0 })
     expect((await call('POST', '/api/tunnels', { localPort: 3000 })).body).toMatchObject({ simulated: true, note: expect.stringContaining('nothing answers') })
+  })
+
+  it('need a project and a domain that are yours', async () => {
+    for (const [path, body] of [
+      ['/api/hq/provision', { service: 'bughq' }],
+      ['/api/hq/provision-stack', {}],
+      ['/api/hq/rotate', { service: 'bughq' }],
+      ['/api/shadow-traffic/preview', {}],
+      ['/api/stacks/provision', { framework: 'laravel' }],
+    ] as const) {
+      const { status, body: answer } = await call('POST', path, body)
+      expect({ path, status, error: typeof answer?.error }).toEqual({ path, status: 422, error: 'string' })
+    }
   })
 
   it('do not claim that failed Vapor jobs were retried', async () => {

@@ -140,8 +140,8 @@ export async function provisionSingleHqService(
 ): Promise<HqProvisionResult> {
   const service = input.service
   const url = (input.url || DEFAULT_HQ_URLS[service] || `https://${service}.org`).replace(/\/+$/, '')
-  const projectSlug = input.projectSlug.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-') || 'infrahq'
-  const domain = (input.domain || `${projectSlug}.infrahq.org`).trim().toLowerCase()
+  const projectSlug = input.projectSlug.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-')
+  const domain = (input.domain || '').trim().toLowerCase()
   const scopes = input.scopes?.length ? input.scopes : ['production' as const, 'staging' as const]
   const steps: HqProvisionStep[] = []
   const result = (over: Partial<HqProvisionResult>): HqProvisionResult => ({
@@ -160,6 +160,8 @@ export async function provisionSingleHqService(
     return result({ error })
   }
 
+  if (!projectSlug || !domain)
+    return fail('Name the project and the domain it runs on.')
   if (!input.orgToken)
     return fail(`InfraHQ needs an HQ organization token to ask ${url} for keys. Without one, create a key there and connect ${service} with it.`)
   const provisionPath = PROVISION_PATHS[service]

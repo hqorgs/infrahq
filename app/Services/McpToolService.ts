@@ -133,12 +133,12 @@ export const MCP_TOOLS: Record<string, McpTool> = {
   },
   provision_hq_service: {
     description: 'Connect an HQ Suite service with keys it issues, which takes an HQ organization token.',
-    inputSchema: { type: 'object', required: ['service'], properties: { service: { type: 'string' }, projectSlug: { type: 'string' }, domain: { type: 'string' }, orgToken: { type: 'string' } } },
+    inputSchema: { type: 'object', required: ['service', 'projectSlug', 'domain'], properties: { service: { type: 'string' }, projectSlug: { type: 'string' }, domain: { type: 'string' }, orgToken: { type: 'string' } } },
     permission: 'hq.connect',
     run: (args, { ctx }) => provisionSingleHqService({
       service: String(args.service) as HqServiceSlug,
-      projectSlug: String(args.projectSlug || 'infrahq'),
-      domain: args.domain ? String(args.domain) : undefined,
+      projectSlug: String(args.projectSlug),
+      domain: String(args.domain),
       orgToken: args.orgToken ? String(args.orgToken) : undefined,
     }, ctx),
   },

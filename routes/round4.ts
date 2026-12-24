@@ -64,7 +64,7 @@ import {
   getSelfUsageSummary,
   trackOwnUsageEvent,
 } from '../app/Services/SelfTelemetryService'
-import { listBackupSnapshots, verifyAuditLogChain } from '../app/Support/state-store'
+import { getProject, listBackupSnapshots, verifyAuditLogChain } from '../app/Support/state-store'
 import { authorizeRequest } from '../app/Support/team-permissions'
 
 function jsonRes(data: unknown, status = 200): Response {
@@ -123,6 +123,13 @@ route.get('/install.sh', () => {
 // ---------------------------------------------------------------------------
 // Deep 1-Click HQ Provisioning & Self-Dogfooding Telemetry
 // ---------------------------------------------------------------------------
+/** The project a service is set up for, by its slug or its id. */
+function hqProjectSlug(body: any, teamId: string): string {
+  return String(body.projectSlug || (body.projectId && getProject(String(body.projectId), teamId)?.slug) || '').trim()
+}
+
+const NO_HQ_PROJECT = { ok: false, error: 'Name the project with projectSlug or projectId.' }
+
 route.post('/api/hq/provision', async (request: any) => {
   const auth = authorizeRequest(request, 'hq.connect')
   if (!auth.ok)
@@ -131,10 +138,13 @@ route.post('/api/hq/provision', async (request: any) => {
   const service = String(b.service || '').trim() as HqServiceSlug
   if (!service)
     return jsonRes({ error: 'service is required' }, 400)
+  const projectSlug = hqProjectSlug(b, auth.ctx.teamId)
+  if (!projectSlug)
+    return jsonRes(NO_HQ_PROJECT, 422)
   const data = await provisionSingleHqService({
     service,
     projectId: b.projectId ? String(b.projectId) : undefined,
-    projectSlug: String(b.projectSlug || 'infrahq'),
+    projectSlug,
     domain: b.domain ? String(b.domain) : undefined,
     url: b.url ? String(b.url) : undefined,
     orgToken: b.orgToken ? String(b.orgToken) : undefined,
@@ -152,9 +162,12 @@ route.post('/api/hq/provision-stack', async (request: any) => {
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
   const b = getBody(request)
+  const projectSlug = hqProjectSlug(b, auth.ctx.teamId)
+  if (!projectSlug)
+    return jsonRes(NO_HQ_PROJECT, 422)
   const out = await provisionFullHqStack({
     projectId: b.projectId ? String(b.projectId) : undefined,
-    projectSlug: String(b.projectSlug || 'infrahq'),
+    projectSlug,
     domain: b.domain ? String(b.domain) : undefined,
     services: Array.isArray(b.services) ? b.services : undefined,
     orgToken: b.orgToken ? String(b.orgToken) : undefined,
@@ -178,10 +191,15 @@ route.post('/api/hq/rotate', async (request: any) => {
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
   const b = getBody(request)
+  if (!b.service)
+    return jsonRes({ ok: false, error: 'service is required' }, 422)
+  const projectSlug = hqProjectSlug(b, auth.ctx.teamId)
+  if (!projectSlug)
+    return jsonRes(NO_HQ_PROJECT, 422)
   const data = await rotateHqServiceKeys({
-    service: String(b.service || 'bughq') as HqServiceSlug,
+    service: String(b.service) as HqServiceSlug,
     projectId: b.projectId ? String(b.projectId) : undefined,
-    projectSlug: String(b.projectSlug || 'infrahq'),
+    projectSlug,
     domain: b.domain ? String(b.domain) : undefined,
     orgToken: b.orgToken ? String(b.orgToken) : undefined,
     cloudflareZoneId: b.cloudflareZoneId ? String(b.cloudflareZoneId) : undefined,

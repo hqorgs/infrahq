@@ -546,7 +546,7 @@ export function connectHqService(
     teamId: ctx.teamId,
     service: input.service,
     url: (input.url || meta?.defaultUrl || `https://${input.service}.org`).replace(/\/+$/, ''),
-    projectSlug: (input.projectSlug || 'infrahq').trim(),
+    projectSlug: (input.projectSlug || '').trim(),
     keyEncrypted: input.sendKey ? encryptString(input.sendKey) : undefined,
     readKeyEncrypted: input.readKey ? encryptString(input.readKey) : undefined,
     status: 'connected',

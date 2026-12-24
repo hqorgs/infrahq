@@ -304,7 +304,7 @@ route.post('/api/pantry/dev-parity', (request: any) => {
   return compatJson(exportLocalDevParityBundle({
     framework: (body.framework || 'laravel') as any,
     domain: String(body.domain || 'app.local'),
-    envKeys: Array.isArray(body.envKeys) ? body.envKeys.map(String) : ['APP_KEY', 'DATABASE_URL', 'REDIS_URL'],
+    envKeys: Array.isArray(body.envKeys) ? body.envKeys.map(String) : [],
     database: body.database as any,
   }))
 })
