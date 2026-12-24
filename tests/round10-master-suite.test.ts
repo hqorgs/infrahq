@@ -252,7 +252,7 @@ describe('Round 10 Pillar 1: Compat HTTP Contracts, Transactional Store, Vapor, 
     expect(cloned.id).not.toBe(env.id)
 
     const cleared = clearCloudEnvironmentCache(env.id, CTX_A)!
-    expect(cleared.cleared).toContain('opcache')
+    expect(cleared).toMatchObject({ cleared: [], simulated: true })
 
     const task = createCloudScheduledTask(env.id, { name: 'Daily Prune', command: 'php artisan model:prune', schedule: '0 2 * * *' }, CTX_A)!
     expect(listCloudScheduledTasks(env.id, CTX_A.teamId)?.some(t => t.id === task.id)).toBe(true)

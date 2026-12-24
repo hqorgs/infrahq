@@ -519,7 +519,7 @@ export function createOrUpdatePrPreview(
     projectId: string
     prNumber: number
     branch: string
-    commitSha: string
+    commitSha?: string
     commitMessage?: string
     author?: string
     forkDatabaseId?: string

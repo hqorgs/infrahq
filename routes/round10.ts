@@ -15,7 +15,7 @@ import { publicStatusPage, renderStatusPage, setPublicStatusPage } from '../app/
 import { teamCloudAccess } from '../app/Services/CloudAccountAccess'
 import { buildAwsS3PresignedUrl,
   listS3Objects, checkReleaseHealth, evaluateCanaryTrafficGate, provisionHetznerInfraResource } from '../app/Services/CloudRuntimeEngineService'
-import { compatJson, compatValidationError, conditionalJsonResponse, guardCompat, normalizeBaseHost, readCompatBody, readCompatParam, readCompatQuery } from '../app/Services/Compat/CompatHttp'
+import { compatJson, compatValidationError, conditionalJsonResponse, guardCompat, missingInput, normalizeBaseHost, readCompatBody, readCompatParam, readCompatQuery } from '../app/Services/Compat/CompatHttp'
 import {
   buildActiveActiveOriginPool,
   buildEnvironmentParityMatrix,
@@ -58,7 +58,7 @@ import {
 import { buildDatabaseBackupAndRestoreDrill, listSshSessionRecordings, recordSshSessionCast } from '../app/Services/SshExecutorService'
 import { eventStreamResponse } from '../app/Support/event-stream'
 import { activeRealtimeChannelStats, currentRealtimePosition, getRealtimeChannelHistory, subscribeRealtimeChannel } from '../app/Support/realtime-bus'
-import { getStateDb, listEnvironments, listEnvSecrets, listServers, recordAuditLog } from '../app/Support/state-store'
+import { getEnvironment, getStateDb, listEnvSecrets, listServers, recordAuditLog } from '../app/Support/state-store'
 import { globalShutdownController } from '../app/Middleware/PlatformSecurityMiddleware'
 import { readRequestHeader } from '../app/Support/team-permissions'
 
@@ -180,14 +180,16 @@ route.put('/api/enterprise/sso', (request: any) => {
   const body = readCompatBody(request)
   if (!body.issuerUrl || !body.domain)
     return compatValidationError('issuerUrl', 'issuerUrl and domain are required.')
+  // Whatever is not sent stays as it was.
+  const saved = getEnterpriseSsoConfig(g.ctx.teamId)
   const cfg = configureEnterpriseSso({
-    provider: (body.provider || 'okta') as any,
-    protocol: body.protocol === 'saml2' ? 'saml2' : 'oidc',
+    provider: body.provider || saved?.provider || 'okta',
+    protocol: body.protocol ? (body.protocol === 'saml2' ? 'saml2' : 'oidc') : saved?.protocol ?? 'oidc',
     issuerUrl: String(body.issuerUrl),
     domain: String(body.domain),
-    enforced: Boolean(body.enforced),
-    scimEnabled: Boolean(body.scimEnabled),
-    groupRoleMap: (body.groupRoleMap && typeof body.groupRoleMap === 'object') ? body.groupRoleMap : { admins: 'admin', engineers: 'operator' },
+    enforced: Boolean(body.enforced ?? saved?.enforced),
+    scimEnabled: Boolean(body.scimEnabled ?? saved?.scimEnabled),
+    groupRoleMap: (body.groupRoleMap && typeof body.groupRoleMap === 'object') ? body.groupRoleMap : saved?.groupRoleMap ?? {},
   }, g.ctx)
   return compatJson({ sso: cfg })
 })
@@ -256,8 +258,10 @@ route.post('/api/pantry/drift-audit', (request: any) => {
   if (g.denied)
     return g.denied
   const body = readCompatBody(request)
-  const servers = Array.isArray(body.servers) ? body.servers : []
-  return compatJson(auditFleetPantryDrift(servers))
+  const missing = missingInput(body, { servers: 'Send the servers with the versions installed on them.' })
+  if (missing)
+    return missing
+  return compatJson(auditFleetPantryDrift(Array.isArray(body.servers) ? body.servers : []))
 })
 
 route.post('/api/pantry/canary-upgrade', (request: any) => {
@@ -265,10 +269,13 @@ route.post('/api/pantry/canary-upgrade', (request: any) => {
   if (g.denied)
     return g.denied
   const body = readCompatBody(request)
+  const missing = missingInput(body, { serverIds: 'Name the servers to upgrade.', pkg: 'Name the package to upgrade.', targetVersion: 'Name the version to upgrade to.' })
+  if (missing)
+    return missing
   return compatJson(planRollingCanaryRuntimeUpgrade({
     serverIds: Array.isArray(body.serverIds) ? body.serverIds.map(String) : [],
-    pkg: String(body.pkg || 'php'),
-    targetVersion: String(body.targetVersion || '8.4.5'),
+    pkg: String(body.pkg),
+    targetVersion: String(body.targetVersion),
     healthPath: body.healthPath ? String(body.healthPath) : '/up',
   }))
 })
@@ -341,10 +348,13 @@ route.post('/api/cloud-ops/canary-gate', (request: any) => {
   if (g.denied)
     return g.denied
   const body = readCompatBody(request)
+  const missing = missingInput(body, { currentWeightPct: 'Send the share of traffic it has now.', errorRatePct: 'Send the measured error rate.', p95LatencyMs: 'Send the measured latency.' })
+  if (missing)
+    return missing
   return compatJson(evaluateCanaryTrafficGate({
-    currentWeightPct: Number(body.currentWeightPct || 10),
-    errorRatePct: Number(body.errorRatePct || 0.1),
-    p95LatencyMs: Number(body.p95LatencyMs || 95),
+    currentWeightPct: Number(body.currentWeightPct),
+    errorRatePct: Number(body.errorRatePct),
+    p95LatencyMs: Number(body.p95LatencyMs),
   }))
 })
 
@@ -380,10 +390,13 @@ route.post('/api/backups/drill-plan', (request: any) => {
   if (g.denied)
     return g.denied
   const body = readCompatBody(request)
+  const missing = missingInput(body, { dbName: 'Name the database.', bucket: 'Name the bucket that holds its backups.' })
+  if (missing)
+    return missing
   return compatJson(buildDatabaseBackupAndRestoreDrill({
     engine: (body.engine || 'postgres') as any,
-    dbName: String(body.dbName || 'production'),
-    bucket: String(body.bucket || 'infrahq-backups'),
+    dbName: String(body.dbName),
+    bucket: String(body.bucket),
     region: body.region ? String(body.region) : 'us-east-1',
   }))
 })
@@ -413,8 +426,10 @@ route.post('/api/finops/anomaly-check', (request: any) => {
   if (g.denied)
     return g.denied
   const body = readCompatBody(request)
-  const series = Array.isArray(body.dailySpendCents) ? body.dailySpendCents.map(Number) : [320, 340, 310, 350]
-  return compatJson(detectSpendAnomaly(series))
+  const missing = missingInput(body, { dailySpendCents: 'Send what was spent each day, in cents.' })
+  if (missing)
+    return missing
+  return compatJson(detectSpendAnomaly([body.dailySpendCents].flat().map(Number)))
 })
 
 route.post('/api/finops/staging-sleep', (request: any) => {
@@ -422,12 +437,17 @@ route.post('/api/finops/staging-sleep', (request: any) => {
   if (g.denied)
     return g.denied
   const body = readCompatBody(request)
-  const envs = listEnvironments(g.ctx.teamId)
+  const missing = missingInput(body, { environmentId: 'Name the environment.' })
+  if (missing)
+    return missing
+  const env = getEnvironment(String(body.environmentId), g.ctx.teamId)
+  if (!env)
+    return compatJson({ message: 'Environment not found' }, 404)
   return compatJson(buildStagingSleepSchedule({
-    environmentId: String(body.environmentId || envs[0]?.id || 'env-staging'),
+    environmentId: env.id,
     sleepCron: body.sleepCron ? String(body.sleepCron) : undefined,
     wakeCron: body.wakeCron ? String(body.wakeCron) : undefined,
-    estimatedMonthlyCents: Number(body.estimatedMonthlyCents || 4500),
+    estimatedMonthlyCents: env.monthlyEstimateCents,
   }))
 })
 
@@ -436,13 +456,16 @@ route.post('/api/ops/postmortem-draft', (request: any) => {
   if (g.denied)
     return g.denied
   const body = readCompatBody(request)
+  const missing = missingInput(body, { incidentTitle: 'Say what happened.', durationMinutes: 'Say how many minutes it lasted.' })
+  if (missing)
+    return missing
   return compatJson(generatePostmortemDraft({
-    incidentTitle: String(body.incidentTitle || 'Production Latency Spike'),
+    incidentTitle: String(body.incidentTitle),
     deploymentId: body.deploymentId ? String(body.deploymentId) : undefined,
     commitSha: body.commitSha ? String(body.commitSha) : undefined,
     rollbackToSha: body.rollbackToSha ? String(body.rollbackToSha) : undefined,
     topErrorMessage: body.topErrorMessage ? String(body.topErrorMessage) : undefined,
-    durationMinutes: Number(body.durationMinutes || 4),
+    durationMinutes: Number(body.durationMinutes),
   }))
 })
 
@@ -451,14 +474,10 @@ route.post('/api/ops/failover-drill', (request: any) => {
   if (g.denied)
     return g.denied
   const body = readCompatBody(request)
-  const regions = Array.isArray(body.regions)
-    ? body.regions
-    : [
-        { region: 'us-east-1', provider: 'aws', latencyMs: 18, healthy: true },
-        { region: 'fsn1', provider: 'hetzner', latencyMs: 24, healthy: true },
-        { region: 'europe-west3', provider: 'gcp', latencyMs: 29, healthy: true },
-      ]
-  return compatJson(simulateMultiRegionFailoverDrill(regions))
+  const missing = missingInput(body, { regions: 'Send the regions to weigh up, the current one first.' })
+  if (missing)
+    return missing
+  return compatJson(simulateMultiRegionFailoverDrill(Array.isArray(body.regions) ? body.regions : []))
 })
 
 // --- #960-#966 HQ Release Markers, Regression Guard & AI Incident Ops ---
@@ -467,11 +486,14 @@ route.post('/api/hq/release-markers', (request: any) => {
   if (g.denied)
     return g.denied
   const body = readCompatBody(request)
+  const missing = missingInput(body, { projectSlug: 'Name the project.', deploymentId: 'Name the deployment.', commitSha: 'Name the commit that was released.' })
+  if (missing)
+    return missing
   return compatJson(emitDeployReleaseMarkersAcrossHq({
     teamId: g.ctx.teamId,
-    projectSlug: String(body.projectSlug || 'infrahq-web'),
-    deploymentId: String(body.deploymentId || `dep-${Date.now().toString(36)}`),
-    commitSha: String(body.commitSha || 'a1b2c3d'),
+    projectSlug: String(body.projectSlug),
+    deploymentId: String(body.deploymentId),
+    commitSha: String(body.commitSha),
     environment: String(body.environment || 'production'),
     actorEmail: g.ctx.actorEmail,
   }))
@@ -482,12 +504,15 @@ route.post('/api/hq/bughq-regression-guard', (request: any) => {
   if (g.denied)
     return g.denied
   const body = readCompatBody(request)
+  const missing = missingInput(body, { deploymentId: 'Name the deployment.', releaseSha: 'Name the commit that was released.', baselineErrorRatePerMin: 'Send the errors per minute from before the release.', currentErrorRatePerMin: 'Send the errors per minute now.', minutesSinceDeploy: 'Say how many minutes ago it was released.' })
+  if (missing)
+    return missing
   return compatJson(evaluateBugHqRegressionGuard({
-    deploymentId: String(body.deploymentId || 'dep-latest'),
-    releaseSha: String(body.releaseSha || 'a1b2c3d'),
-    baselineErrorRatePerMin: Number(body.baselineErrorRatePerMin ?? 0.5),
-    currentErrorRatePerMin: Number(body.currentErrorRatePerMin ?? 0.5),
-    minutesSinceDeploy: Number(body.minutesSinceDeploy ?? 5),
+    deploymentId: String(body.deploymentId),
+    releaseSha: String(body.releaseSha),
+    baselineErrorRatePerMin: Number(body.baselineErrorRatePerMin),
+    currentErrorRatePerMin: Number(body.currentErrorRatePerMin),
+    minutesSinceDeploy: Number(body.minutesSinceDeploy),
   }))
 })
 
@@ -523,11 +548,14 @@ route.post('/api/hq/support-escalate', (request: any) => {
   if (g.denied)
     return g.denied
   const body = readCompatBody(request)
+  const missing = missingInput(body, { subject: 'Say what the ticket is about.', resourceId: 'Name what the ticket is about.' })
+  if (missing)
+    return missing
   return compatJson(buildSupportHqEscalationTicket({
     teamId: g.ctx.teamId,
-    subject: String(body.subject || 'Deployment failure diagnostics'),
+    subject: String(body.subject),
     resourceType: (body.resourceType || 'deployment') as any,
-    resourceId: String(body.resourceId || 'dep-1'),
+    resourceId: String(body.resourceId),
     sanitizedLogs: String(body.sanitizedLogs || ''),
     region: body.region ? String(body.region) : undefined,
   }), 201)
@@ -549,7 +577,9 @@ route.get('/api/export/workflow', (request: any) => {
   if (g.denied)
     return g.denied
   const ci = readCompatQuery(request, 'ci') || 'github'
-  const slug = readCompatQuery(request, 'project') || 'infrahq-web'
+  const slug = readCompatQuery(request, 'project')
+  if (!slug)
+    return compatValidationError('project', 'Name the project.')
   const host = normalizeBaseHost(request)
   const branch = readCompatQuery(request, 'branch') || undefined
   if (![slug, branch ?? 'main'].every(value => /^[\w./-]+$/.test(value)))
@@ -589,9 +619,12 @@ route.post('/api/databases/pr-branch-plan', (request: any) => {
   if (g.denied)
     return g.denied
   const body = readCompatBody(request)
+  const missing = missingInput(body, { parentDbName: 'Name the database to branch from.', prNumber: 'Name the pull request.' })
+  if (missing)
+    return missing
   return compatJson(planPrEphemeralDbBranch({
-    parentDbName: String(body.parentDbName || 'production'),
-    prNumber: Number(body.prNumber || 42),
+    parentDbName: String(body.parentDbName),
+    prNumber: Number(body.prNumber),
     engine: (body.engine || 'postgres') as any,
     sampleSeedSql: body.sampleSeedSql ? String(body.sampleSeedSql) : undefined,
   }))
@@ -602,14 +635,12 @@ route.post('/api/edge/origin-pool', (request: any) => {
   if (g.denied)
     return g.denied
   const body = readCompatBody(request)
+  const missing = missingInput(body, { domain: 'Name the domain.', origins: 'Send the servers behind it.' })
+  if (missing)
+    return missing
   return compatJson(buildActiveActiveOriginPool({
-    domain: String(body.domain || 'app.infrahq.org'),
-    origins: Array.isArray(body.origins)
-      ? body.origins
-      : [
-          { id: 'hz-1', provider: 'hetzner', region: 'fsn1', host: 'eu.infrahq.org', weight: 80, healthy: true },
-          { id: 'aws-1', provider: 'aws', region: 'us-east-1', host: 'us.infrahq.org', weight: 20, healthy: true },
-        ],
+    domain: String(body.domain),
+    origins: Array.isArray(body.origins) ? body.origins : [],
   }))
 })
 
@@ -671,11 +702,18 @@ route.post('/api/security/firewall-drift', (request: any) => {
   if (g.denied)
     return g.denied
   const body = readCompatBody(request)
+  const missing = missingInput(body, {
+    serverName: 'Name the server.',
+    desiredPorts: 'List the ports that should be open.',
+    liveOpenRules: 'List the rules that are in force now.',
+  })
+  if (missing)
+    return missing
   return compatJson(diffMultiCloudFirewallDrift({
-    serverName: String(body.serverName || 'web-01'),
-    provider: (body.provider || 'hetzner') as any,
-    desiredPorts: Array.isArray(body.desiredPorts) ? body.desiredPorts.map(Number) : [22, 80, 443, 51820],
-    liveOpenRules: Array.isArray(body.liveOpenRules) ? body.liveOpenRules : [{ port: 22, cidr: '0.0.0.0/0' }, { port: 80, cidr: '0.0.0.0/0' }, { port: 443, cidr: '0.0.0.0/0' }],
+    serverName: String(body.serverName),
+    provider: body.provider || 'hetzner',
+    desiredPorts: [body.desiredPorts].flat().map(Number),
+    liveOpenRules: Array.isArray(body.liveOpenRules) ? body.liveOpenRules : [],
   }))
 })
 

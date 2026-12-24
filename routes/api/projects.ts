@@ -201,7 +201,7 @@ route.post('/previews', (request: any) => {
     projectId: String(body.projectId),
     prNumber: Number(body.prNumber),
     branch: String(body.branch || `pr-${body.prNumber}`),
-    commitSha: String(body.commitSha || 'prhead01'),
+    commitSha: body.commitSha ? String(body.commitSha) : undefined,
     commitMessage: body.commitMessage ? String(body.commitMessage) : undefined,
     forkDatabaseId: body.forkDatabaseId ? String(body.forkDatabaseId) : undefined,
   }, g.ctx)

@@ -329,6 +329,16 @@ export function compatValidationError(field: string, message: string): Response 
   )
 }
 
+/** The answer to send when something needed is missing, or null when all of it is there. */
+export function missingInput(body: Record<string, any>, needed: Record<string, string>): Response | null {
+  for (const [field, message] of Object.entries(needed)) {
+    const value = body[field]
+    if (value === undefined || value === null || (typeof value === 'string' && !value.trim()) || (Array.isArray(value) && value.length === 0))
+      return compatValidationError(field, message)
+  }
+  return null
+}
+
 export interface JsonApiResourceObject<TAttrs = any> {
   id: string
   type: string
