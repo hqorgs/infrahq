@@ -17,13 +17,14 @@
 import type { ServerCtx } from './context'
 import type { ForgeCall } from './engine'
 import type { ForgeRow } from './store'
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto'
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import infrahqConfig from '../../../../config/infrahq'
 import { isValidIpv4Address } from '../../../Support/crypto'
 import { updateDeploymentStatus, updateServer } from '../../../Support/state-store'
+import { PersistentCompatStore } from '../CompatStore'
 import { getRecordById, insertRecord, patchRecord, recordsInStatus, recordsWhereData, seal, timestamp, unseal } from './store'
 
 // ---------------------------------------------------------------------------
@@ -492,12 +493,51 @@ function eventRow(call: Actor, serverId: number, description: string, output: st
     siteId,
     name: description,
     status: open ? 'queued' : null,
-    data: { ran_as: 'forge', initiated_by: call.ctx.actorEmail, output, ...(open ? { unfinished: open } : {}) },
+    data: { ran_as: 'forge', initiated_by: call.ctx.actorEmail, output, ...(open ? { unfinished: open, worker: WORKER } : {}) },
   })
 }
 
-/** The events this process has queued or running. Any other open event belongs to a process that is gone. */
+/** The events this process has queued or running. */
 const mine = new Set<number>()
+
+/**
+ * The API and the scheduler both work on servers, each from its own process.
+ * One that has work in hand says so every few seconds, so the other does not
+ * take that work for something a dead process left behind.
+ */
+const WORKER = randomUUID()
+const BEAT_MS = 15_000
+const workers = new PersistentCompatStore<number>('forge:workers')
+let beating: ReturnType<typeof setInterval> | null = null
+
+function keepBeating(): void {
+  if (beating)
+    return
+  workers.set(WORKER, Date.now())
+  beating = setInterval(() => workers.set(WORKER, Date.now()), BEAT_MS)
+  beating.unref()
+}
+
+function stopBeating(): void {
+  if (!beating || mine.size)
+    return
+  clearInterval(beating)
+  beating = null
+  workers.delete(WORKER)
+}
+
+/** The processes heard from lately. The others are forgotten. */
+function workersAlive(): Set<string> {
+  const alive = new Set<string>()
+  for (const [worker, at] of workers.entries()) {
+    if (at > Date.now() - BEAT_MS * 4)
+      alive.add(worker)
+    else
+      workers.delete(worker)
+  }
+  return alive
+}
+
 const cancelled = new Set<number>()
 
 /** How many tasks one server may have waiting. Past this a caller is asking faster than the machine works. */
@@ -528,6 +568,7 @@ export function act(call: Actor, server: ServerCtx, description: string, action?
   }
   const event = eventRow(call, server.id, description, `${description}\nQueued at ${timestamp()}.`, action.siteId, action.unfinished ?? {})
   mine.add(event.id)
+  keepBeating()
   waiting.set(server.id, (waiting.get(server.id) ?? 0) + 1)
   void enqueue(server.id, async () => {
     let result: RemoteResult
@@ -571,6 +612,7 @@ export function act(call: Actor, server: ServerCtx, description: string, action?
       data: { unfinished: undefined, output: `${result.output}\n${result.ok ? 'Finished' : `Failed with code ${result.exitCode}`} at ${timestamp()}.`.trimStart() },
     })
     mine.delete(event.id)
+    stopBeating()
     cancelled.delete(event.id)
     const left = (waiting.get(server.id) ?? 1) - 1
     if (left > 0)
@@ -652,6 +694,7 @@ export async function readRemote(server: ServerCtx, script: string, timeoutMs = 
 // ---------------------------------------------------------------------------
 
 let recovered = false
+let lookAgainAt = 0
 
 /**
  * Close the books on work a previous process started and never finished.
@@ -667,7 +710,8 @@ let recovered = false
  * records say failed rather than guess. Everything here can be asked for
  * again.
  *
- * Runs once per process, on the first request. Returns how many tasks it closed.
+ * Runs on the first request, and again every few minutes in case the other
+ * process is gone. Returns how many tasks it closed.
  */
 /** Put what a task was tracking into the state its note names: failed, as a rule. */
 function settleUnfinished(note: Unfinished): void {
@@ -678,13 +722,20 @@ function settleUnfinished(note: Unfinished): void {
 }
 
 export function recoverInterrupted(again = false): number {
-  if (recovered && !again)
+  if (!again && Date.now() < lookAgainAt)
     return 0
+  const first = !recovered || again
   recovered = true
+  lookAgainAt = Date.now() + 5 * 60_000
   let closed = 0
+  const alive = workersAlive()
   for (const event of recordsInStatus('event', ['queued', 'running'])) {
     if (mine.has(event.id))
       continue
+    if (event.data.worker !== WORKER && alive.has(event.data.worker)) {
+      lookAgainAt = Date.now() + BEAT_MS * 4
+      continue
+    }
     settleUnfinished((event.data.unfinished ?? {}) as Unfinished)
     const was = event.status === 'running' ? 'while this was running' : 'before this started'
     patchRecord(event.id, {
@@ -693,7 +744,8 @@ export function recoverInterrupted(again = false): number {
     })
     closed++
   }
-  for (const row of recordsWhereData('server', 'link', 'pending')) {
+  // Only the API connects to servers, so after its first look these are its own.
+  for (const row of first ? recordsWhereData('server', 'link', 'pending') : []) {
     if (queues.has(row.id))
       continue
     patchRecord(row.id, { data: { link: 'failed', link_error: 'InfraHQ restarted while it was connecting. Update the server to try again.', link_checked_at: timestamp() } })
