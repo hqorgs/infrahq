@@ -1,52 +1,62 @@
 @extends('layouts/default')
 
 <script server>
-import { buildPublicProjectStatusPage } from '../../app/Services/NextGenPaaSService'
+import { publicStatusPage } from '../../app/Services/PublicStatusService'
 
-const statusData = buildPublicProjectStatusPage('infrahq-web')
-const pageTitle = `${statusData.name} Status`
-const pageDescription = 'Real-time multi-cloud uptime, environment health, and recent zero-downtime deployment status.'
-const canonicalPath = `/status/${statusData.slug}`
+const page = publicStatusPage('infrahq-web')
+const pageTitle = page ? `${page.name} Status` : 'Project Status Pages'
+const pageDescription = 'Whether each environment of a project is switched on, and how its latest releases ended.'
+const canonicalPath = '/status'
 </script>
 
 @section('content')
 <section class="flex flex-col gap-8 mx-auto px-4 py-14 sm:px-6 max-w-4xl">
-  <div class="flex flex-wrap gap-4 items-center justify-between p-6 bg-panel border border-line rounded-panel">
-    <div>
-      <p class="font-mono text-accent text-xs tracking-wider uppercase">Public Status Page</p>
-      <h1 class="mt-1 font-bold text-3xl text-fg-strong tracking-tight">{{ statusData.name }}</h1>
-      <p class="mt-1 font-mono text-fg-muted text-xs">90-day uptime: {{ statusData.uptime90dPct }}% · Updated {{ statusData.updatedAt }}</p>
+  @if(!page)
+    <div class="p-6 bg-panel border border-line rounded-panel">
+      <p class="font-mono text-accent text-xs tracking-wider uppercase">Status Pages</p>
+      <h1 class="mt-1 font-bold text-3xl text-fg-strong tracking-tight">No public status page here yet</h1>
+      <p class="mt-2 text-fg-muted text-sm">A project gets a page at /status/its-name once someone in its workspace turns it on. Until then nothing about it is public.</p>
+      <a href="/dashboard/deployments" class="inline-block mt-4 px-4 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Open Deployments</a>
     </div>
-    <span class="px-3.5 py-1.5 font-mono font-semibold text-xs uppercase rounded-pill {{ statusData.overallStatus === 'operational' ? 'bg-success/15 text-success border border-success/30' : 'bg-danger/15 text-danger border border-danger/30' }}">
-      {{ statusData.overallStatus === 'operational' ? 'All Systems Operational' : 'Degraded Performance' }}
-    </span>
-  </div>
+  @endif
+  @if(page)
+    <div class="flex flex-wrap gap-4 items-center justify-between p-6 bg-panel border border-line rounded-panel">
+      <div>
+        <p class="font-mono text-accent text-xs tracking-wider uppercase">Public Status Page</p>
+        <h1 class="mt-1 font-bold text-3xl text-fg-strong tracking-tight">{{ page.name }}</h1>
+        <p class="mt-1 font-mono text-fg-muted text-xs">Updated {{ page.updatedAt }}</p>
+      </div>
+      <span class="px-3.5 py-1.5 font-mono font-semibold text-xs uppercase rounded-pill {{ page.overallStatus === 'operational' ? 'bg-success/15 text-success border border-success/30' : 'bg-danger/15 text-danger border border-danger/30' }}">
+        {{ page.overallStatus === 'operational' ? 'Operational' : 'Latest release failed' }}
+      </span>
+    </div>
 
-  <div class="p-6 bg-panel border border-line rounded-panel">
-    <h2 class="mb-4 font-semibold text-fg-strong text-sm">Active Environments</h2>
-    <div class="flex flex-col gap-2">
-      @foreach(statusData.components as comp)
-        <div class="flex flex-wrap gap-2 items-center justify-between p-3.5 bg-surface border border-line rounded-control">
-          <div>
-            <p class="font-medium text-fg-strong text-sm">{{ comp.name }}</p>
-            <p class="font-mono text-fg-muted text-xs">{{ comp.url }}</p>
+    <div class="p-6 bg-panel border border-line rounded-panel">
+      <h2 class="mb-4 font-semibold text-fg-strong text-sm">Environments</h2>
+      <div class="flex flex-col gap-2">
+        @foreach(page.components as comp)
+          <div class="flex flex-wrap gap-2 items-center justify-between p-3.5 bg-surface border border-line rounded-control">
+            <div>
+              <p class="font-medium text-fg-strong text-sm">{{ comp.name }}</p>
+              <p class="font-mono text-fg-muted text-xs">{{ comp.url }}</p>
+            </div>
+            <span class="px-2.5 py-0.5 font-mono text-[11px] uppercase rounded-pill {{ comp.status === 'operational' ? 'bg-success/15 text-success' : 'bg-surface text-fg-muted border border-line' }}">{{ comp.status }}</span>
           </div>
-          <span class="px-2.5 py-0.5 font-mono text-[11px] uppercase rounded-pill {{ comp.status === 'operational' ? 'bg-success/15 text-success' : 'bg-surface text-fg-muted border border-line' }}">{{ comp.status }}</span>
-        </div>
-      @endforeach
+        @endforeach
+      </div>
     </div>
-  </div>
 
-  <div class="p-6 bg-panel border border-line rounded-panel">
-    <h2 class="mb-4 font-semibold text-fg-strong text-sm">Recent Zero-Downtime Releases</h2>
-    <div class="flex flex-col gap-2">
-      @foreach(statusData.recentReleases as rel)
-        <div class="flex flex-wrap gap-2 items-center justify-between p-3 bg-surface border border-line rounded-control text-xs">
-          <span class="font-mono text-fg-strong">{{ rel.branch }}@{{ rel.commitSha }} ({{ rel.id }})</span>
-          <span class="font-mono text-fg-muted">{{ rel.status }} · {{ rel.createdAt }}</span>
-        </div>
-      @endforeach
+    <div class="p-6 bg-panel border border-line rounded-panel">
+      <h2 class="mb-4 font-semibold text-fg-strong text-sm">Recent Releases</h2>
+      <div class="flex flex-col gap-2">
+        @foreach(page.recentReleases as rel)
+          <div class="flex flex-wrap gap-2 items-center justify-between p-3 bg-surface border border-line rounded-control text-xs">
+            <span class="font-mono text-fg-strong">{{ rel.branch }}{{ rel.commitSha ? `@${rel.commitSha.slice(0, 7)}` : '' }}</span>
+            <span class="font-mono text-fg-muted">{{ rel.simulated ? 'simulated' : rel.status }} · {{ rel.createdAt }}</span>
+          </div>
+        @endforeach
+      </div>
     </div>
-  </div>
+  @endif
 </section>
 @endsection

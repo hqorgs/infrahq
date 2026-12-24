@@ -87,6 +87,8 @@ export interface ProjectRecord {
   region: string
   deployHookToken: string
   hqAddons: string[]
+  /** Whether anyone may see /status/{slug}. */
+  statusPage?: boolean
   createdAt: string
 }
 
@@ -242,7 +244,7 @@ export interface BackupSnapshotRecord {
   destination: 's3' | 'r2' | 'b2' | 'gcs' | 'local'
   encrypted: boolean
   sizeMb: number
-  status: 'completed' | 'verified' | 'failed'
+  status: 'completed' | 'verified' | 'failed' | 'simulated'
   verifiedAt?: string
   createdAt: string
 }
@@ -486,6 +488,7 @@ function ensureColumnMigrations(db: Database): void {
   safeAlter(`ALTER TABLE api_tokens ADD COLUMN allowed_cidrs_json TEXT DEFAULT '[]'`)
   safeAlter(`ALTER TABLE environments ADD COLUMN require_approval INTEGER NOT NULL DEFAULT 0`)
   safeAlter(`ALTER TABLE deployments ADD COLUMN simulated INTEGER NOT NULL DEFAULT 0`)
+  safeAlter(`ALTER TABLE projects ADD COLUMN status_page INTEGER NOT NULL DEFAULT 0`)
   // Databases that created forge_records before these two indexes existed.
   safeAlter(`CREATE INDEX IF NOT EXISTS "forge_records_kind_idx" ON "forge_records" ("team_id", "kind")`)
   safeAlter(`CREATE INDEX IF NOT EXISTS "forge_records_server_idx" ON "forge_records" ("team_id", "kind", "server_id")`)
@@ -861,6 +864,7 @@ function projectFromRow(r: any): ProjectRecord {
     region: r.region,
     deployHookToken: r.deploy_hook_token,
     hqAddons: JSON.parse(r.hq_addons_json || '[]'),
+    statusPage: Boolean(r.status_page),
     createdAt: r.created_at,
   }
 }
@@ -909,6 +913,10 @@ export function insertProject(p: ProjectRecord): void {
 export function updateProjectAddons(projectId: string, addons: string[], teamId = 'team-default'): boolean {
   const res = getDb().prepare('UPDATE projects SET hq_addons_json = ? WHERE id = ? AND team_id = ?').run(JSON.stringify(addons), projectId, teamId)
   return res.changes > 0
+}
+
+export function setProjectStatusPage(projectId: string, enabled: boolean, teamId: string): void {
+  getDb().prepare('UPDATE projects SET status_page = ? WHERE id = ? AND team_id = ?').run(enabled ? 1 : 0, projectId, teamId)
 }
 
 /** Replace a project's deploy hook token, so the old hook URL stops working. */
