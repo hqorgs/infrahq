@@ -3,52 +3,37 @@
 <script server>
 import { deployTemplates } from '../data/site'
 
-const pageTitle = 'One-Click Deploy Templates'
-const pageDescription = 'Launch Stacks, Laravel, Next.js, Bun, Astro, and AWS Lambda serverless stacks in under 60 seconds on your own Hetzner, AWS, GCP, or Cloudflare account.'
+const pageTitle = 'Project Templates'
+const pageDescription = 'Start a Stacks, Laravel, Next.js, Bun or Astro project on your own Hetzner, AWS or Google Cloud account.'
 const canonicalPath = '/templates'
 const navActive = '/templates'
 </script>
 
 <script client>
-const notice = state('')
 const deployingId = state('')
+const created = state(false)
 
-async function deployTemplate(tpl: { id: string, name: string, repoUrl: string, framework: string, provider: string, region: string, deployTarget: string, addons: string[] }) {
+async function useTemplate(event: any) {
+  const tpl = JSON.parse(event.currentTarget.dataset.template)
   deployingId.set(tpl.id)
-  try {
-    const res = await apiFetch('/api/projects', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        name: tpl.name,
-        repoUrl: tpl.repoUrl,
-        framework: tpl.framework,
-        provider: tpl.provider,
-        region: tpl.region,
-        deployTarget: tpl.deployTarget,
-        hqAddons: tpl.addons,
-      }),
-    })
-    const body = await res.json()
-    if (body.ok) {
-      notice.set(`Created ${body.data.project.name} -> ${body.data.productionEnv.vanityUrl}. Open Deployments Hub to trigger your first release!`)
-    }
-  }
-  finally {
-    deployingId.set('')
-  }
+  const body = await apiDo('/api/projects', {
+    body: { name: tpl.name, repoUrl: tpl.repoUrl, framework: tpl.framework, provider: tpl.provider, region: tpl.region, deployTarget: tpl.deployTarget, hqAddons: tpl.addons },
+  }, b => `Created ${b.data.project.name}. Connect a server, then deploy it.`)
+  deployingId.set('')
+  if (body)
+    created.set(true)
 }
 </script>
 
 @section('content')
 <section class="flex flex-col gap-10 mx-auto px-4 py-16 sm:px-6 max-w-6xl">
   <div class="flex flex-col gap-3 max-w-2xl">
-    <p class="font-mono text-accent text-xs tracking-wider uppercase">Deploy Marketplace</p>
-    <h1 class="font-bold text-4xl text-fg-strong tracking-tight">One-Click Multi-Cloud Templates</h1>
-    <p class="text-base text-fg-muted">Start from a production-hardened blueprint with rpx TLS, atomic zero-downtime deploys, PR previews, and pre-wired HQ Suite observability.</p>
+    <p class="font-mono text-accent text-xs tracking-wider uppercase">Templates</p>
+    <h1 class="font-bold text-4xl text-fg-strong tracking-tight">Start from a template</h1>
+    <p class="text-base text-fg-muted">Creates a project with a repository, a framework and a machine size that fit together. Connect a server and deploy when you are ready.</p>
   </div>
 
-  <div :show="notice() !== ''" class="px-4 py-3 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
+  <p :show="created()" class="text-fg-strong text-sm">Your project is ready. <a href="/dashboard/deployments" class="text-accent hover:underline">Open deployments</a></p>
 
   <div class="grid gap-6 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
     @foreach(deployTemplates as tpl)
@@ -65,11 +50,12 @@ async function deployTemplate(tpl: { id: string, name: string, repoUrl: string, 
           <span class="font-mono text-[11px] text-fg-muted">{{ tpl.framework }}</span>
           <button
             type="button"
-            @click="deployTemplate({ id: '{{ tpl.id }}', name: '{{ tpl.name }}', repoUrl: '{{ tpl.repoUrl }}', framework: '{{ tpl.framework }}', provider: '{{ tpl.provider }}', region: '{{ tpl.region }}', deployTarget: '{{ tpl.deployTarget }}', addons: ['bughq', 'loghq', 'statushq'] })"
-            :disabled="deployingId() === '{{ tpl.id }}'"
+            data-template="{{ JSON.stringify(tpl) }}"
+            @click="useTemplate($event)"
+            :disabled="deployingId() !== ''"
             class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control cursor-pointer"
           >
-            <span :text="deployingId() === '{{ tpl.id }}' ? 'Provisioning...' : 'Deploy Blueprint'">Deploy Blueprint</span>
+            <span :text="deployingId() === '{{ tpl.id }}' ? 'Creating...' : 'Use template'">Use template</span>
           </button>
         </div>
       </article>

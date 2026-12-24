@@ -26,19 +26,15 @@ const busyPlan = state('')
 const searchParams = useSearchParams()
 
 async function loadBilling() {
-  try {
-    const res = await fetch('/api/billing')
-    if (res.ok) {
-      const body = await res.json()
-      billing.set(body.data)
-      plans.set(body.plans || [])
-      if (body.data?.subscription?.currency)
-        currency.set(body.data.subscription.currency)
-    }
+  const { ok, error, body } = await apiAction('/api/billing', { method: 'GET' })
+  if (!ok) {
+    notice.set(error)
+    return
   }
-  catch {
-    // ignore offline error
-  }
+  billing.set(body.data)
+  plans.set(body.plans || [])
+  if (body.data?.subscription?.currency)
+    currency.set(body.data.subscription.currency)
 }
 
 async function upgradePlan(plan: any) {
