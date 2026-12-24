@@ -43,17 +43,29 @@ const remediateBusyId = state('')
 async function lockDownFinding(f: any) {
   if (remediateBusyId())
     return
-  const cmd = f.remediationCli || f.remediation
-  const ok = await stxConfirm(`Lock down "${f.title}" (${f.resourceName})?\n\nCommand:\n${cmd}`)
-  if (!ok)
-    return
+  const url = `/api/posture/${encodeURIComponent(f.id)}/remediate`
+  const send = (payload: Record<string, unknown>) => apiFetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
   remediateBusyId.set(f.id)
   try {
-    const res = await apiFetch(`/api/posture/${encodeURIComponent(f.id)}/remediate`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ execute: true }),
-    })
+    // The server names the command it would run, so what is agreed to is what runs.
+    const previewRes = await send({ execute: false })
+    const preview = await previewRes.json()
+    if (!previewRes.ok || !preview.ok) {
+      fireToast(preview.error || 'Could not prepare a fix')
+      return
+    }
+    if (!preview.executable) {
+      await stxAlert(`${preview.output}\n\nCommand:\n${preview.command}`)
+      return
+    }
+    const ok = await stxConfirm(`Lock down "${f.title}" (${f.resourceName})?\n\nInfraHQ will run:\n${preview.command}`)
+    if (!ok)
+      return
+    const res = await send({ execute: true, expectedCommand: preview.command })
     const body = await res.json()
     if (!res.ok || !body.ok) {
       fireToast(body.error || 'Remediation failed')
