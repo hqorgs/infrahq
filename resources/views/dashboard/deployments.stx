@@ -24,676 +24,422 @@ const deploymentsSeedJson = JSON.stringify({
 </script>
 
 <script client>
+const searchParams = useSearchParams()
 const activeTab = state<'releases' | 'envoyer' | 'environments' | 'manifests'>('releases')
-const envoyerProjects = state<any[]>([])
-const envoyerDeployments = state<any[]>([])
-const activeEnvoyerProjectId = state('')
-const envoyerBusy = state(false)
-const envoyerStageIndex = state(0)
-const envoyerPipelineMode = state<'idle' | 'deploy' | 'rollback' | 'done' | 'rolled_back'>('idle')
-const envoyerHealthOut = state<any>(null)
-const envoyerActiveStepLog = state<any>(null)
+const busy = state(false)
 
-function emitToast(text: string) {
-  try {
-    ;(globalThis as any).window?.dispatchEvent?.(new CustomEvent('ihq:toast', { detail: { text } }))
-  }
-  catch {}
-}
-
-function waitMs(ms: number) {
-  return new Promise(resolve => setTimeout(resolve, ms))
-}
-const newHookName = state('')
-const newHookStage = state<'clone' | 'install' | 'activate' | 'purge'>('activate')
-const newHookTiming = state<'before' | 'after'>('before')
-const newHookScript = state('cd \x7b\x7b release \x7d\x7d && php artisan migrate --force')
-const newHookPrimaryOnly = state(true)
-const newHeartbeatName = state('')
-const newLinkFrom = state('')
-const newLinkTo = state('')
-
-const activeEnvoyerProject = derived(() =>
-  envoyerProjects().find(p => p.id === activeEnvoyerProjectId()) || envoyerProjects()[0] || null,
-)
-
-function selectDeployTab(tab: 'releases' | 'envoyer' | 'environments' | 'manifests') {
-  activeTab.set(tab)
-  try {
-    const u = new URL((globalThis as any).location.href)
-    u.searchParams.set('tab', tab)
-    ;(globalThis as any).history?.replaceState?.({}, '', u.toString())
-  }
-  catch {}
-}
-
-async function refreshEnvoyer() {
-  const res = await fetch('/api/envoyer/projects')
-  if (res.ok) {
-    const body = await res.json()
-    const list = body.projects || []
-    envoyerProjects.set(list)
-    const pid = activeEnvoyerProjectId() || list[0]?.id || ''
-    if (pid) {
-      activeEnvoyerProjectId.set(pid)
-      const dRes = await fetch(`/api/envoyer/projects/${encodeURIComponent(pid)}/deployments`)
-      if (dRes.ok)
-        envoyerDeployments.set((await dRes.json()).deployments || [])
-    }
-  }
-}
-
-async function triggerEnvoyerDeploy(simulateHealthFailure = false) {
-  const proj = activeEnvoyerProject()
-  if (!proj || envoyerBusy())
-    return
-  envoyerBusy.set(true)
-  envoyerPipelineMode.set('deploy')
-  envoyerStageIndex.set(1)
-  try {
-    const reqPromise = apiFetch(`/api/envoyer/projects/${encodeURIComponent(proj.id)}/deployments`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ branch: proj.branch, simulateHealthFailure }),
-    }).then(r => r.json())
-    await waitMs(120)
-    envoyerStageIndex.set(2)
-    await waitMs(120)
-    envoyerStageIndex.set(3)
-    const body = await reqPromise
-    await waitMs(100)
-    if (body.deployment) {
-      envoyerStageIndex.set(4)
-      envoyerPipelineMode.set(body.deployment.status === 'finished' ? 'done' : 'rolled_back')
-      envoyerActiveStepLog.set(body.deployment)
-      const msg = body.deployment.status === 'finished'
-        ? `Zero-downtime release ${body.deployment.releaseId} active across ${proj.servers?.length || 1} server(s)`
-        : `Health check failed; atomically rolled back to previous symlink`
-      notice.set(msg)
-      emitToast(msg)
-      await refreshEnvoyer()
-    }
-  }
-  finally {
-    envoyerBusy.set(false)
-  }
-}
-
-async function rollbackEnvoyerLatest() {
-  const proj = activeEnvoyerProject()
-  if (!proj || envoyerBusy())
-    return
-  const target = proj.previousReleaseId || envoyerDeployments()[1]?.id || envoyerDeployments()[0]?.id
-  if (!target)
-    return
-  envoyerBusy.set(true)
-  envoyerPipelineMode.set('rollback')
-  envoyerStageIndex.set(3)
-  try {
-    const res = await apiFetch(`/api/envoyer/projects/${encodeURIComponent(proj.id)}/deployments/${encodeURIComponent(target)}/rollback`, { method: 'POST' })
-    const body = await res.json()
-    await waitMs(110)
-    if (body.deployment) {
-      envoyerStageIndex.set(4)
-      envoyerPipelineMode.set('done')
-      envoyerActiveStepLog.set(body.deployment)
-      const msg = `Instant <1s symlink rollback active -> releases/${body.deployment.releaseId}`
-      notice.set(msg)
-      emitToast(msg)
-      await refreshEnvoyer()
-    }
-  }
-  finally {
-    envoyerBusy.set(false)
-  }
-}
-
-async function runEnvoyerHealthProbe() {
-  const proj = activeEnvoyerProject()
-  if (!proj)
-    return
-  const res = await apiFetch(`/api/envoyer/projects/${encodeURIComponent(proj.id)}/health-check`, { method: 'POST' })
-  if (res.ok) {
-    envoyerHealthOut.set(await res.json())
-    await refreshEnvoyer()
-  }
-}
-
-async function addEnvoyerHookFromUi() {
-  const proj = activeEnvoyerProject()
-  if (!proj || !newHookScript().trim())
-    return
-  const primarySrv = proj.servers?.[0]?.id
-  const res = await apiFetch(`/api/envoyer/projects/${encodeURIComponent(proj.id)}/hooks`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      name: newHookName().trim() || `${newHookTiming()} ${newHookStage()}`,
-      stage: newHookStage(),
-      timing: newHookTiming(),
-      script: newHookScript().trim(),
-      serverIds: newHookPrimaryOnly() && primarySrv ? [primarySrv] : [],
-    }),
-  })
-  if (res.ok) {
-    newHookName.set('')
-    notice.set('Added zero-downtime deployment hook')
-    await refreshEnvoyer()
-  }
-}
-
-async function addEnvoyerHeartbeatFromUi() {
-  const proj = activeEnvoyerProject()
-  if (!proj || !newHeartbeatName().trim())
-    return
-  const res = await apiFetch(`/api/envoyer/projects/${encodeURIComponent(proj.id)}/heartbeats`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name: newHeartbeatName().trim(), intervalMinutes: 60 }),
-  })
-  if (res.ok) {
-    newHeartbeatName.set('')
-    notice.set('Created cron heartbeat dead-man monitor')
-    await refreshEnvoyer()
-  }
-}
-
-async function pingHeartbeatNow(token: string) {
-  const res = await apiFetch(`/api/envoyer/heartbeats/${encodeURIComponent(token)}`, { method: 'POST' })
-  if (res.ok) {
-    notice.set('Heartbeat check-in recorded (healthy)')
-    await refreshEnvoyer()
-  }
-}
-
-async function addEnvoyerLinkFromUi() {
-  const proj = activeEnvoyerProject()
-  if (!proj || !newLinkFrom().trim() || !newLinkTo().trim())
-    return
-  const res = await apiFetch(`/api/envoyer/projects/${encodeURIComponent(proj.id)}/linked-folders`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ from: newLinkFrom().trim(), to: newLinkTo().trim(), kind: 'folder' }),
-  })
-  if (res.ok) {
-    newLinkFrom.set('')
-    newLinkTo.set('')
-    notice.set('Linked shared folder across releases')
-    await refreshEnvoyer()
-  }
-}
+// Projects connected to InfraHQ
 const projects = state<any[]>([])
 const environments = state<any[]>([])
 const deployments = state<any[]>([])
 const freezes = state<any[]>([])
+const approvals = state<any[]>([])
 const selectedDeploy = state<any | null>(null)
 const diagnosis = state<any | null>(null)
-const planDiff = state<any | null>(null)
 const secrets = state<any[]>([])
-const secretParity = state<any | null>(null)
-const notice = state('')
-const busy = state(false)
+const formSubs = state<any[]>([])
+const parityMatrix = state<any>(null)
+const aiIncidentReport = state<any>(null)
+const liveLines = state<string[]>([])
 
-// New project / deploy form signals
+const deployProjectId = state('')
+const deployCanary = state(100)
+const prNumber = state('')
+const prBranch = state('')
+const prComment = state('')
 const projName = state('')
-const projRepo = state('https://github.com/hqorgs/my-stacks-app')
+const projRepo = state('')
 const projFramework = state('stacks')
 const projTarget = state('vps')
-const projProvider = state('hetzner')
-const deployProjectId = state('proj-infrahq-web')
-const deployBranch = state('main')
-const deployCanary = state(100)
-const prNumber = state(43)
-const prComment = state('')
 const secretKey = state('')
 const secretValue = state('')
 const secretScope = state('production')
+const bulkEnvText = state('')
 const freezeReason = state('')
+const edgeTestPath = state('/')
+const edgeTestOut = state('')
+const planDiff = state<any | null>(null)
 const planMode = state('serverless')
 const planNat = state(true)
 const planDb = state(true)
-const bulkEnvText = state('')
-const approvals = state<any[]>([])
-const edgeTestPath = state('/legacy/docs')
-const edgeTestOut = state('')
-const edgeCompiledTarget = state('rpx')
-const edgeCompiledCode = state('')
-const formSubs = state<any[]>([])
-const sseLines = state<string[]>([])
-const vaporYamlInput = state('name: my-vapor-app\nseparate-vendor: true\nenvironments:\n  production:\n    runtime: php-8.4:al2\n    memory: 1024\n    warm: 4\n    database: prod-db\n    cache: prod-valkey\n    firewall: true')
+const vaporYamlInput = state('')
 const vaporReconcileOut = state('')
-const aiIncidentReport = state<any>(null)
-const parityMatrix = state<any>(null)
-const cloudControlNotice = state('')
 
-async function applyVaporYaml() {
-  const res = await apiFetch('/api/vapor/manifest/apply', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ yaml: vaporYamlInput() }),
-  })
-  const body = await res.json()
-  vaporReconcileOut.set(JSON.stringify(body, null, 2))
-  notice.set(`Reconciled vapor.yml for ${body.project_name || 'project'}`)
-  await refreshHub()
+const deployProject = derived(() => projects().find(p => p.id === deployProjectId()) || null)
+const logText = derived(() => (liveLines().length > 0 ? liveLines() : selectedDeploy()?.buildLogs || []).join('\n') || 'No log yet.')
+
+const isRunning = (dep: any) => ['queued', 'building', 'migrating', 'healthcheck'].includes(dep?.status)
+const projectPath = (path: string) => `/api/projects/${encodeURIComponent(deployProjectId())}/${path}`
+
+/** What became of a deployment, without calling a recorded one a real one. */
+function outcomeOf(dep: any): string {
+  if (dep.simulated)
+    return 'Recorded only. No connected server runs this project, so nothing was built.'
+  if (isRunning(dep))
+    return `Deploying ${dep.branch}. The log shows how far it is.`
+  return dep.status === 'failed' ? 'The deployment failed. The log says why.' : `${dep.branch} is live`
 }
 
-async function runCloudEnvControl(action: 'start' | 'stop' | 'maintenance' | 'cache/clear') {
-  const env = environments()[0]
-  if (!env)
+/** Runs one action at a time, so a second click does not start it twice. */
+async function once(action: () => Promise<void>) {
+  if (busy())
     return
-  const res = await apiFetch(`/api/cloud/environments/${encodeURIComponent(env.id)}/${action}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/vnd.api+json' },
-    body: JSON.stringify({ enabled: true, message: 'Triggered from InfraHQ Control Bar' }),
+  busy.set(true)
+  try {
+    await action()
+  }
+  finally {
+    busy.set(false)
+  }
+}
+
+function selectDeployTab(tab: 'releases' | 'envoyer' | 'environments' | 'manifests') {
+  activeTab.set(tab)
+  searchParams.set('tab', tab)
+}
+
+let logSource: EventSource | null = null
+
+/** Shows a deployment and follows its log for as long as it runs. */
+function selectDeployment(dep: any) {
+  logSource?.close()
+  logSource = null
+  liveLines.set([])
+  diagnosis.set(null)
+  aiIncidentReport.set(null)
+  selectedDeploy.set(dep)
+  if (!isRunning(dep))
+    return
+  const source = new EventSource(`/api/deployments/${encodeURIComponent(dep.id)}/logs/stream`)
+  logSource = source
+  source.addEventListener('log', (event) => {
+    liveLines.set([...liveLines(), String(JSON.parse((event as MessageEvent).data).line ?? '')])
   })
-  cloudControlNotice.set(res.ok ? `Laravel Cloud ${action} completed on ${env.name}` : `Cloud ${action} returned HTTP ${res.status}`)
-  await refreshHub()
+  source.addEventListener('done', () => {
+    source.close()
+    void refreshHub()
+  })
+}
+onDestroy(() => logSource?.close())
+
+async function refreshHub() {
+  const res = await apiAction('/api/deployments-hub', { method: 'GET' })
+  if (!res.ok) {
+    showToast(res.error, 'error')
+    return
+  }
+  showHub(res.body.data)
+}
+
+function showHub(data: any) {
+  projects.set(data.projects || [])
+  environments.set(data.environments || [])
+  deployments.set(data.deployments || [])
+  freezes.set(data.freezes || [])
+  if (!deployProject())
+    deployProjectId.set(data.projects?.[0]?.id || '')
+  const current = deployments().find(d => d.id === selectedDeploy()?.id)
+  if (current)
+    selectedDeploy.set(current)
+  else if (deployments()[0])
+    selectDeployment(deployments()[0])
+}
+
+/** The parts that belong to one project, or to none when there is no project. */
+async function loadProject() {
+  const read = async (url: string) => {
+    const res = await apiAction(url, { method: 'GET' })
+    return res.ok ? res.body.data || [] : []
+  }
+  approvals.set(await read('/api/approvals'))
+  secrets.set(deployProject() ? await read(projectPath('secrets')) : [])
+  formSubs.set(deployProject() ? await read(projectPath('forms')) : [])
+  parityMatrix.set(null)
+}
+
+const handleTriggerDeploy = () => once(async () => {
+  const project = deployProject()
+  if (!project) {
+    selectDeployTab('environments')
+    showToast('Add a project first.', 'error')
+    return
+  }
+  if (!await stxConfirm(`Deploy ${project.defaultBranch} of ${project.name} to production${deployCanary() < 100 ? ` for ${deployCanary()}% of traffic` : ''}?`))
+    return
+  const body = await apiDo('/api/deployments', { body: { projectId: project.id, branch: project.defaultBranch, canaryPct: deployCanary() } }, answer => outcomeOf(answer.deployment))
+  if (body) {
+    selectDeployment(body.deployment)
+    await refreshHub()
+  }
+})
+
+const handleRollback = (dep: any) => once(async () => {
+  if (!await stxConfirm(`Go back to ${dep.commitSha || dep.id}? It replaces what is live now.`))
+    return
+  const body = await apiDo(`/api/deployments/${encodeURIComponent(dep.id)}/rollback`, { body: { reason: 'Rolled back from the dashboard' } }, answer => outcomeOf(answer.rollback))
+  if (body) {
+    selectDeployment(body.rollback)
+    await refreshHub()
+  }
+})
+
+const handleCreatePreview = () => once(async () => {
+  const body = await apiDo('/api/previews', {
+    body: { projectId: deployProjectId(), prNumber: Number(prNumber()), branch: prBranch().trim() || undefined },
+  }, answer => outcomeOf(answer.deployment))
+  if (body) {
+    prComment.set(body.prCommentMarkdown || '')
+    selectDeployment(body.deployment)
+    await refreshHub()
+  }
+})
+
+const handleCreateProject = () => once(async () => {
+  const body = await apiDo('/api/projects', {
+    body: { name: projName().trim(), repoUrl: projRepo().trim(), framework: projFramework(), deployTarget: projTarget(), provider: projTarget() === 'serverless' ? 'aws' : 'hetzner' },
+  }, answer => `Added ${answer.data.project.name}`)
+  if (body) {
+    projName.set('')
+    projRepo.set('')
+    deployProjectId.set(body.data.project.id)
+    await refreshHub()
+    await loadProject()
+  }
+})
+
+async function handleDiagnose(dep: any) {
+  selectDeployment(dep)
+  const body = await apiDo(`/api/deployments/${encodeURIComponent(dep.id)}/diagnose`, { method: 'GET' })
+  if (body)
+    diagnosis.set(body.data)
 }
 
 async function investigateSelectedDeployment() {
   const dep = selectedDeploy()
-  const logs = sseLines().join('\n') || dep?.commitMessage || 'Allowed memory size exhausted during build'
-  const res = await apiFetch('/api/ai/investigate-incident', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ deploymentId: dep?.id, logs }),
-  })
-  if (res.ok)
-    aiIncidentReport.set(await res.json())
+  if (!dep) {
+    showToast('Choose a deployment first.', 'error')
+    return
+  }
+  aiIncidentReport.set(await apiDo('/api/ai/investigate-incident', { body: { deploymentId: dep.id, logs: logText() } }))
 }
 
 async function escalateToSupportHq() {
   const dep = selectedDeploy()
-  const res = await apiFetch('/api/hq/support-escalate', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ subject: `Deployment diagnostics: ${dep?.id || 'latest'}`, resourceType: 'deployment', resourceId: dep?.id || 'dep-1', sanitizedLogs: sseLines().join('\n') }),
-  })
-  if (res.ok) {
-    const t = await res.json()
-    notice.set(`Prepared HQ.support ticket ${t.ticketDraftId}`)
+  if (!dep) {
+    showToast('Choose a deployment first.', 'error')
+    return
   }
+  const body = await apiDo('/api/hq/support-escalate', {
+    body: { subject: `Deployment ${dep.id}`, resourceType: 'deployment', resourceId: dep.id, sanitizedLogs: logText() },
+  })
+  if (body && await stxConfirm('The ticket is drafted, not sent. Open HQ Support to send it?'))
+    globalThis.open(body.supportHqUrl, '_blank', 'noopener')
 }
 
 async function loadParityMatrix() {
-  const pid = deployProjectId()
-  if (!pid)
-    return
-  const res = await fetch(`/api/projects/${encodeURIComponent(pid)}/parity-matrix`)
-  if (res.ok)
-    parityMatrix.set(await res.json())
+  if (deployProject())
+    parityMatrix.set(await apiDo(projectPath('parity-matrix'), { method: 'GET' }))
 }
 
-async function loadRound3Panels(pid: string) {
-  try {
-    const [aprRes, frmRes, compRes] = await Promise.all([
-      fetch('/api/approvals'),
-      fetch(`/api/projects/${encodeURIComponent(pid)}/forms`),
-      fetch(`/api/projects/${encodeURIComponent(pid)}/edge-rules/compile?target=${encodeURIComponent(edgeCompiledTarget())}`),
-    ])
-    if (aprRes.ok) approvals.set((await aprRes.json()).data || [])
-    if (frmRes.ok) formSubs.set((await frmRes.json()).data || [])
-    if (compRes.ok) edgeCompiledCode.set((await compRes.json()).data?.compiled || '')
-  }
-  catch {
-    // ignore offline error
+async function handleSaveSecret() {
+  const body = await apiDo(projectPath('secrets'), { body: { scope: secretScope(), key: secretKey().trim(), value: secretValue() } }, answer => `Saved ${answer.secret.key} for ${answer.secret.scope}`)
+  if (body) {
+    secretKey.set('')
+    secretValue.set('')
+    await loadProject()
   }
 }
 
 async function handleBulkImportEnv() {
   if (!bulkEnvText().trim())
     return
-  const res = await apiFetch(`/api/projects/${encodeURIComponent(deployProjectId())}/secrets/import`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ scope: secretScope(), dotenv: bulkEnvText() }),
+  const body = await apiDo(projectPath('secrets/import'), { body: { scope: secretScope(), dotenv: bulkEnvText() } }, (answer) => {
+    const { imported, skipped } = answer.data
+    return `Saved ${imported.length} secrets for ${secretScope()}${skipped?.length ? `, skipped ${skipped.join(', ')}` : ''}`
   })
-  const body = await res.json()
-  if (body.ok) {
+  if (body) {
     bulkEnvText.set('')
-    notice.set(`Imported ${body.data.imported.length} encrypted secret(s) into ${secretScope()}`)
-    await loadSecrets(deployProjectId())
+    await loadProject()
   }
 }
 
 async function handleTestEdgePath() {
-  const res = await apiFetch(`/api/projects/${encodeURIComponent(deployProjectId())}/edge-rules/test`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ path: edgeTestPath() }),
-  })
-  const body = await res.json()
-  if (body.ok) {
-    edgeTestOut.set(body.data.matched ? `Matched -> ${body.data.resultPath} (HTTP ${body.data.statusCode})` : `No rule matched (${body.data.resultPath})`)
-  }
+  const body = await apiDo(projectPath('edge-rules/test'), { body: { path: edgeTestPath() } })
+  if (body)
+    edgeTestOut.set(body.data.matched ? `Goes to ${body.data.resultPath} (${body.data.statusCode})` : 'No rule matches this path.')
 }
 
 async function handleApprovalDecision(id: string, decision: 'approved' | 'rejected') {
-  const res = await apiFetch(`/api/approvals/${encodeURIComponent(id)}/decide`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ decision }),
-  })
-  if (res.ok) {
-    notice.set(`Deployment approval ${id} marked ${decision}.`)
+  if (await apiDo(`/api/approvals/${encodeURIComponent(id)}/decide`, { body: { decision } }, decision === 'approved' ? 'Approved' : 'Rejected')) {
     await refreshHub()
-  }
-}
-
-async function streamSelectedDeployLogs() {
-  const dep = selectedDeploy()
-  if (!dep)
-    return
-  sseLines.set([])
-  const url = `/api/deployments/${encodeURIComponent(dep.id)}/logs/stream`
-  const ES = (globalThis as any).EventSource
-  if (typeof ES === 'function') {
-    const collected: string[] = []
-    const src = new ES(url)
-    src.onmessage = (ev: any) => {
-      try {
-        const obj = JSON.parse(ev.data || '{}')
-        collected.push(obj.line || `[done] status=${obj.status || 'ok'}`)
-      }
-      catch {
-        collected.push(String(ev.data || ''))
-      }
-      sseLines.set([...collected])
-    }
-    src.addEventListener('done', () => {
-      src.close()
-      notice.set(`Live-streamed ${collected.length} SSE events for ${dep.id}`)
-    })
-    src.onerror = () => {
-      src.close()
-      if (collected.length > 0)
-        notice.set(`Live-streamed ${collected.length} SSE events for ${dep.id}`)
-    }
-    return
-  }
-  const res = await fetch(url)
-  if (res.ok) {
-    const raw = await res.text()
-    const parsed = raw
-      .split('\n')
-      .filter(l => l.startsWith('data: '))
-      .map((l) => {
-        try {
-          const obj = JSON.parse(l.slice(6))
-          return obj.line || `[done] status=${obj.status}`
-        }
-        catch {
-          return l.slice(6)
-        }
-      })
-    sseLines.set(parsed)
-    notice.set(`Streamed ${parsed.length} SSE events for ${dep.id}`)
-  }
-}
-
-async function refreshHub() {
-  try {
-    const res = await fetch('/api/deployments-hub')
-    if (res.ok) {
-      const data = (await res.json()).data
-      projects.set(data.projects || [])
-      environments.set(data.environments || [])
-      deployments.set(data.deployments || [])
-      freezes.set(data.freezes || [])
-      if (!selectedDeploy() && data.deployments?.length) {
-        selectedDeploy.set(data.deployments[0])
-      }
-      if (data.projects?.length) {
-        const pid = deployProjectId() || data.projects[0].id
-        await loadSecrets(pid)
-        await loadRound3Panels(pid)
-      }
-    }
-  }
-  catch {
-    // ignore offline error
-  }
-}
-
-async function loadSecrets(pid: string) {
-  const res = await fetch(`/api/projects/${encodeURIComponent(pid)}/secrets`)
-  if (res.ok) {
-    const body = await res.json()
-    secrets.set(body.data || [])
-    secretParity.set(body.parity || null)
-  }
-}
-
-async function handleCreateProject() {
-  if (!projName().trim())
-    return
-  busy.set(true)
-  try {
-    const res = await apiFetch('/api/projects', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        name: projName().trim(),
-        repoUrl: projRepo().trim(),
-        framework: projFramework(),
-        deployTarget: projTarget(),
-        provider: projProvider(),
-      }),
-    })
-    const body = await res.json()
-    if (body.ok) {
-      projName.set('')
-      deployProjectId.set(body.data.project.id)
-      notice.set(`Created project ${body.data.project.slug} -> ${body.data.productionEnv.vanityUrl}`)
-      await refreshHub()
-    }
-    else {
-      notice.set(body.error || 'Could not create project')
-    }
-  }
-  finally {
-    busy.set(false)
-  }
-}
-
-async function handleTriggerDeploy() {
-  busy.set(true)
-  try {
-    const res = await apiFetch('/api/deployments', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        projectId: deployProjectId(),
-        branch: deployBranch(),
-        canaryPct: deployCanary(),
-      }),
-    })
-    const body = await res.json()
-    if (body.ok) {
-      selectedDeploy.set(body.deployment)
-      notice.set(`Deployment ${body.deployment.id} live (${body.deployment.canaryPct}% traffic) -> ${body.deployment.immutableUrl}`)
-      await refreshHub()
-    }
-    else {
-      notice.set(body.error || 'Deployment blocked')
-    }
-  }
-  finally {
-    busy.set(false)
-  }
-}
-
-async function handleCreatePreview() {
-  busy.set(true)
-  try {
-    const res = await apiFetch('/api/previews', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        projectId: deployProjectId(),
-        prNumber: prNumber(),
-        branch: `feat/pr-${prNumber()}`,
-        commitSha: `pr${prNumber()}a8f1`,
-        forkDatabaseId: 'db-pg-primary',
-      }),
-    })
-    const body = await res.json()
-    if (body.ok) {
-      prComment.set(body.prCommentMarkdown || '')
-      selectedDeploy.set(body.deployment)
-      notice.set(`Preview live: ${body.environment.vanityUrl} (DB branch: ${body.environment.dbBranchName || 'none'})`)
-      await refreshHub()
-    }
-    else {
-      notice.set(body.error || 'Preview failed')
-    }
-  }
-  finally {
-    busy.set(false)
-  }
-}
-
-async function handleRollback(id: string) {
-  busy.set(true)
-  try {
-    const res = await apiFetch(`/api/deployments/${encodeURIComponent(id)}/rollback`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ reason: 'Instant 1-click dashboard rollback' }),
-    })
-    const body = await res.json()
-    if (body.ok) {
-      selectedDeploy.set(body.rollback)
-      notice.set(`Rolled back in ${body.rollback.durationMs}ms -> ${body.rollback.id}`)
-      await refreshHub()
-    }
-  }
-  finally {
-    busy.set(false)
-  }
-}
-
-async function handleDiagnose(id: string) {
-  const res = await fetch(`/api/deployments/${encodeURIComponent(id)}/diagnose`)
-  const body = await res.json()
-  if (body.ok)
-    diagnosis.set(body.data)
-}
-
-async function handleSaveSecret() {
-  if (!secretKey().trim() || !secretValue().trim())
-    return
-  const res = await apiFetch(`/api/projects/${encodeURIComponent(deployProjectId())}/secrets`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ scope: secretScope(), key: secretKey().trim(), value: secretValue().trim() }),
-  })
-  const body = await res.json()
-  if (body.ok) {
-    secretKey.set('')
-    secretValue.set('')
-    notice.set(`Encrypted ${body.secret.key} in ${body.secret.scope} (v${body.secret.version})`)
-    await loadSecrets(deployProjectId())
-  }
-  else {
-    notice.set(body.error || 'Invalid secret key')
+    await loadProject()
   }
 }
 
 async function handleCreateFreeze() {
   if (!freezeReason().trim())
     return
-  const res = await apiFetch('/api/freezes', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      projectId: deployProjectId(),
-      reason: freezeReason().trim(),
-      endsAt: new Date(Date.now() + 24 * 3_600_000).toISOString(),
-    }),
-  })
-  const body = await res.json()
-  if (body.ok) {
+  const body = await apiDo('/api/freezes', {
+    body: { projectId: deployProjectId(), reason: freezeReason().trim(), endsAt: new Date(Date.now() + 24 * 3_600_000).toISOString() },
+  }, 'Deployments are frozen for 24 hours')
+  if (body) {
     freezeReason.set('')
-    notice.set(`Deploy freeze activated: ${body.data.reason}`)
     await refreshHub()
   }
 }
 
 async function handleEndFreeze(id: string) {
-  await apiFetch(`/api/freezes/${encodeURIComponent(id)}`, { method: 'DELETE' })
-  notice.set('Deploy freeze lifted')
-  await refreshHub()
+  if (await apiDo(`/api/freezes/${encodeURIComponent(id)}`, { method: 'DELETE' }, 'Deployments are allowed again'))
+    await refreshHub()
 }
 
 async function handlePlanDiff() {
-  const res = await apiFetch('/api/plan-diff', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
+  const serverless = planMode() === 'serverless'
+  const res = await apiAction('/api/plan-diff', {
+    body: {
       environment: 'production',
       mode: planMode(),
-      provider: planMode() === 'serverless' ? 'aws' : 'hetzner',
-      region: planMode() === 'serverless' ? 'us-east-1' : 'fsn1',
+      provider: serverless ? 'aws' : 'hetzner',
+      region: serverless ? 'us-east-1' : 'fsn1',
       enableNatGateway: planNat(),
       enableManagedPostgres: planDb(),
-      warmConcurrency: planMode() === 'serverless' ? 1 : 0,
-    }),
+      warmConcurrency: serverless ? 1 : 0,
+    },
   })
-  const body = await res.json()
-  if (body.ok)
-    planDiff.set(body.data)
+  planDiff.set(res.ok ? res.body.data : null)
 }
 
-async function toggleEnvStatus(env: any, nextStatus: string) {
-  await apiFetch(`/api/environments/${encodeURIComponent(env.id)}`, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ status: nextStatus }),
-  })
-  notice.set(`Environment ${env.name} -> ${nextStatus}`)
-  await refreshHub()
+async function toggleEnvStatus(env: any, status: 'active' | 'hibernating' | 'maintenance') {
+  const question = { active: '', hibernating: `Put ${env.name} to sleep? Visitors wait while it wakes.`, maintenance: `Show the maintenance page on ${env.name}? Visitors cannot use it until you turn it off.` }[status]
+  if (question && !await stxConfirm(question))
+    return
+  if (await apiDo(`/api/environments/${encodeURIComponent(env.id)}`, { method: 'PATCH', body: { status } }, `${env.name} is now ${status}`))
+    await refreshHub()
+}
+
+async function applyVaporYaml() {
+  const body = await apiDo('/api/vapor/manifest/apply', { body: { yaml: vaporYamlInput() } }, answer => `Applied vapor.yml to ${answer.project_name || 'the project'}`)
+  if (body) {
+    vaporReconcileOut.set(JSON.stringify(body, null, 2))
+    await refreshHub()
+  }
+}
+
+// Zero-downtime projects. InfraHQ has no connection to these servers: a release here is a
+// plan with the exact commands, and only the health check and heartbeats do something.
+const envoyerProjects = state<any[]>([])
+const envoyerDeployments = state<any[]>([])
+const activeEnvoyerProjectId = state('')
+const shownRelease = state<any>(null)
+const newHookName = state('')
+const newHookStage = state('activate')
+const newHookTiming = state('before')
+const newHookScript = state('')
+const newHookPrimaryOnly = state(true)
+const newHeartbeatName = state('')
+const newLinkFrom = state('')
+const newLinkTo = state('')
+
+const activeEnvoyerProject = derived(() => envoyerProjects().find(p => p.id === activeEnvoyerProjectId()) || envoyerProjects()[0] || null)
+const envoyerPath = (path: string) => `/api/envoyer/projects/${encodeURIComponent(activeEnvoyerProject()?.id || '')}/${path}`
+
+async function refreshEnvoyer() {
+  const list = await apiAction('/api/envoyer/projects', { method: 'GET' })
+  if (!list.ok)
+    return
+  envoyerProjects.set(list.body.projects || [])
+  if (!activeEnvoyerProject())
+    return
+  activeEnvoyerProjectId.set(activeEnvoyerProject().id)
+  const releases = await apiAction(envoyerPath('deployments'), { method: 'GET' })
+  if (releases.ok)
+    envoyerDeployments.set(releases.body.deployments || [])
+}
+
+/** Does something to the open project, then shows it as it is now. */
+async function changeEnvoyer(path: string, body: unknown, done?: string): Promise<any> {
+  if (!activeEnvoyerProject())
+    return null
+  const answer = await apiDo(envoyerPath(path), { body }, done)
+  if (answer)
+    await refreshEnvoyer()
+  return answer
+}
+
+const planEnvoyerRelease = () => once(async () => {
+  const body = await changeEnvoyer('deployments', { branch: activeEnvoyerProject()?.branch }, 'Release planned. Nothing ran on your servers.')
+  if (body)
+    shownRelease.set(body.deployment)
+})
+
+const planEnvoyerRollback = () => once(async () => {
+  const target = envoyerDeployments().find(d => d.releaseId !== activeEnvoyerProject()?.currentReleaseId)
+  if (!target) {
+    showToast('There is no earlier release to go back to.', 'error')
+    return
+  }
+  const body = await changeEnvoyer(`deployments/${encodeURIComponent(target.id)}/rollback`, {}, 'Rollback planned. Nothing ran on your servers.')
+  if (body)
+    shownRelease.set(body.deployment)
+})
+
+const checkEnvoyerHealth = () => once(async () => {
+  const project = activeEnvoyerProject()
+  if (!project)
+    return
+  const res = await apiAction(envoyerPath('health-check'))
+  const region = res.body.regions?.[0]
+  if (region)
+    showToast(region.status === 'healthy' ? `Answered in ${region.latencyMs} ms` : res.error || `Answered with ${region.statusCode}`, region.status === 'healthy' ? 'success' : 'error')
+  else
+    showToast(res.body.status === 'unconfigured' ? 'This project has no health check address.' : res.error || 'Could not check.', 'error')
+  await refreshEnvoyer()
+})
+
+async function addEnvoyerHook() {
+  const first = activeEnvoyerProject()?.servers?.[0]?.id
+  if (!newHookScript().trim())
+    return
+  if (await changeEnvoyer('hooks', {
+    name: newHookName().trim() || `${newHookTiming()} ${newHookStage()}`,
+    stage: newHookStage(),
+    timing: newHookTiming(),
+    script: newHookScript().trim(),
+    serverIds: newHookPrimaryOnly() && first ? [first] : [],
+  }, 'Hook added')) {
+    newHookName.set('')
+    newHookScript.set('')
+  }
+}
+
+async function addEnvoyerHeartbeat() {
+  if (newHeartbeatName().trim() && await changeEnvoyer('heartbeats', { name: newHeartbeatName().trim(), intervalMinutes: 60 }, 'Heartbeat added'))
+    newHeartbeatName.set('')
+}
+
+async function pingHeartbeat(token: string) {
+  if (await apiDo(`/api/envoyer/heartbeats/${encodeURIComponent(token)}`, {}, 'Check-in recorded'))
+    await refreshEnvoyer()
+}
+
+async function addEnvoyerLink() {
+  if (newLinkFrom().trim() && newLinkTo().trim() && await changeEnvoyer('linked-folders', { from: newLinkFrom().trim(), to: newLinkTo().trim(), kind: 'folder' }, 'Folder linked')) {
+    newLinkFrom.set('')
+    newLinkTo.set('')
+  }
 }
 
 onMount(() => {
-  try {
-    const qTab = new URL((globalThis as any).location.href).searchParams.get('tab')
-    if (qTab === 'releases' || qTab === 'envoyer' || qTab === 'environments' || qTab === 'manifests')
-      activeTab.set(qTab)
-  }
-  catch {}
-  try {
-    const raw = (globalThis as any).document?.getElementById?.('ihq-deployments-seed')?.getAttribute?.('data-seed')
-    if (raw) {
-      const seed = JSON.parse(raw)
-      projects.set(seed.projects || [])
-      environments.set(seed.environments || [])
-      deployments.set(seed.deployments || [])
-      freezes.set(seed.freezes || [])
-      if (Array.isArray(seed.envoyerProjects)) {
-        envoyerProjects.set(seed.envoyerProjects)
-        if (seed.envoyerProjects[0]?.id)
-          activeEnvoyerProjectId.set(seed.envoyerProjects[0].id)
-      }
-      if (Array.isArray(seed.envoyerDeployments))
-        envoyerDeployments.set(seed.envoyerDeployments)
-      if (seed.deployments?.length)
-        selectedDeploy.set(seed.deployments[0])
-      if (seed.projects?.length) {
-        const pid = deployProjectId() || seed.projects[0].id
-        deployProjectId.set(pid)
-        void loadSecrets(pid)
-        void loadRound3Panels(pid)
-      }
-      handlePlanDiff()
-      return
-    }
-  }
-  catch {}
-  refreshHub()
-  void refreshEnvoyer()
-  handlePlanDiff()
+  const tab = searchParams.get('tab')
+  if (tab === 'envoyer' || tab === 'environments' || tab === 'manifests')
+    activeTab.set(tab)
+  const seed = JSON.parse((globalThis as any).document.getElementById('ihq-deployments-seed').getAttribute('data-seed'))
+  envoyerProjects.set(seed.envoyerProjects || [])
+  envoyerDeployments.set(seed.envoyerDeployments || [])
+  activeEnvoyerProjectId.set(seed.envoyerProjects?.[0]?.id || '')
+  showHub(seed)
+  void loadProject()
+  void handlePlanDiff()
 })
 </script>
 
@@ -709,61 +455,29 @@ onMount(() => {
     </div>
     <div class="flex flex-wrap gap-2 items-center">
       <span class="px-2.5 py-1 font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">{{ initialHub.projects.length }} projects · {{ initialHub.deployments.length }} releases</span>
-      <button type="button" @click="activeTab() === 'envoyer' ? triggerEnvoyerDeploy(false) : handleTriggerDeploy()" :disabled="busy() || envoyerBusy()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control ihq-btn" :text="activeTab() === 'envoyer' ? (envoyerBusy() ? 'Deploying...' : 'Deploy Zero-Downtime') : 'Deploy Production'">Deploy Production</button>
+      <button type="button" @click="activeTab() === 'envoyer' ? planEnvoyerRelease() : handleTriggerDeploy()" :disabled="busy()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control ihq-btn" :text="activeTab() === 'envoyer' ? 'Plan Release' : 'Deploy to Production'">Deploy to Production</button>
     </div>
   </div>
 
-  <div :show="notice() !== ''" role="status" aria-live="polite" class="px-4 py-2.5 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control ihq-step-reveal" :text="notice()"></div>
 
-  <!-- TAB 2: Laravel Envoyer Zero-Downtime Atomic Deployment Workspace -->
+  <!-- TAB 2: Zero-downtime release plans -->
   <div :show="activeTab() === 'envoyer'" class="flex flex-col gap-5 ihq-tab-panel">
+    <p class="px-4 py-3 text-fg-muted text-xs bg-surface border border-line rounded-control">InfraHQ writes out each release for these servers and does not run it. Connect a machine under <a href="/dashboard/servers" class="text-accent hover:underline">Servers</a> to deploy to it. Heartbeats and health checks are live.</p>
     <div class="flex flex-col gap-3 p-4 bg-panel border border-line rounded-panel">
       <div class="flex flex-wrap gap-3 items-center justify-between">
         <div class="flex flex-wrap gap-3 items-center">
-          <select :value="activeEnvoyerProjectId()" @change="activeEnvoyerProjectId.set($event.target.value); refreshEnvoyer()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">
+          <select aria-label="Zero-downtime project" :value="activeEnvoyerProjectId()" @change="activeEnvoyerProjectId.set($event.target.value); shownRelease.set(null); refreshEnvoyer()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">
             <template :for="ep in envoyerProjects()" :key="ep.id">
               <option :value="ep.id" :text="`${ep.name} (${ep.branch})`"></option>
             </template>
           </select>
-          <span class="inline-flex gap-1.5 items-center px-2.5 py-1 font-mono text-[11px] text-success bg-success/10 border border-success/30 rounded-pill">
-            <span class="h-1.5 w-1.5 bg-success rounded-full ihq-pulse-live"></span>
-            <span :text="`Active: releases/${activeEnvoyerProject()?.currentReleaseId || 'none'}`"></span>
-          </span>
+          <span class="font-mono text-[11px] text-fg-muted" :text="`Latest plan: ${activeEnvoyerProject()?.currentReleaseId || 'none'}`"></span>
           <span class="font-mono text-[11px] text-fg-muted" :text="`Retain last ${activeEnvoyerProject()?.retainReleases || 5} · ${activeEnvoyerProject()?.deploymentStrategy || 'parallel'}`"></span>
         </div>
         <div class="flex flex-wrap gap-1.5">
-          <button type="button" @click="triggerEnvoyerDeploy(false)" :disabled="envoyerBusy()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control ihq-btn" :text="envoyerBusy() ? 'Deploying...' : 'Deploy Now'">Deploy Now</button>
-          <button type="button" @click="rollbackEnvoyerLatest()" :disabled="envoyerBusy()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control ihq-btn">Instant Rollback (&lt;1s)</button>
-          <button type="button" @click="runEnvoyerHealthProbe()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control ihq-btn">3-Region Probe</button>
-        </div>
-      </div>
-
-      <!-- Visual 4-Stage Atomic Release Pipeline Stepper (GPU scaleX progress, Zero-CLS) -->
-      <div class="pt-3 border-t border-line/70">
-        <div class="overflow-hidden mb-2.5 h-1.5 w-full bg-surface rounded-pill">
-          <div
-            class="h-full origin-left rounded-pill transition-transform duration-300"
-            :class="`${envoyerPipelineMode() === 'rolled_back' ? 'bg-warning' : 'bg-success'} ${envoyerBusy() ? 'ihq-shimmer-bar' : ''}`"
-            :style="`transform: scaleX(${envoyerStageIndex() === 0 ? 0.04 : envoyerStageIndex() / 4})`"
-          ></div>
-        </div>
-        <div class="grid gap-2 grid-cols-2 sm:grid-cols-4">
-          <div class="flex gap-2 items-center px-2.5 py-1.5 bg-surface/70 border rounded-control transition-colors duration-200" :class="envoyerStageIndex() >= 1 ? 'border-success/40 text-fg-strong' : 'border-line text-fg-muted'">
-            <span class="flex items-center justify-center shrink-0 h-4 w-4 font-mono text-[10px] rounded-full" :class="envoyerStageIndex() > 1 || envoyerPipelineMode() === 'done' ? 'bg-success text-white' : envoyerStageIndex() === 1 ? 'bg-accent-solid text-accent-ink ihq-pulse-live' : 'bg-panel border border-line'">1</span>
-            <span class="font-mono text-[11px] truncate">Clone &amp; Link</span>
-          </div>
-          <div class="flex gap-2 items-center px-2.5 py-1.5 bg-surface/70 border rounded-control transition-colors duration-200" :class="envoyerStageIndex() >= 2 ? 'border-success/40 text-fg-strong' : 'border-line text-fg-muted'">
-            <span class="flex items-center justify-center shrink-0 h-4 w-4 font-mono text-[10px] rounded-full" :class="envoyerStageIndex() > 2 || envoyerPipelineMode() === 'done' ? 'bg-success text-white' : envoyerStageIndex() === 2 ? 'bg-accent-solid text-accent-ink ihq-pulse-live' : 'bg-panel border border-line'">2</span>
-            <span class="font-mono text-[11px] truncate">Install (Pantry)</span>
-          </div>
-          <div class="flex gap-2 items-center px-2.5 py-1.5 bg-surface/70 border rounded-control transition-colors duration-200" :class="envoyerStageIndex() >= 3 ? (envoyerPipelineMode() === 'rolled_back' ? 'border-warning/50 text-warning' : 'border-success/40 text-fg-strong') : 'border-line text-fg-muted'">
-            <span class="flex items-center justify-center shrink-0 h-4 w-4 font-mono text-[10px] rounded-full" :class="envoyerPipelineMode() === 'rolled_back' ? 'bg-warning text-white' : envoyerStageIndex() > 3 || envoyerPipelineMode() === 'done' ? 'bg-success text-white' : envoyerStageIndex() === 3 ? 'bg-accent-solid text-accent-ink ihq-pulse-live' : 'bg-panel border border-line'">3</span>
-            <span class="font-mono text-[11px] truncate">Atomic Symlink</span>
-          </div>
-          <div class="flex gap-2 items-center px-2.5 py-1.5 bg-surface/70 border rounded-control transition-colors duration-200" :class="envoyerStageIndex() >= 4 ? 'border-success/40 text-fg-strong' : 'border-line text-fg-muted'">
-            <span class="flex items-center justify-center shrink-0 h-4 w-4 font-mono text-[10px] rounded-full" :class="envoyerStageIndex() >= 4 && envoyerPipelineMode() === 'done' ? 'bg-success text-white' : 'bg-panel border border-line'">4</span>
-            <span class="font-mono text-[11px] truncate">Purge &amp; Verify</span>
-          </div>
+          <button type="button" @click="planEnvoyerRelease()" :disabled="busy() || !activeEnvoyerProject()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control ihq-btn">Plan Release</button>
+          <button type="button" @click="planEnvoyerRollback()" :disabled="busy() || !activeEnvoyerProject()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control ihq-btn">Plan Rollback</button>
+          <button type="button" @click="checkEnvoyerHealth()" :disabled="busy() || !activeEnvoyerProject()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control ihq-btn">Check Health</button>
         </div>
       </div>
     </div>
@@ -774,7 +488,7 @@ onMount(() => {
         <div class="p-4 bg-panel border border-line rounded-panel">
           <div class="flex items-center justify-between mb-3">
             <h2 class="font-semibold text-fg-strong text-sm">Target Servers</h2>
-            <span class="font-mono text-[11px] text-fg-muted" :text="`${(activeEnvoyerProject()?.servers || []).length} connected`"></span>
+            <span class="font-mono text-[11px] text-fg-muted" :text="`${(activeEnvoyerProject()?.servers || []).length} listed`"></span>
           </div>
           <div class="flex flex-col gap-2">
             <template :for="srv in (activeEnvoyerProject()?.servers || [])" :key="srv.id">
@@ -795,7 +509,7 @@ onMount(() => {
 
         <div class="p-4 bg-panel border border-line rounded-panel">
           <div class="flex items-center justify-between mb-3">
-            <h2 class="font-semibold text-fg-strong text-sm">Atomic Pipeline &amp; Deployment Hooks</h2>
+            <h2 class="font-semibold text-fg-strong text-sm">Hooks</h2>
             <span class="font-mono text-[10px] text-fg-muted">clone -&gt; install -&gt; activate -&gt; purge</span>
           </div>
           <div class="flex flex-col gap-2 mb-3">
@@ -810,12 +524,12 @@ onMount(() => {
             </template>
           </div>
           <div class="grid gap-2 grid-cols-1 sm:grid-cols-12 pt-3 border-t border-line">
-            <input type="text" placeholder="Hook name (e.g. Warm Cache)" :value="newHookName()" @input="newHookName.set($event.target.value)" class="sm:col-span-4 px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control" />
-            <select :value="newHookTiming()" @change="newHookTiming.set($event.target.value)" class="sm:col-span-2 px-2 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">
+            <input aria-label="Hook name" type="text" placeholder="Hook name (e.g. Warm Cache)" :value="newHookName()" @input="newHookName.set($event.target.value)" class="sm:col-span-4 px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+            <select aria-label="When the hook runs" :value="newHookTiming()" @change="newHookTiming.set($event.target.value)" class="sm:col-span-2 px-2 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">
               <option value="before">Before</option>
               <option value="after">After</option>
             </select>
-            <select :value="newHookStage()" @change="newHookStage.set($event.target.value)" class="sm:col-span-3 px-2 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">
+            <select aria-label="Stage" :value="newHookStage()" @change="newHookStage.set($event.target.value)" class="sm:col-span-3 px-2 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">
               <option value="clone">Clone</option>
               <option value="install">Install</option>
               <option value="activate">Activate</option>
@@ -825,21 +539,21 @@ onMount(() => {
               <input type="checkbox" :checked="newHookPrimaryOnly()" @change="newHookPrimaryOnly.set($event.target.checked)" />
               Primary only
             </label>
-            <input type="text" placeholder="Command using {release} / {project} / {sha}" :value="newHookScript()" @input="newHookScript.set($event.target.value)" class="sm:col-span-9 px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
-            <button type="button" @click="addEnvoyerHookFromUi()" class="sm:col-span-3 px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Add Hook</button>
+            <input aria-label="Command" type="text" placeholder="php artisan migrate --force" :value="newHookScript()" @input="newHookScript.set($event.target.value)" class="sm:col-span-9 px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+            <button type="button" @click="addEnvoyerHook()" class="sm:col-span-3 px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Add Hook</button>
           </div>
         </div>
       </div>
 
-      <!-- Right: 3-Region Health Checks, Cron Heartbeats & Linked Folders -->
+      <!-- Right: Health check, Cron Heartbeats & Linked Folders -->
       <div class="flex flex-col gap-5 lg:col-span-5">
         <div class="p-4 bg-panel border border-line rounded-panel">
           <div class="flex items-center justify-between mb-3">
-            <h2 class="font-semibold text-fg-strong text-sm">3-Region Health Checks</h2>
+            <h2 class="font-semibold text-fg-strong text-sm">Health check</h2>
             <span class="font-mono text-[11px] text-fg-muted truncate max-w-[180px]" :text="activeEnvoyerProject()?.healthCheckUrl || 'Not configured'"></span>
           </div>
           <div class="flex flex-col gap-1.5">
-            <template :for="rg in (envoyerHealthOut()?.regions || activeEnvoyerProject()?.healthCheckRegions || [])" :key="rg.region">
+            <template :for="rg in (activeEnvoyerProject()?.healthCheckRegions || [])" :key="rg.region">
               <div class="flex items-center justify-between p-2.5 bg-surface/70 border border-line rounded-control text-xs">
                 <span class="text-fg-strong" :text="rg.label"></span>
                 <span class="font-mono text-[11px]" :class="rg.status === 'healthy' ? 'text-success' : 'text-danger'" :text="`HTTP ${rg.statusCode} · ${rg.latencyMs}ms`"></span>
@@ -860,13 +574,13 @@ onMount(() => {
                   <p class="font-medium text-fg-strong text-xs truncate" :text="hb.name"></p>
                   <p class="font-mono text-[10px] text-fg-muted" :text="`Every ${hb.intervalMinutes}m · ${hb.totalPings} pings · ${hb.status}`"></p>
                 </div>
-                <button type="button" @click="pingHeartbeatNow(hb.token)" class="px-2 py-1 font-mono text-[10px] text-fg-strong bg-panel border border-line rounded">Ping</button>
+                <button type="button" @click="pingHeartbeat(hb.token)" class="px-2 py-1 font-mono text-[10px] text-fg-strong bg-panel border border-line rounded">Ping</button>
               </div>
             </template>
           </div>
           <div class="flex gap-2">
-            <input type="text" placeholder="Monitor name (e.g. Nightly Backup)" :value="newHeartbeatName()" @input="newHeartbeatName.set($event.target.value)" class="flex-1 px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control" />
-            <button type="button" @click="addEnvoyerHeartbeatFromUi()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Add</button>
+            <input aria-label="Monitor name" type="text" placeholder="Monitor name (e.g. Nightly Backup)" :value="newHeartbeatName()" @input="newHeartbeatName.set($event.target.value)" class="flex-1 px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+            <button type="button" @click="addEnvoyerHeartbeat()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Add</button>
           </div>
         </div>
 
@@ -878,23 +592,23 @@ onMount(() => {
             </template>
           </div>
           <div class="flex gap-1.5">
-            <input type="text" placeholder="from (e.g. public/media)" :value="newLinkFrom()" @input="newLinkFrom.set($event.target.value)" class="flex-1 px-2 py-1 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
-            <input type="text" placeholder="to (media)" :value="newLinkTo()" @input="newLinkTo.set($event.target.value)" class="w-28 px-2 py-1 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
-            <button type="button" @click="addEnvoyerLinkFromUi()" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Link</button>
+            <input aria-label="Folder in the release" type="text" placeholder="from (e.g. public/media)" :value="newLinkFrom()" @input="newLinkFrom.set($event.target.value)" class="flex-1 px-2 py-1 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+            <input aria-label="Shared folder" type="text" placeholder="to (media)" :value="newLinkTo()" @input="newLinkTo.set($event.target.value)" class="w-28 px-2 py-1 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+            <button type="button" @click="addEnvoyerLink()" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Link</button>
           </div>
         </div>
       </div>
     </div>
 
-    <div :show="envoyerActiveStepLog() !== null" class="p-4 bg-panel border border-line rounded-panel ihq-step-reveal">
+    <div :show="shownRelease() !== null" class="p-4 bg-panel border border-line rounded-panel ihq-step-reveal">
       <div class="flex items-center justify-between mb-2">
-        <h2 class="font-semibold text-fg-strong text-sm" :text="`Release ${envoyerActiveStepLog()?.releaseId || ''} Execution Timeline (${envoyerActiveStepLog()?.durationMs || 0}ms)`"></h2>
-        <span class="font-mono text-xs text-success" :text="envoyerActiveStepLog()?.activeSymlinkPath || ''"></span>
+        <h2 class="font-semibold text-fg-strong text-sm" :text="`Plan for release ${shownRelease()?.releaseId || ''}: nothing below has run`"></h2>
+        <span class="font-mono text-xs text-fg-muted" :text="shownRelease()?.activeSymlinkPath || ''"></span>
       </div>
       <div class="flex flex-col gap-1.5 max-h-56 overflow-y-auto">
-        <template :for="st in (envoyerActiveStepLog()?.steps || [])" :key="st.id">
+        <template :for="st in (shownRelease()?.steps || [])" :key="st.id">
           <div class="p-2 font-mono text-[11px] bg-surface border border-line rounded ihq-step-reveal">
-            <span class="text-fg-strong" :text="`[${st.serverName}] ${st.name} (${st.durationMs}ms)`"></span>
+            <span class="text-fg-strong" :text="`${st.serverName}: ${st.name}`"></span>
             <p class="text-fg-muted mt-0.5" :text="st.output"></p>
           </div>
         </template>
@@ -906,32 +620,33 @@ onMount(() => {
   <div :show="activeTab() === 'releases'" class="grid gap-6 grid-cols-1 lg:grid-cols-12 ihq-tab-panel">
     <div class="flex flex-col gap-4 lg:col-span-7 p-5 bg-panel border border-line rounded-panel">
       <div class="flex flex-wrap gap-3 items-center justify-between">
-        <h2 class="font-semibold text-fg-strong text-sm">Immutable Deployments &amp; Instant Rollback</h2>
+        <h2 class="font-semibold text-fg-strong text-sm">Deployments</h2>
         <div class="flex flex-wrap gap-2 items-center">
-          <select :value="deployProjectId()" @change="deployProjectId.set($event.target.value); loadSecrets($event.target.value)" class="px-2.5 py-1 text-fg-strong text-xs bg-surface border border-line rounded-control">
+          <select aria-label="Project" :value="deployProjectId()" @change="deployProjectId.set($event.target.value); loadProject()" class="px-2.5 py-1 text-fg-strong text-xs bg-surface border border-line rounded-control">
             <template :for="p in projects()" :key="p.id">
               <option :value="p.id" :text="p.name"></option>
             </template>
           </select>
-          <input type="number" min="5" max="100" step="5" :value="deployCanary()" @input="deployCanary.set(Number($event.target.value) || 100)" class="px-2 py-1 w-16 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" title="Canary traffic %" />
-          <span class="text-[11px] text-fg-muted">% canary</span>
+          <input type="number" min="5" max="100" step="5" :value="deployCanary()" @input="deployCanary.set(Number($event.target.value) || 100)" class="px-2 py-1 w-16 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" aria-label="Share of traffic for the new release, in percent" />
+          <span class="text-[11px] text-fg-muted">% of traffic</span>
         </div>
       </div>
 
       <div class="flex flex-col gap-2.5">
+        <p :show="deployments().length === 0" class="py-6 text-center text-fg-muted text-sm">Nothing has been deployed yet.</p>
         <template :for="d in deployments()" :key="d.id">
-          <div @click="selectedDeploy.set(d); diagnosis.set(null)" class="flex flex-wrap gap-3 items-center justify-between p-3.5 bg-surface/70 hover:bg-surface border border-line rounded-control transition-colors cursor-pointer">
+          <div @click="selectDeployment(d)" class="flex flex-wrap gap-3 items-center justify-between p-3.5 bg-surface/70 hover:bg-surface border border-line rounded-control transition-colors cursor-pointer">
             <div class="min-w-0">
               <div class="flex flex-wrap gap-2 items-center">
-                <span class="px-2 py-0.5 font-mono text-[10px] uppercase rounded-pill" :class="d.status === 'live' ? 'bg-success/15 text-success' : 'bg-accent-soft text-accent-soft-ink'" :text="d.status"></span>
-                <span class="font-mono font-semibold text-fg-strong text-xs" :text="d.commitSha"></span>
+                <span class="px-2 py-0.5 font-mono text-[10px] uppercase rounded-pill" :class="d.simulated ? 'bg-panel text-fg-muted border border-line' : d.status === 'live' ? 'bg-success/15 text-success' : d.status === 'failed' ? 'bg-danger/10 text-danger' : 'bg-accent-soft text-accent-soft-ink'" :text="d.simulated ? 'recorded only' : d.status.replace('_', ' ')"></span>
+                <span class="font-mono font-semibold text-fg-strong text-xs" :text="d.commitSha || 'latest'"></span>
                 <span class="font-medium text-fg-strong text-xs truncate" :text="d.commitMessage"></span>
               </div>
-              <p class="mt-1 font-mono text-[11px] text-fg-muted" :text="`${d.id} · ${d.branch} · ${d.canaryPct}% traffic · ${Math.round(d.durationMs / 1000 * 10) / 10}s · ${d.previewUrl || d.immutableUrl}`"></p>
+              <p class="mt-1 font-mono text-[11px] text-fg-muted" :text="d.simulated ? `${d.branch} · ${d.createdAt.slice(0, 16).replace('T', ' ')}` : `${d.branch} · ${d.canaryPct}% of traffic · ${Math.round(d.durationMs / 100) / 10}s · ${d.previewUrl || d.immutableUrl}`"></p>
             </div>
             <div class="flex gap-1.5 shrink-0">
-              <button type="button" @click.stop="handleDiagnose(d.id)" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded">AI Doctor</button>
-              <button type="button" @click.stop="handleRollback(d.id)" class="px-2.5 py-1 font-semibold text-accent text-xs bg-accent-soft/60 hover:bg-accent-soft rounded">Rollback</button>
+              <button type="button" @click.stop="handleDiagnose(d)" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded">Diagnose</button>
+              <button type="button" :show="d.status === 'live' || d.status === 'rolled_back'" :disabled="busy()" @click.stop="handleRollback(d)" class="px-2.5 py-1 font-semibold text-accent text-xs bg-accent-soft/60 hover:bg-accent-soft rounded">Rollback</button>
             </div>
           </div>
         </template>
@@ -940,7 +655,7 @@ onMount(() => {
 
     <div class="flex flex-col gap-4 lg:col-span-5 p-5 bg-panel border border-line rounded-panel">
       <div class="flex items-center justify-between">
-        <h2 class="font-semibold text-fg-strong text-sm">Build Log Stream &amp; AI Doctor</h2>
+        <h2 class="font-semibold text-fg-strong text-sm">Build log</h2>
         <span class="font-mono text-[11px] text-fg-muted" :text="selectedDeploy() ? selectedDeploy().id : 'Select a deploy'"></span>
       </div>
       <div :show="selectedDeploy() !== null" class="flex flex-col gap-3">
@@ -950,22 +665,23 @@ onMount(() => {
               <span class="px-2 py-0.5 font-mono text-[10px] bg-surface border border-line rounded-pill" :text="`${ph.name} (${(ph.durationMs / 1000).toFixed(1)}s)`"></span>
             </template>
           </div>
-          <pre class="overflow-x-auto p-3.5 max-h-56 font-mono text-[11px] text-fg-strong bg-surface border border-line rounded-control" :text="(selectedDeploy().buildLogs || []).join('\n')"></pre>
+          <pre class="overflow-x-auto p-3.5 max-h-56 font-mono text-[11px] text-fg-strong bg-surface border border-line rounded-control" :text="logText()"></pre>
         </template>
       </div>
       <div :show="diagnosis() !== null" class="p-3.5 bg-accent-soft/40 border border-accent/30 rounded-control">
         <template :if="diagnosis()">
-          <p class="font-mono text-[11px] text-accent uppercase" :text="`AI Build Doctor · ${diagnosis().category} (${Math.round(diagnosis().confidence * 100)}% confidence)`"></p>
+          <p class="font-mono text-[11px] text-accent uppercase" :text="diagnosis().category"></p>
           <p class="mt-1 font-semibold text-fg-strong text-xs" :text="diagnosis().summary"></p>
           <p class="mt-1 text-fg-muted text-xs" :text="diagnosis().rootCause"></p>
         </template>
       </div>
 
       <div class="pt-3 border-line border-t">
-        <h3 class="mb-2 font-semibold text-fg-strong text-xs tracking-wider uppercase">Launch Ephemeral PR Preview + Postgres Branch</h3>
-        <div class="flex gap-2 items-center">
-          <input type="number" min="1" max="99999" :value="prNumber()" @input="prNumber.set(Number($event.target.value) || 43)" class="px-2.5 py-1.5 w-24 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
-          <button type="button" @click="handleCreatePreview()" :disabled="busy()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Spin Up PR Preview</button>
+        <h3 class="mb-2 font-semibold text-fg-strong text-xs tracking-wider uppercase">Preview a pull request</h3>
+        <div class="flex flex-wrap gap-2 items-center">
+          <input type="number" min="1" aria-label="Pull request number" placeholder="Number" :value="prNumber()" @input="prNumber.set($event.target.value)" class="w-24 px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          <input type="text" aria-label="Branch of the pull request" placeholder="Branch" :value="prBranch()" @input="prBranch.set($event.target.value)" class="flex-1 min-w-32 px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          <button type="button" @click="handleCreatePreview()" :disabled="busy() || !prNumber() || !deployProject()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control disabled:opacity-60">Create Preview</button>
         </div>
         <pre :show="prComment() !== ''" class="overflow-x-auto mt-2.5 p-3 font-mono text-[11px] text-fg-muted bg-surface border border-line rounded-control" :text="prComment()"></pre>
       </div>
@@ -989,18 +705,18 @@ onMount(() => {
             </div>
             <div class="flex gap-1.5">
               <button type="button" @click="toggleEnvStatus(env, env.status === 'hibernating' ? 'active' : 'hibernating')" class="px-2.5 py-1 text-fg-strong text-xs bg-panel border border-line rounded" :text="env.status === 'hibernating' ? 'Wake' : 'Hibernate'"></button>
-              <button type="button" @click="toggleEnvStatus(env, env.status === 'maintenance' ? 'active' : 'maintenance')" class="px-2.5 py-1 text-fg-strong text-xs bg-panel border border-line rounded" :text="env.status === 'maintenance' ? 'Exit 503' : 'Maintenance'"></button>
+              <button type="button" @click="toggleEnvStatus(env, env.status === 'maintenance' ? 'active' : 'maintenance')" class="px-2.5 py-1 text-fg-strong text-xs bg-panel border border-line rounded" :text="env.status === 'maintenance' ? 'Show Site' : 'Maintenance'"></button>
             </div>
           </div>
         </template>
       </div>
 
       <div class="mt-5 pt-4 border-line border-t">
-        <h3 class="mb-2 font-semibold text-fg-strong text-xs tracking-wider uppercase">Connect New Git Project</h3>
+        <h3 class="mb-2 font-semibold text-fg-strong text-xs tracking-wider uppercase">Add a project</h3>
         <div class="grid gap-2 grid-cols-1 sm:grid-cols-2">
-          <input type="text" placeholder="Project name (e.g. Billing API)" :value="projName()" @input="projName.set($event.target.value)" class="px-3 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control" />
-          <input type="text" placeholder="https://github.com/org/repo" :value="projRepo()" @input="projRepo.set($event.target.value)" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
-          <select :value="projFramework()" @change="projFramework.set($event.target.value)" class="px-3 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">
+          <input aria-label="Project name" type="text" placeholder="Project name (e.g. Billing API)" :value="projName()" @input="projName.set($event.target.value)" class="px-3 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          <input aria-label="Repository address" type="text" placeholder="https://github.com/org/repo" :value="projRepo()" @input="projRepo.set($event.target.value)" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          <select aria-label="Framework" :value="projFramework()" @change="projFramework.set($event.target.value)" class="px-3 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">
             <option value="stacks">Stacks (Pantry Bun + STX)</option>
             <option value="laravel">Laravel (Pantry PHP 8.4 + Horizon + Octane)</option>
             <option value="wordpress">WordPress Turbo (Pantry PHP 8.3 + WP-CLI + Redis)</option>
@@ -1011,23 +727,23 @@ onMount(() => {
             <option value="bun">Bun API (Pantry)</option>
             <option value="docker">Dockerfile</option>
           </select>
-          <select :value="projTarget()" @change="projTarget.set($event.target.value)" class="px-3 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">
+          <select aria-label="Where it runs" :value="projTarget()" @change="projTarget.set($event.target.value)" class="px-3 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">
             <option value="vps">BYOC VPS (Forge / rpx)</option>
             <option value="serverless">Serverless Lambda (Vapor)</option>
             <option value="edge">Edge Static / Functions</option>
             <option value="container">Container (ECS / Cloud Run)</option>
           </select>
         </div>
-        <button type="button" @click="handleCreateProject()" :disabled="busy()" class="mt-2.5 px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Import Repository</button>
+        <button type="button" @click="handleCreateProject()" :disabled="busy()" class="mt-2.5 px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Add Project</button>
       </div>
     </div>
 
     <div class="flex flex-col gap-5 lg:col-span-6 p-5 bg-panel border border-line rounded-panel">
       <div>
         <div class="flex flex-wrap gap-2 items-center justify-between mb-3">
-          <h2 class="font-semibold text-fg-strong text-sm">Visual ts-cloud IaC Plan Diff &amp; NAT Gateway Advisor</h2>
+          <h2 class="font-semibold text-fg-strong text-sm">What a setup would cost</h2>
           <div class="flex gap-2 items-center">
-            <select :value="planMode()" @change="planMode.set($event.target.value); handlePlanDiff()" class="px-2 py-1 text-fg-strong text-xs bg-surface border border-line rounded">
+            <select aria-label="Kind of setup" :value="planMode()" @change="planMode.set($event.target.value); handlePlanDiff()" class="px-2 py-1 text-fg-strong text-xs bg-surface border border-line rounded">
               <option value="serverless">Vapor Serverless (AWS)</option>
               <option value="server">BYOC Server (Hetzner)</option>
             </select>
@@ -1052,17 +768,17 @@ onMount(() => {
       </div>
 
       <div class="pt-4 border-line border-t">
-        <h3 class="mb-2 font-semibold text-fg-strong text-sm">Encrypted Secrets Matrix &amp; Deploy Freezes</h3>
+        <h3 class="mb-2 font-semibold text-fg-strong text-sm">Secrets and freezes</h3>
         <div class="grid gap-2 grid-cols-1 sm:grid-cols-4 mb-2">
-          <select :value="secretScope()" @change="secretScope.set($event.target.value)" class="px-2 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded">
+          <select aria-label="Environment of the secret" :value="secretScope()" @change="secretScope.set($event.target.value)" class="px-2 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded">
             <option value="production">production</option>
             <option value="staging">staging</option>
             <option value="preview">preview</option>
             <option value="shared">shared</option>
           </select>
-          <input type="text" placeholder="STRIPE_SECRET_KEY" :value="secretKey()" @input="secretKey.set($event.target.value)" class="px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded" />
-          <input type="password" placeholder="Secret value" :value="secretValue()" @input="secretValue.set($event.target.value)" class="px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded" />
-          <button type="button" @click="handleSaveSecret()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded">Encrypt Secret</button>
+          <input aria-label="Name of the secret" type="text" placeholder="STRIPE_SECRET_KEY" :value="secretKey()" @input="secretKey.set($event.target.value)" class="px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded" />
+          <input aria-label="Secret value" type="password" placeholder="Secret value" :value="secretValue()" @input="secretValue.set($event.target.value)" class="px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded" />
+          <button type="button" @click="handleSaveSecret()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded">Save Secret</button>
         </div>
         <div class="flex flex-wrap gap-1.5 mb-3">
           <template :for="s in secrets()" :key="`${s.scope}:${s.key}`">
@@ -1070,7 +786,7 @@ onMount(() => {
           </template>
         </div>
         <div class="flex gap-2 items-center">
-          <input type="text" placeholder="Deploy freeze reason (e.g. Black Friday launch window)" :value="freezeReason()" @input="freezeReason.set($event.target.value)" class="flex-1 px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded" />
+          <input aria-label="Deploy freeze reason" type="text" placeholder="Deploy freeze reason (e.g. Black Friday launch window)" :value="freezeReason()" @input="freezeReason.set($event.target.value)" class="flex-1 px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded" />
           <button type="button" @click="handleCreateFreeze()" class="px-3 py-1.5 font-semibold text-danger text-xs bg-danger/10 border border-danger/30 rounded">Freeze Prod (24h)</button>
         </div>
         <div class="flex flex-col gap-1.5 mt-2">
@@ -1084,25 +800,19 @@ onMount(() => {
 
         <div class="mt-4 pt-4 border-line border-t">
           <div class="flex items-center justify-between mb-2">
-            <h3 class="font-semibold text-fg-strong text-xs">Bulk .env Importer &amp; Live SSE Stream</h3>
-            <button type="button" @click="streamSelectedDeployLogs()" class="px-2.5 py-1 font-mono text-accent text-xs bg-accent-soft/60 rounded">Stream SSE Logs</button>
+            <h3 class="font-semibold text-fg-strong text-xs">Import a .env file</h3>
           </div>
           <div class="flex gap-2">
-            <textarea rows="2" placeholder="Paste KEY=VALUE lines to encrypt in bulk..." :value="bulkEnvText()" @input="bulkEnvText.set($event.target.value)" class="flex-1 p-2 font-mono text-fg-strong text-xs bg-surface border border-line rounded"></textarea>
+            <textarea aria-label="Paste KEY=VALUE lines to encrypt in bulk" rows="2" placeholder="Paste KEY=VALUE lines to encrypt in bulk..." :value="bulkEnvText()" @input="bulkEnvText.set($event.target.value)" class="flex-1 p-2 font-mono text-fg-strong text-xs bg-surface border border-line rounded"></textarea>
             <button type="button" @click="handleBulkImportEnv()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded">Bulk Import</button>
-          </div>
-          <div :show="sseLines().length > 0" class="overflow-y-auto mt-2 p-2.5 max-h-32 font-mono text-[11px] text-success bg-surface border border-line rounded">
-            <template :for="(ln, idx) in sseLines()" :key="idx">
-              <p :text="ln"></p>
-            </template>
           </div>
         </div>
 
         <div class="mt-4 pt-4 border-line border-t">
           <div class="flex flex-wrap gap-2 items-center justify-between mb-2">
-            <h3 class="font-semibold text-fg-strong text-xs">Edge Rules Dry-Run Tester &amp; Approvals</h3>
+            <h3 class="font-semibold text-fg-strong text-xs">Try an edge rule</h3>
             <div class="flex gap-1.5">
-              <input type="text" :value="edgeTestPath()" @input="edgeTestPath.set($event.target.value)" class="px-2 py-1 w-36 font-mono text-fg-strong text-xs bg-surface border border-line rounded" />
+              <input aria-label="Path to try" type="text" :value="edgeTestPath()" @input="edgeTestPath.set($event.target.value)" class="px-2 py-1 w-36 font-mono text-fg-strong text-xs bg-surface border border-line rounded" />
               <button type="button" @click="handleTestEdgePath()" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-surface border border-line rounded">Test Path</button>
             </div>
           </div>
@@ -1118,7 +828,7 @@ onMount(() => {
               </div>
             </template>
           </div>
-          <p :show="formSubs().length > 0" class="mt-2 font-mono text-[11px] text-fg-muted" :text="`Captured public form submissions: ${formSubs().length}`"></p>
+          <p :show="formSubs().length > 0" class="mt-2 font-mono text-[11px] text-fg-muted" :text="`Form submissions received: ${formSubs().length}`"></p>
         </div>
       </div>
     </div>
@@ -1128,42 +838,35 @@ onMount(() => {
   <div :show="activeTab() === 'manifests'" class="grid gap-6 grid-cols-1 lg:grid-cols-2 ihq-tab-panel">
     <div class="flex flex-col gap-3 p-5 bg-panel border border-line rounded-panel">
       <div class="flex items-center justify-between">
-        <h2 class="font-semibold text-fg-strong text-sm">vapor.yml Reconciler</h2>
-        <button type="button" @click="applyVaporYaml()" class="px-3 py-1 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Reconcile vapor.yml</button>
+        <h2 class="font-semibold text-fg-strong text-sm">vapor.yml</h2>
+        <button type="button" @click="applyVaporYaml()" class="px-3 py-1 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Apply</button>
       </div>
-      <textarea rows="6" :value="vaporYamlInput()" @input="vaporYamlInput.set($event.target.value)" class="p-2.5 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control"></textarea>
-      <pre :show="vaporReconcileOut() !== ''" class="overflow-x-auto p-2.5 max-h-40 font-mono text-[11px] text-success bg-surface border border-line rounded-control" :text="vaporReconcileOut()"></pre>
+      <textarea rows="6" aria-label="Contents of vapor.yml" placeholder="Paste your vapor.yml" :value="vaporYamlInput()" @input="vaporYamlInput.set($event.target.value)" class="p-2.5 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control"></textarea>
+      <pre :show="vaporReconcileOut() !== ''" class="overflow-x-auto p-2.5 max-h-40 font-mono text-[11px] text-fg-strong bg-surface border border-line rounded-control" :text="vaporReconcileOut()"></pre>
     </div>
 
     <div class="flex flex-col gap-3 p-5 bg-panel border border-line rounded-panel">
       <div class="flex flex-wrap gap-2 items-center justify-between">
-        <h2 class="font-semibold text-fg-strong text-sm">Cloud Controls, AI Investigator &amp; Parity Matrix</h2>
-        <div class="flex flex-wrap gap-1.5">
-          <button type="button" @click="runCloudEnvControl('start')" class="px-2 py-1 font-mono text-[11px] text-success bg-success/10 border border-success/30 rounded">Wake</button>
-          <button type="button" @click="runCloudEnvControl('stop')" class="px-2 py-1 font-mono text-[11px] text-fg-strong bg-surface border border-line rounded">Hibernate ($0)</button>
-          <button type="button" @click="runCloudEnvControl('maintenance')" class="px-2 py-1 font-mono text-[11px] text-fg-strong bg-surface border border-line rounded">Maintenance</button>
-          <button type="button" @click="runCloudEnvControl('cache/clear')" class="px-2 py-1 font-mono text-[11px] text-fg-strong bg-surface border border-line rounded">Purge Cache</button>
-        </div>
+        <h2 class="font-semibold text-fg-strong text-sm">Investigate and compare</h2>
       </div>
-      <p :show="cloudControlNotice() !== ''" class="font-mono text-accent text-xs" :text="cloudControlNotice()"></p>
+      </div>
       <div class="flex flex-wrap gap-2">
-        <button type="button" @click="investigateSelectedDeployment()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">AI Root-Cause Diagnose</button>
-        <button type="button" @click="escalateToSupportHq()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Escalate to HQ.support</button>
-        <button type="button" @click="loadParityMatrix()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Compare Env Parity</button>
+        <button type="button" @click="investigateSelectedDeployment()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Find the Cause</button>
+        <button type="button" @click="escalateToSupportHq()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Draft Support Ticket</button>
+        <button type="button" @click="loadParityMatrix()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface border border-line rounded-control">Compare Environments</button>
       </div>
       <div :show="aiIncidentReport() !== null" class="p-3 bg-surface border border-line rounded-control">
-        <p class="font-mono text-accent text-xs uppercase" :text="`${aiIncidentReport()?.category || ''} · ${Math.round((aiIncidentReport()?.confidence || 0) * 100)}% confidence`"></p>
+        <p class="font-mono text-accent text-xs uppercase" :text="aiIncidentReport()?.category || ''"></p>
         <p class="mt-1 text-fg-strong text-xs" :text="aiIncidentReport()?.rootCause || ''"></p>
       </div>
       <div :show="parityMatrix() !== null" class="grid gap-2 grid-cols-1 sm:grid-cols-2">
         <template :for="(col, idx) in (parityMatrix()?.columns || [])" :key="idx">
           <div class="p-2.5 bg-surface border border-line rounded-control">
             <p class="font-semibold text-fg-strong text-xs" :text="`${col.name} (${col.status})`"></p>
-            <p class="font-mono text-[11px] text-fg-muted" :text="`SHA ${col.latestCommitSha} · ${col.secretKeyCount} secrets`"></p>
+            <p class="font-mono text-[11px] text-fg-muted" :text="`${col.latestCommitSha || 'never deployed'} · ${col.secretKeyCount} secrets`"></p>
           </div>
         </template>
       </div>
     </div>
   </div>
-</div>
 @endsection
