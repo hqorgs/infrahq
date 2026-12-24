@@ -30,7 +30,6 @@ import {
   evaluatePreviewBundleBudget,
   generateCycloneDxSbom,
   generateGdprDpaSummary,
-  generateSlsaProvenance,
   lintMigrationSafety,
   scanArtifactsForLeakedSecrets,
   setSovereignEuMode,
@@ -164,9 +163,6 @@ describe('Round 3 Auth, JIT Elevation, Preview Skew, Supply Chain & Edge Platfor
 
     const sbom = generateCycloneDxSbom({ projectName: 'infrahq', version: '1.1.0', dependencies: { stacks: '^0.75.852' } })
     expect(sbom.bomFormat).toBe('CycloneDX')
-    const prov = generateSlsaProvenance({ deploymentId: 'dep-1', repoUrl: 'https://github.com/hqorgs/infrahq', commitSha: 'abc1234', artifactDigestSha256: 'deadbeef' })
-    expect(prov.signature.length).toBeGreaterThan(20)
-
     expect(evaluatePreviewBundleBudget({ currentGzipKb: 160, baselineGzipKb: 120, maxDeltaKb: 25 }).withinBudget).toBe(false)
 
     setSovereignEuMode(true, ownerCtx)

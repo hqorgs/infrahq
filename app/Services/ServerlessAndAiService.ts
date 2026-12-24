@@ -1,6 +1,7 @@
 import type { HqConnectionRecord, HqServiceSlug } from '../Support/state-store'
 import type { AuthContext } from '../Support/team-permissions'
 import complianceConfig from '../../config/compliance'
+import { hasStoredCredential } from './CloudAccountAccess'
 import { encryptString } from '../Support/crypto'
 import {
   getBudgetSettings,
@@ -11,6 +12,7 @@ import {
   listEnvironments,
   listHqConnections,
   listStoredAccounts,
+  listTeamMembers,
   recordAuditLog,
   upsertEnvironment,
   upsertHqConnection,
@@ -340,15 +342,18 @@ export function buildSoc2EvidenceBundle(
   teamId = 'team-default',
 ) {
   const accounts = listStoredAccounts(teamId)
-  const backups = listBackupSnapshots(teamId)
+  // A request nobody acted on is not a backup.
+  const backups = listBackupSnapshots(teamId).filter(b => b.status !== 'simulated')
   const verifiedBackups = backups.filter(b => b.status === 'verified')
+  const members = listTeamMembers(teamId)
+  const owners = members.filter(m => m.role === 'owner').length
   const freezes = listDeployFreezes(teamId)
   const auditLogs = listAuditLogs(teamId, 100)
   const auditChain = verifyAuditLogChain(teamId)
   const hqConnections = listHqConnections(teamId)
 
   return {
-    standard: 'SOC 2 Type II / HIPAA Readiness Evidence Bundle',
+    standard: 'SOC 2 / HIPAA readiness evidence (self-assessed)',
     generatedAt: new Date().toISOString(),
     service: 'InfraHQ',
     teamId,
@@ -356,12 +361,15 @@ export function buildSoc2EvidenceBundle(
     auditChain,
     controls: {
       encryptionAtRest: {
-        status: 'pass',
+        status: accounts.length === 0 ? 'not-applicable' : accounts.every(hasStoredCredential) ? 'pass' : 'warn',
         cipher: 'AES-256-GCM (HKDF-SHA256 key derivation, versioned envelopes)',
-        encryptedAccounts: accounts.length,
+        encryptedAccounts: accounts.filter(hasStoredCredential).length,
       },
       leastPrivilegeRbac: {
-        status: 'pass',
+        // Several members who can all do everything is not least privilege.
+        status: members.length === 0 ? 'not-applicable' : members.length > 1 && owners === members.length ? 'warn' : 'pass',
+        members: members.length,
+        owners,
         readOnlyDefaultAccounts: accounts.filter(a => !a.allowWriteActions).length,
         gatedWriteAccounts: accounts.filter(a => a.allowWriteActions).length,
       },

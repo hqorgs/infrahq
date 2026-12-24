@@ -146,36 +146,6 @@ export function generateCycloneDxSbom(input: {
 }
 
 /**
- * Generates a signed SLSA v1.0 provenance attestation for an immutable build artifact (`#337`).
- */
-export function generateSlsaProvenance(input: {
-  deploymentId: string
-  repoUrl: string
-  commitSha: string
-  artifactDigestSha256: string
-}) {
-  const secret = process.env.APP_KEY || 'infrahq-slsa-dev-signer-012345'
-  const statement = {
-    _type: 'https://in-toto.io/Statement/v1',
-    subject: [{ name: `infrahq-release-${input.deploymentId}.tar.zst`, digest: { sha256: input.artifactDigestSha256 } }],
-    predicateType: 'https://slsa.dev/provenance/v1',
-    predicate: {
-      buildDefinition: {
-        buildType: 'https://infrahq.org/build/sandbox/v1',
-        externalParameters: { repository: input.repoUrl, commitSha: input.commitSha },
-      },
-      runDetails: {
-        builder: { id: 'https://infrahq.org/builders/bun-sandbox/v1' },
-        metadata: { invocationId: input.deploymentId, finishedOn: new Date().toISOString() },
-      },
-    },
-  }
-  const canonical = JSON.stringify(statement)
-  const signature = crypto.createHmac('sha256', secret).update(canonical).digest('base64url')
-  return { statement, signature, algorithm: 'HMAC-SHA256-SLSA-v1' }
-}
-
-/**
  * Evaluates JS/CSS bundle delta on PR previews (`#384`).
  */
 export function evaluatePreviewBundleBudget(input: {

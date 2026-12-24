@@ -3,7 +3,6 @@
  * Supply-Chain Security, Self-Observability Metrics, and SVG Badge Routes.
  * Mounted at `/api` via `app/Routes.ts`.
  */
-import * as crypto from 'node:crypto'
 import { response, route } from '@stacksjs/router'
 import { retryInfraJob } from '../app/Jobs/JobDispatcher'
 import {
@@ -61,7 +60,6 @@ import {
   evaluatePreviewBundleBudget,
   generateCycloneDxSbom,
   generateGdprDpaSummary,
-  generateSlsaProvenance,
   getSovereignSettings,
   lintMigrationSafety,
   scanArtifactsForLeakedSecrets,
@@ -72,6 +70,7 @@ import {
   resolveSkewPinnedDeployment,
   signPreviewUnlockToken,
 } from '../app/Services/PreviewAuthService'
+import { publicStatusPage } from '../app/Services/PublicStatusService'
 import { requestIp } from '../app/Support/client-ip'
 import { activeRealtimeChannelStats } from '../app/Support/realtime-bus'
 import {
@@ -425,26 +424,19 @@ route.post('/security/scan-malware', (request: any) => {
   return response.json({ ok: true, data: scanPayloadWithGuardian(String(body.content || ''), String(body.filename || 'artifact.bin')) })
 })
 
-route.get('/deployments/{id}/sbom', (request: any) => {
+// Only the build knows what went into it, so CI sends its resolved packages.
+route.post('/deployments/{id}/sbom', (request: any) => {
   const g = guard(request, 'deployments.view')
   if (g.denied)
     return g.denied
   const dep = getDeployment(readParam(request, 'id'), g.ctx.teamId)
   if (!dep)
     return response.json({ ok: false, error: 'Deployment not found' }, 404)
-  const sbom = generateCycloneDxSbom({
-    projectName: dep.projectId,
-    version: dep.commitSha,
-    dependencies: { '@stacksjs/stx': '0.2.1030', '@stacksjs/ts-cloud': '0.17.0', stacks: '0.75.852', 'ts-maps': '0.7.3' },
-  })
-  const digest = crypto.createHash('sha256').update(JSON.stringify(sbom)).digest('hex')
-  const provenance = generateSlsaProvenance({
-    deploymentId: dep.id,
-    repoUrl: 'https://github.com/hqorgs/infrahq',
-    commitSha: dep.commitSha,
-    artifactDigestSha256: digest,
-  })
-  return response.json({ ok: true, sbom, provenance })
+  const given = readBody(request).dependencies
+  if (!given || typeof given !== 'object' || Array.isArray(given) || Object.keys(given).length === 0)
+    return response.json({ ok: false, error: 'Send the packages the build resolved as `dependencies`: { "name": "version" }.' }, 422)
+  const dependencies = Object.fromEntries(Object.entries(given).slice(0, 20_000).map(([name, version]) => [name, String(version)]))
+  return response.json({ ok: true, sbom: generateCycloneDxSbom({ projectName: dep.projectId, version: dep.commitSha, dependencies }) })
 })
 
 route.post('/previews/bundle-budget', (request: any) => {
@@ -493,7 +485,7 @@ route.get('/finops/unit-economics', async (request: any) => {
 })
 
 route.get('/provider-status', async () => {
-  const statuses = await fetchCloudProviderStatuses({ liveProbe: false })
+  const statuses = await fetchCloudProviderStatuses()
   return response.json({ ok: true, data: statuses })
 })
 
@@ -838,10 +830,14 @@ route.get('/metrics', (request: any) => {
   return new Response(`${text}\n`, { status: 200, headers: { 'content-type': 'text/plain; version=0.0.4; charset=utf-8' } })
 })
 
+/** A README badge for a project whose status page is public. For any other it says it does not know. */
 route.get('/badge/{slug}', (request: any) => {
-  const slug = readParam(request, 'slug').replace(/[^a-z0-9._-]/gi, '') || 'infrahq'
-  const label = 'InfraHQ'
-  const status = `${slug} · passing`
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="188" height="20" role="img" aria-label="${label}: ${status}"><rect width="62" height="20" rx="3" fill="#18181b"/><rect x="62" width="126" height="20" rx="3" fill="#16a34a"/><g fill="#fff" text-anchor="middle" font-family="ui-monospace,monospace" font-size="11"><text x="31" y="14">${label}</text><text x="125" y="14">${status}</text></g></svg>`
-  return new Response(svg, { status: 200, headers: { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=300' } })
+  const slug = readParam(request, 'slug').replace(/[^a-z0-9._-]/gi, '')
+  const page = publicStatusPage(slug)
+  const state = page?.overallStatus ?? 'unknown'
+  const status = `${slug || 'project'} · ${state}`
+  const color = { operational: '#16a34a', degraded: '#dc2626', unknown: '#71717a' }[state]
+  const width = Math.max(90, status.length * 7 + 14)
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${62 + width}" height="20" role="img" aria-label="InfraHQ: ${status}"><rect width="62" height="20" rx="3" fill="#18181b"/><rect x="62" width="${width}" height="20" rx="3" fill="${color}"/><g fill="#fff" text-anchor="middle" font-family="ui-monospace,monospace" font-size="11"><text x="31" y="14">InfraHQ</text><text x="${62 + width / 2}" y="14">${status}</text></g></svg>`
+  return new Response(svg, { status: 200, headers: { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=60' } })
 })

@@ -219,7 +219,7 @@ export function verifyAuditLogHashChain(teamId: string): {
 export function generateComplianceEvidenceBundle(teamId: string, profile: 'soc2' | 'hipaa' = 'soc2') {
   const auditChain = verifyAuditLogHashChain(teamId)
   const members = listTeamMembers(teamId)
-  const backups = listBackupSnapshots(teamId)
+  const backups = listBackupSnapshots(teamId).filter(b => b.status !== 'simulated')
   const sso = getEnterpriseSsoConfig(teamId)
   const generatedAt = new Date().toISOString()
   const bundle = {
@@ -231,7 +231,7 @@ export function generateComplianceEvidenceBundle(teamId: string, profile: 'soc2'
       encryptionAtRest: { status: 'pass', cipher: 'HKDF-SHA256 + AES-256-GCM' },
       auditLogIntegrity: { status: auditChain.valid ? 'pass' : 'fail', ...auditChain },
       rbacAccessMatrix: { status: 'pass', memberCount: members.length, roles: members.map(m => ({ email: m.email, role: m.role })) },
-      backupVerification: { status: backups.length > 0 ? 'pass' : 'warning', verifiedCount: backups.filter(b => b.status === 'verified').length, totalSnapshots: backups.length },
+      backupVerification: { status: backups.some(b => b.status === 'verified') ? 'pass' : 'warning', verifiedCount: backups.filter(b => b.status === 'verified').length, totalSnapshots: backups.length },
       enterpriseSso: { status: sso?.enforced ? 'pass' : 'advisory', provider: sso?.provider || 'not-configured' },
     },
   }

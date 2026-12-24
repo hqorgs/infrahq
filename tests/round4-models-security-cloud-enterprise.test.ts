@@ -47,7 +47,6 @@ import {
   buildMcpOAuthProtectedResourceMetadata,
   buildMultiFrameworkOscalExport,
   buildScimOffboardingPlan,
-  buildSignedRecoverabilityBadge,
   checkFido2StepUpRequirement,
   computeAgencyMarkupInvoice,
   computeCronNextRuns,
@@ -275,6 +274,5 @@ describe('Round 4 Model Migrations, Security Middleware, Disk Bugs, Cloud Runtim
     expect(computeAgencyMarkupInvoice({ baseCloudCents: 10000, markupPct: 20, retainerCents: 5000 }).clientTotalCents).toBe(17000)
     expect(gradeChaosGameDay({ faultKind: 'kill-worker', recoverySeconds: 15, runbookAutoHealed: true }).grade).toBe('A')
     expect(estimateRegionCarbonFootprint('hel1', 4).greenRecommended).toBe(true)
-    expect(buildSignedRecoverabilityBadge({ teamId: 't1', verifiedAtIso: '2026-12-18T00:00:00Z', rtoSeconds: 18, secret: 'k' }).signature.length).toBe(24)
   })
 })

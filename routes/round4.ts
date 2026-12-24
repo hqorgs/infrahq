@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import type { HqServiceSlug } from '../app/Support/state-store'
 import { secureJsonResponse } from '../app/Middleware/PlatformSecurityMiddleware'
 import { route } from '@stacksjs/router'
+import { mayUseHostCredentials } from '../app/Services/InfraInventoryService'
 import {
   buildUnifiedWarRoomTimeline,
   computeDoraMetrics,
@@ -42,7 +43,6 @@ import {
   buildChatOpsApprovalPayload,
   buildMcpOAuthProtectedResourceMetadata,
   buildMultiFrameworkOscalExport,
-  buildSignedRecoverabilityBadge,
   computeCronNextRuns,
   estimateRegionCarbonFootprint,
   generateGitHubOidcActionYaml,
@@ -478,16 +478,6 @@ route.post('/api/chatops/approval-card', (request: any) => {
   }))
 }).skipCsrf()
 
-route.get('/api/trust/recoverability-badge', (request: any) => {
-  const teamId = readRound4Query(request, 'teamId', 'team-default')
-  return jsonRes(buildSignedRecoverabilityBadge({
-    teamId,
-    verifiedAtIso: new Date().toISOString(),
-    rtoSeconds: 18,
-    secret: process.env.APP_KEY || 'infrahq-dr-badge',
-  }))
-})
-
 // ---------------------------------------------------------------------------
 // Round 6 Reliability, FinOps, Security, DORA, War Room & Collection Export APIs
 // ---------------------------------------------------------------------------
@@ -499,9 +489,11 @@ route.get('/api/clouds/local-status', (request: any) => {
 })
 
 route.post('/api/clouds/local-selection', (request: any) => {
-  const auth = authorizeRequest(request, 'inventory.view')
+  const auth = authorizeRequest(request, 'accounts.manage')
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
+  if (!mayUseHostCredentials(auth.ctx.teamId))
+    return jsonRes({ error: 'This workspace may not use the cloud logins of the server InfraHQ runs on.' }, 403)
   const b = getBody(request)
   const saved = saveLocalCloudSelection(auth.ctx.teamId, {
     awsProfiles: Array.isArray(b.awsProfiles) ? b.awsProfiles : [],

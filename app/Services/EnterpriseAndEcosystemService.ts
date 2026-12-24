@@ -454,19 +454,3 @@ export function estimateRegionCarbonFootprint(region: string, vcpus: number): {
     suggestedGreenRegion: intensity <= 120 ? region : 'hel1',
   }
 }
-
-export function buildSignedRecoverabilityBadge(input: {
-  teamId: string
-  verifiedAtIso: string
-  rtoSeconds: number
-  secret: string
-}): { label: string, rtoSeconds: number, verifiedAtIso: string, signature: string } {
-  const payload = `${input.teamId}|${input.verifiedAtIso}|${input.rtoSeconds}`
-  const signature = createHmac('sha256', input.secret || 'infrahq-dr-badge').update(payload).digest('hex').slice(0, 24)
-  return {
-    label: `Last Verified Restore: RTO ${input.rtoSeconds}s`,
-    rtoSeconds: input.rtoSeconds,
-    verifiedAtIso: input.verifiedAtIso,
-    signature,
-  }
-}
