@@ -187,7 +187,8 @@ route.put('/current-team', (request: any) => {
   const body = readCompatBody(request)
   if (!body.team_id)
     return compatValidationError('team_id', 'The team_id field is required.')
-  return compatJson(switchVaporCurrentTeam(String(body.team_id), g.ctx))
+  const switched = switchVaporCurrentTeam(String(body.team_id), g.ctx)
+  return switched ? compatJson(switched) : compatJson({ message: 'Team not found' }, 404)
 })
 
 route.post('/teams', (request: any) => {
@@ -204,7 +205,8 @@ route.get('/teams/{team}/members', (request: any) => {
   const g = guardCompat(request, 'inventory.view')
   if (g.denied)
     return g.denied
-  return compatJson(listVaporTeamMembers(readCompatParam(request, 'team'), g.ctx))
+  const members = listVaporTeamMembers(readCompatParam(request, 'team'), g.ctx)
+  return members ? compatJson(members) : compatJson({ message: 'Team not found' }, 404)
 })
 
 route.post('/signed-storage-url', (request: any) => {
@@ -216,16 +218,18 @@ route.post('/signed-storage-url', (request: any) => {
 })
 
 route.post('/login', (request: any) => {
-  const g = guardCompat(request, 'inventory.view')
+  const body = readCompatBody(request)
+  // Checking a token the caller already holds needs no rights; minting one does.
+  const g = guardCompat(request, body.token ? 'inventory.view' : 'keys.manage')
   if (g.denied)
     return g.denied
-  const body = readCompatBody(request)
-  return compatJson(vaporLogin({
+  const res = vaporLogin({
     email: body.email ? String(body.email) : undefined,
     token: body.token ? String(body.token) : undefined,
     name: body.name ? String(body.name) : undefined,
-  }, g.ctx))
-})
+  }, g.ctx)
+  return res.ok ? compatJson(res.login) : compatJson({ message: res.error }, res.status)
+}).rateLimit(20, 'minute')
 
 route.get('/owned-teams', (request: any) => {
   const g = guardCompat(request, 'inventory.view')
@@ -475,7 +479,7 @@ route.post('/artifacts/{artifact}/authorize-assets', (request: any) => {
     return g.denied
   const body = readCompatBody(request)
   const assets = Array.isArray(body.assets) ? body.assets : []
-  const authorized = authorizeVaporArtifactAssets(readCompatParam(request, 'artifact'), assets, normalizeBaseHost(request))
+  const authorized = authorizeVaporArtifactAssets(readCompatParam(request, 'artifact'), assets, normalizeBaseHost(request), g.ctx.teamId)
   if (!authorized)
     return compatJson({ message: 'Artifact not found' }, 404)
   return compatJson(authorized)
@@ -485,7 +489,7 @@ route.post('/artifacts/{artifact}/record-received', (request: any) => {
   const g = guardCompat(request, 'deployments.create')
   if (g.denied)
     return g.denied
-  const res = markVaporArtifactReceived(readCompatParam(request, 'artifact'))
+  const res = markVaporArtifactReceived(readCompatParam(request, 'artifact'), g.ctx.teamId)
   if (!res)
     return compatJson({ message: 'Artifact not found' }, 404)
   return compatJson(res)
@@ -545,7 +549,7 @@ route.post('/deployments/{deployment}/rollback', (request: any) => {
   const dep = getDeployment(readCompatParam(request, 'deployment'), g.ctx.teamId)
   if (!dep)
     return compatJson({ message: 'Deployment not found' }, 404)
-  const res = triggerVaporRollback(dep.projectId, 'production', dep.id, g.ctx)
+  const res = triggerVaporRollback(dep.projectId, dep.environmentId, dep.id, g.ctx)
   if (!res.ok)
     return compatJson({ message: res.error }, res.status)
   return compatJson(res.deployment)
@@ -628,14 +632,15 @@ route.post('/databases/{database}/users', (request: any) => {
   if (g.denied)
     return g.denied
   const body = readCompatBody(request)
-  return compatJson(createVaporDatabaseUser(readCompatParam(request, 'database'), String(body.name || body.username || 'vapor_app')), 201)
+  const user = createVaporDatabaseUser(readCompatParam(request, 'database'), String(body.name || body.username || 'vapor_app'), g.ctx.teamId)
+  return user ? compatJson(user, 201) : compatJson({ message: 'Database not found' }, 404)
 })
 
 route.delete('/databases/{database}/users/{user}', (request: any) => {
   const g = guardCompat(request, 'databases.manage')
   if (g.denied)
     return g.denied
-  const ok = deleteVaporDatabaseUser(readCompatParam(request, 'database'), readCompatParam(request, 'user'))
+  const ok = deleteVaporDatabaseUser(readCompatParam(request, 'database'), readCompatParam(request, 'user'), g.ctx.teamId)
   return ok ? compatJson({ deleted: true }) : compatJson({ message: 'Database user not found' }, 404)
 })
 
@@ -643,14 +648,16 @@ route.get('/databases/{database}/backups', (request: any) => {
   const g = guardCompat(request, 'inventory.view')
   if (g.denied)
     return g.denied
-  return compatJson(listVaporDatabaseBackups(readCompatParam(request, 'database'), g.ctx.teamId))
+  const backups = listVaporDatabaseBackups(readCompatParam(request, 'database'), g.ctx.teamId)
+  return backups ? compatJson(backups) : compatJson({ message: 'Database not found' }, 404)
 })
 
 route.post('/databases/{database}/backups', (request: any) => {
   const g = guardCompat(request, 'backups.manage')
   if (g.denied)
     return g.denied
-  return compatJson(createVaporDatabaseBackup(readCompatParam(request, 'database'), g.ctx), 201)
+  const backup = createVaporDatabaseBackup(readCompatParam(request, 'database'), g.ctx)
+  return backup ? compatJson(backup, 201) : compatJson({ message: 'Database not found' }, 404)
 })
 
 route.get('/teams/{team}/caches', (request: any) => {
@@ -801,7 +808,7 @@ route.put('/artifacts/{artifact}/upload', async (request: any) => {
       bytes = new TextEncoder().encode(request.rawBody)
   }
   catch {}
-  const res = receiveVaporArtifactUpload(readCompatParam(request, 'artifact'), bytes)
+  const res = receiveVaporArtifactUpload(readCompatParam(request, 'artifact'), bytes, g.ctx.teamId)
   if (!res)
     return compatJson({ message: 'Artifact not found' }, 404)
   return compatJson(res)
@@ -819,7 +826,7 @@ route.put('/artifacts/{artifact}/assets/{path}', async (request: any) => {
       bytes = new TextEncoder().encode(request.rawBody)
   }
   catch {}
-  const res = receiveVaporArtifactUpload(readCompatParam(request, 'artifact'), bytes, readCompatParam(request, 'path'))
+  const res = receiveVaporArtifactUpload(readCompatParam(request, 'artifact'), bytes, g.ctx.teamId, readCompatParam(request, 'path'))
   if (!res)
     return compatJson({ message: 'Artifact not found' }, 404)
   return compatJson(res)

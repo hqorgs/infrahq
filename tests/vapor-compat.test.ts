@@ -80,7 +80,10 @@ const CTX: AuthContext = {
   teamId: 'team-vapor-compat',
   actorEmail: 'vapor@infrahq.org',
   role: 'owner',
-  source: 'session',
+  authenticated: true,
+  userId: 'user-vapor-compat',
+  authMethod: 'session',
+  scopes: ['*'],
 }
 
 describe('Laravel Vapor CLI & SDK Compatibility Layer (/api/vapor)', () => {
@@ -101,7 +104,10 @@ describe('Laravel Vapor CLI & SDK Compatibility Layer (/api/vapor)', () => {
   })
 
   test('supports vapor login, owned-teams, cloud providers, and vapor init with Pantry vapor.yml', () => {
-    const login = vaporLogin({ email: 'dev@acme.test', name: 'Vapor CLI Test' }, CTX)
+    const signedIn = vaporLogin({ email: 'dev@acme.test', name: 'Vapor CLI Test' }, CTX)
+    if (!signedIn.ok)
+      throw new Error(signedIn.error)
+    const login = signedIn.login
     expect(login.token_type).toBe('Bearer')
     expect(login.access_token).toMatch(/^ihq_vapor_/)
     expect(login.user.email).toBe('dev@acme.test')
@@ -140,9 +146,9 @@ describe('Laravel Vapor CLI & SDK Compatibility Layer (/api/vapor)', () => {
     // 4-step Vapor artifact upload + deploy
     const art = createVaporArtifact(project.id, 'production', { commit: 'a1b2c3d', commit_message: 'Ship checkout v3' }, 'https://infrahq.org', CTX)
     expect(art?.url).toContain('/api/vapor/artifacts/')
-    const assets = authorizeVaporArtifactAssets(art!.id, [{ path: 'build/app.js', hash: 'h1' }], 'https://infrahq.org')
+    const assets = authorizeVaporArtifactAssets(art!.id, [{ path: 'build/app.js', hash: 'h1' }], 'https://infrahq.org', CTX.teamId)
     expect(assets?.length).toBe(1)
-    expect(markVaporArtifactReceived(art!.id)?.received).toBe(true)
+    expect(markVaporArtifactReceived(art!.id, CTX.teamId)?.received).toBe(true)
 
     const dep1 = triggerVaporDeployment(project.id, 'production', { artifact_id: art!.id }, CTX)
     expect(dep1.ok).toBe(true)
@@ -191,13 +197,13 @@ describe('Laravel Vapor CLI & SDK Compatibility Layer (/api/vapor)', () => {
     expect(db.engine).toBe('postgres')
     expect(listVaporDatabases(CTX.teamId).some(d => d.id === db.id)).toBe(true)
 
-    const user = createVaporDatabaseUser(db.id, 'app_writer')
-    expect(user.password).toMatch(/^vdb_/)
-    expect(deleteVaporDatabaseUser(db.id, user.id)).toBe(true)
+    const user = createVaporDatabaseUser(db.id, 'app_writer', CTX.teamId)
+    expect(user?.password).toMatch(/^vdb_/)
+    expect(deleteVaporDatabaseUser(db.id, user!.id, CTX.teamId)).toBe(true)
 
     const bak = createVaporDatabaseBackup(db.id, CTX)
-    expect(bak.status).toBe('verified')
-    expect(listVaporDatabaseBackups(db.id, CTX.teamId).length).toBeGreaterThanOrEqual(1)
+    expect(bak?.status).toBe('verified')
+    expect(listVaporDatabaseBackups(db.id, CTX.teamId)?.length).toBeGreaterThanOrEqual(1)
 
     const cache = createVaporCache({ name: 'sessions-valkey', scale: 'cache.t4g.small' }, CTX)
     expect(cache.engine).toBe('valkey')
@@ -226,8 +232,8 @@ describe('Laravel Vapor CLI & SDK Compatibility Layer (/api/vapor)', () => {
     const user = getVaporAuthenticatedUser(CTX)
     expect(user.email).toBe('vapor@infrahq.org')
     const team = createVaporTeam('Vapor Platform Team', CTX)
-    expect(switchVaporCurrentTeam(team.id, CTX).switched).toBe(true)
-    expect(listVaporTeamMembers(CTX.teamId, CTX).length).toBeGreaterThanOrEqual(1)
+    expect(switchVaporCurrentTeam(team.id, CTX)?.switched).toBe(true)
+    expect(listVaporTeamMembers(CTX.teamId, CTX)?.length).toBeGreaterThanOrEqual(1)
 
     const { project } = createVaporProject({ name: 'Deep Vapor App', region: 'us-east-1' }, CTX)
     const signed = createVaporSignedStorageUrl({ content_type: 'image/png', visibility: 'public-read' }, 'https://infrahq.org', CTX)
@@ -235,7 +241,7 @@ describe('Laravel Vapor CLI & SDK Compatibility Layer (/api/vapor)', () => {
     expect(signed.headers['x-amz-acl']).toBe('public-read')
 
     const art = createVaporArtifact(project.id, 'production', { commit: 'deadbeef' }, 'https://infrahq.org', CTX)!
-    const upl = receiveVaporArtifactUpload(art.id, new TextEncoder().encode('zip-bytes'))
+    const upl = receiveVaporArtifactUpload(art.id, new TextEncoder().encode('zip-bytes'), CTX.teamId)
     expect(upl?.received).toBe(true)
     expect(upl?.sha256.length).toBe(64)
 

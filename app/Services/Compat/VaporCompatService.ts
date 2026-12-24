@@ -6,18 +6,19 @@
  * networks, databases, DB users, backups, caches, balancers, DNS zones/records, TLS certs,
  * maintenance mode, metrics, and logs) directly onto InfraHQ's real persistent engines.
  */
-import { createHash, createHmac } from 'node:crypto'
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import type { AuthContext } from '../../Support/team-permissions'
-import { generateId, generateOpaqueToken, generateShortSha, hashApiToken } from '../../Support/crypto'
+import { generateId, generateOpaqueToken, generateShortSha } from '../../Support/crypto'
 import { signCompatWebhookPayload } from './CompatHttp'
 import { PersistentCompatStore } from './CompatStore'
+import { canSeeTeam, teamsVisibleTo } from './CompatTeams'
+import { isLiveTeamToken, mintInheritedToken } from './CompatTokens'
 import {
   createTeamRecord,
   deleteEnvironment,
   getDeployment,
   getEnvironment,
   getProject,
-  insertApiToken,
   listBackupSnapshots,
   listDeployments,
   listEnvironments,
@@ -26,7 +27,6 @@ import {
   listProjects,
   listStoredAccounts,
   listTeamMembers,
-  listTeams,
   recordAuditLog,
   updateDeploymentStatus,
   upsertEnvironment,
@@ -277,32 +277,35 @@ export function formatVaporDeployment(dep: ReturnType<typeof listDeployments>[nu
 
 export function vaporLogin(input: { email?: string, token?: string, name?: string }, ctx: AuthContext) {
   const email = (input.email || ctx.actorEmail || 'ops@infrahq.org').trim()
-  const rawToken = input.token?.trim() || generateOpaqueToken('ihq_vapor')
-  if (!input.token) {
-    insertApiToken({
-      id: generateId('tok'),
-      teamId: ctx.teamId,
-      label: input.name?.trim() || 'Laravel Vapor CLI',
-      tokenHash: hashApiToken(rawToken),
-      role: ctx.role,
-      scopes: ['*'],
-      createdAt: new Date().toISOString(),
-    })
+  const given = input.token?.trim()
+  let accessToken = given ?? ''
+  if (given) {
+    if (!isLiveTeamToken(given, ctx.teamId))
+      return { ok: false as const, status: 401, error: 'That API token is not valid for this team.' }
+  }
+  else {
+    const minted = mintInheritedToken(ctx, { label: input.name?.trim() || 'Laravel Vapor CLI', prefix: 'ihq_vapor', via: 'vapor.login' })
+    if (!minted.ok)
+      return minted
+    accessToken = minted.token
   }
   return {
-    access_token: rawToken,
-    token_type: 'Bearer',
-    user: {
-      id: ctx.userId,
-      name: email.split('@')[0] || 'Operator',
-      email,
-      current_team_id: ctx.teamId,
+    ok: true as const,
+    login: {
+      access_token: accessToken,
+      token_type: 'Bearer',
+      user: {
+        id: ctx.userId,
+        name: email.split('@')[0] || 'Operator',
+        email,
+        current_team_id: ctx.teamId,
+      },
     },
   }
 }
 
 export function listVaporTeams(ctx: AuthContext) {
-  const teams = listTeams()
+  const teams = teamsVisibleTo(ctx)
   if (teams.length === 0) {
     return [{
       id: ctx.teamId,
@@ -555,8 +558,14 @@ export function createVaporArtifact(
   }
 }
 
-export function authorizeVaporArtifactAssets(artifactId: string, assets: Array<{ path: string, hash?: string }>, baseHost: string) {
-  const art = artifactsStore.get(artifactId)
+/** An artifact, if it belongs to the team asking. */
+function teamArtifact(artifactId: string, teamId: string): VaporArtifactRecord | undefined {
+  const artifact = artifactsStore.get(artifactId)
+  return artifact?.teamId === teamId ? artifact : undefined
+}
+
+export function authorizeVaporArtifactAssets(artifactId: string, assets: Array<{ path: string, hash?: string }>, baseHost: string, teamId: string) {
+  const art = teamArtifact(artifactId, teamId)
   if (!art)
     return null
   art.assetsAuthorized += assets.length
@@ -569,8 +578,8 @@ export function authorizeVaporArtifactAssets(artifactId: string, assets: Array<{
   }))
 }
 
-export function markVaporArtifactReceived(artifactId: string) {
-  const art = artifactsStore.get(artifactId)
+export function markVaporArtifactReceived(artifactId: string, teamId: string) {
+  const art = teamArtifact(artifactId, teamId)
   if (!art)
     return null
   art.received = true
@@ -587,12 +596,14 @@ export function triggerVaporDeployment(
   const project = resolveVaporProject(projectId, ctx.teamId)
   if (!project)
     return { ok: false as const, status: 404, error: `Project not found: ${projectId}` }
+  const artifact = input.artifact_id ? teamArtifact(input.artifact_id, ctx.teamId) : undefined
+  if (input.artifact_id && artifact?.projectId !== project.id)
+    return { ok: false as const, status: 404, error: `Artifact not found: ${input.artifact_id}` }
   let env = resolveVaporEnvironment(project.id, environment, ctx.teamId)
   if (!env) {
     createVaporEnvironment(project.id, environment, ctx)
     env = resolveVaporEnvironment(project.id, environment, ctx.teamId)
   }
-  const artifact = input.artifact_id ? artifactsStore.get(input.artifact_id) : undefined
   const res = triggerDeployment({
     projectId: project.id,
     environmentId: env?.id,
@@ -617,12 +628,31 @@ export function triggerVaporRollback(
   const project = resolveVaporProject(projectId, ctx.teamId)
   if (!project)
     return { ok: false as const, status: 404, error: `Project not found: ${projectId}` }
-  const targetId = deploymentId
-    || listDeployments(ctx.teamId, project.id)[1]?.id
-    || listDeployments(ctx.teamId, project.id)[0]?.id
-  if (!targetId)
-    return { ok: false as const, status: 404, error: `No prior deployment available to roll back in ${environment}` }
-  const rolled = rollbackDeployment(targetId, ctx, `Vapor CLI rollback (${environment})`)
+  const env = resolveVaporEnvironment(project.id, environment, ctx.teamId)
+  if (!env)
+    return { ok: false as const, status: 404, error: `Environment not found: ${environment}` }
+
+  let target: ReturnType<typeof getDeployment> | undefined
+  if (deploymentId) {
+    target = getDeployment(deploymentId, ctx.teamId)
+    if (!target || target.projectId !== project.id)
+      return { ok: false as const, status: 404, error: `Deployment not found: ${deploymentId}` }
+    if (target.environmentId !== env.id)
+      return { ok: false as const, status: 422, error: `Deployment ${deploymentId} does not belong to the ${env.name} environment.` }
+    if (target.status !== 'live' && target.status !== 'rolled_back')
+      return { ok: false as const, status: 422, error: `Deployment ${deploymentId} never went live, so it cannot be restored.` }
+  }
+  else {
+    // Newest first. A rollback is itself a deployment, so the build it
+    // restored shares its commit and is not something to go back to again.
+    const released = listDeployments(ctx.teamId, project.id, 200).filter(d => d.environmentId === env.id && d.status === 'live')
+    const active = released.find(d => d.id === env.activeDeploymentId) ?? released[0]
+    const earlier = released.filter(d => d.id !== active?.id)
+    target = earlier.find(d => d.commitSha !== active?.commitSha) ?? earlier[0]
+  }
+  if (!target)
+    return { ok: false as const, status: 404, error: `No prior deployment available to roll back in ${env.name}` }
+  const rolled = rollbackDeployment(target.id, ctx, `Vapor CLI rollback (${env.name})`)
   if (!rolled.ok)
     return { ok: false as const, status: 404, error: rolled.error }
   return { ok: true as const, deployment: formatVaporDeployment(rolled.rollback) }
@@ -754,7 +784,15 @@ export function createVaporDatabase(input: { name: string, type?: string, storag
   }
 }
 
-export function createVaporDatabaseUser(databaseId: string, username: string) {
+/** A managed database of this team, by id or name. */
+function teamDatabase(databaseId: string, teamId: string) {
+  return listManagedDatabases(teamId).find(d => d.id === databaseId || d.name === databaseId)
+}
+
+export function createVaporDatabaseUser(databaseIdOrName: string, username: string, teamId: string) {
+  const databaseId = teamDatabase(databaseIdOrName, teamId)?.id
+  if (!databaseId)
+    return null
   const existing = dbUsersStore.get(databaseId) || []
   const user: VaporDatabaseUserRecord = {
     id: generateId('dbu'),
@@ -766,7 +804,10 @@ export function createVaporDatabaseUser(databaseId: string, username: string) {
   return { ...user, password: generateOpaqueToken('vdb') }
 }
 
-export function deleteVaporDatabaseUser(databaseId: string, usernameOrId: string): boolean {
+export function deleteVaporDatabaseUser(databaseIdOrName: string, usernameOrId: string, teamId: string): boolean {
+  const databaseId = teamDatabase(databaseIdOrName, teamId)?.id
+  if (!databaseId)
+    return false
   const existing = dbUsersStore.get(databaseId) || []
   const filtered = existing.filter(u => u.id !== usernameOrId && u.username !== usernameOrId)
   if (filtered.length === existing.length)
@@ -776,14 +817,18 @@ export function deleteVaporDatabaseUser(databaseId: string, usernameOrId: string
 }
 
 export function listVaporDatabaseBackups(databaseId: string, teamId: string) {
-  return listBackupSnapshots(teamId).filter(b => b.targetId === databaseId)
+  const db = teamDatabase(databaseId, teamId)
+  return db ? listBackupSnapshots(teamId).filter(b => b.targetId === db.id) : null
 }
 
 export function createVaporDatabaseBackup(databaseId: string, ctx: AuthContext) {
+  const db = teamDatabase(databaseId, ctx.teamId)
+  if (!db)
+    return null
   return runEncryptedBackup({
     targetType: 'database',
-    targetId: databaseId,
-    targetName: databaseId,
+    targetId: db.id,
+    targetName: db.name,
     destination: 'r2',
     verifyRestore: true,
   }, ctx)
@@ -977,7 +1022,9 @@ const deploymentHookLogs = new PersistentCompatStore<string[]>('vapor:hook_logs'
 const dbScaleState = new PersistentCompatStore<{ scale: string, version: string, restoredAt?: string }>('vapor:db_scale')
 
 export function getVaporAuthenticatedUser(ctx: AuthContext) {
-  const activeTeamId = currentTeamByUser.get(ctx.userId) || ctx.teamId
+  // Checked on the way out as well: a membership can end after the switch.
+  const chosen = currentTeamByUser.get(ctx.userId)
+  const activeTeamId = chosen && canSeeTeam(chosen, ctx) ? chosen : ctx.teamId
   return {
     id: ctx.userId,
     name: ctx.actorEmail.split('@')[0] || 'Operator',
@@ -988,6 +1035,8 @@ export function getVaporAuthenticatedUser(ctx: AuthContext) {
 }
 
 export function switchVaporCurrentTeam(teamId: string, ctx: AuthContext) {
+  if (!canSeeTeam(teamId, ctx))
+    return null
   currentTeamByUser.set(ctx.userId, teamId)
   return { current_team_id: teamId, switched: true }
 }
@@ -1012,6 +1061,8 @@ export function createVaporTeam(name: string, ctx: AuthContext) {
 }
 
 export function listVaporTeamMembers(teamId: string, ctx: AuthContext) {
+  if (!canSeeTeam(teamId, ctx))
+    return null
   const members = listTeamMembers(teamId)
   if (members.length === 0) {
     return [{ id: ctx.userId, email: ctx.actorEmail, role: ctx.role, status: 'active' }]
@@ -1024,8 +1075,8 @@ export function listVaporTeamMembers(teamId: string, ctx: AuthContext) {
   }))
 }
 
-export function receiveVaporArtifactUpload(artifactId: string, payloadBytes: Uint8Array, assetPath?: string) {
-  const art = artifactsStore.get(artifactId)
+export function receiveVaporArtifactUpload(artifactId: string, payloadBytes: Uint8Array, teamId: string, assetPath?: string) {
+  const art = teamArtifact(artifactId, teamId)
   if (!art)
     return null
   const sha256 = createHash('sha256').update(payloadBytes).digest('hex')
@@ -1413,13 +1464,20 @@ export function getVaporQueueMetrics(projectId: string, environment: string, tea
 /**
  * Real `laravel/vapor-core` signed storage upload & download receivers (#880).
  */
+/** A URL without its signature is not a signed URL. */
+function signatureMatches(given: string, expected: string): boolean {
+  const a = Buffer.from(given)
+  const b = Buffer.from(expected)
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
 export function storeVaporSignedStorageUpload(token: string, signature: string, bytes: Uint8Array, contentType?: string) {
   const rec = signedStorageTokens.get(token)
   if (!rec)
     return { ok: false as const, status: 404, error: 'Signed storage token not found' }
   if (Date.now() > rec.expiresAt)
     return { ok: false as const, status: 403, error: 'Signed storage URL has expired' }
-  if (signature && signature !== rec.signature)
+  if (!signatureMatches(signature, rec.signature))
     return { ok: false as const, status: 403, error: 'Invalid signed storage URL signature' }
   const sha256 = createHash('sha256').update(bytes).digest('hex')
   const updated = {
@@ -1445,7 +1503,7 @@ export function getVaporSignedStorageUpload(token: string, signature: string) {
   const rec = signedStorageTokens.get(token)
   if (!rec)
     return { ok: false as const, status: 404, error: 'Signed storage object not found' }
-  if (signature && signature !== rec.signature)
+  if (!signatureMatches(signature, rec.signature))
     return { ok: false as const, status: 403, error: 'Invalid signed storage URL signature' }
   return {
     ok: true as const,
