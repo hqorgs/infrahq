@@ -2,7 +2,7 @@ import { Database } from 'bun:sqlite'
 import { applyGeneratedModelMigrations } from './model-schema-runner'
 import { mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import { computeAuditEntryHash, decryptString, encryptString, generateId, hashApiToken, rotateSecretEnvelope } from './crypto'
+import { computeAuditEntryHash, decryptSecretJson, decryptString, encryptString, generateId, hashApiToken, rotateSecretEnvelope } from './crypto'
 import { isDemoDataEnabled } from './demo-mode'
 import { isRetiredDemoToken, retireDemoOwner, seedDemoWorkspace } from './demo-workspace'
 
@@ -2346,68 +2346,76 @@ export function listBackgroundJobs(teamId = 'team-default', limit = 50): Backgro
 }
 
 /**
- * Re-encrypts every v1/v2 encrypted envelope across cloud_accounts, env_secrets,
- * webhook_channels, and hq_connections in a single atomic transaction.
+ * Re-encrypts everything stored under the old key.
+ *
+ * It looks through every text column of every table for envelopes rather than
+ * keeping a list of places, so a new kind of secret cannot be forgotten. If
+ * neither key opens a value, nothing changes unless `force` says to leave it.
  */
-export function rotateAllEncryptedEnvelopes(oldSecret: string, newSecret: string, newKid = 'k2'): {
-  rotated: { accounts: number, secrets: number, webhooks: number, hqConnections: number }
-  skipped: number
-} {
-  const db = getDb()
-  const counts = { accounts: 0, secrets: 0, webhooks: 0, hqConnections: 0 }
-  let skipped = 0
+export function rotateAllEncryptedEnvelopes(oldSecret: string, newSecret: string, newKid = 'k2', force = false): KeyRotation {
+/** An encrypted envelope, wherever it is: a column of its own or a value inside stored JSON. */
+const ENVELOPE = /\bv(?:1|2\.[\w-]+)\.[\w-]{16}\.[\w-]{22}\.[\w-]+/g
 
-  const tryRotate = (val: string | null | undefined): string | null => {
-    if (!val || (!val.startsWith('v1.') && !val.startsWith('v2.'))) {
-      skipped++
-      return null
+export interface KeyRotation {
+  /** Whether the new values were kept. */
+  ok: boolean
+  /** Re-encrypted values, by the table they are in. */
+  rotated: Record<string, number>
+  /** Values that were under the new key before this ran. */
+  alreadyRotated: number
+  /** Values neither key opens, by table and column. */
+  unreadable: Record<string, number>
+}
+
+  const db = getDb()
+  const result: KeyRotation = { ok: true, rotated: {}, alreadyRotated: 0, unreadable: {} }
+
+  const rotateIn = (text: string, table: string, column: string) => text.replace(ENVELOPE, (envelope) => {
+    try {
+      const next = rotateSecretEnvelope(envelope, oldSecret, newSecret, newKid)
+      result.rotated[table] = (result.rotated[table] ?? 0) + 1
+      return next
     }
     try {
-      return rotateSecretEnvelope(val, oldSecret, newSecret, newKid)
+      decryptSecretJson(envelope, newSecret)
+      result.alreadyRotated++
     }
     catch {
-      skipped++
-      return null
+      const place = `${table}.${column}`
+      result.unreadable[place] = (result.unreadable[place] ?? 0) + 1
     }
-  }
-
-  const txn = db.transaction(() => {
-    for (const row of db.query('SELECT id, encrypted_creds FROM cloud_accounts').all() as any[]) {
-      const next = tryRotate(row.encrypted_creds)
-      if (next) {
-        db.prepare('UPDATE cloud_accounts SET encrypted_creds = ? WHERE id = ?').run(next, row.id)
-        counts.accounts++
-      }
-    }
-    for (const row of db.query('SELECT id, value_encrypted FROM env_secrets').all() as any[]) {
-      const next = tryRotate(row.value_encrypted)
-      if (next) {
-        db.prepare('UPDATE env_secrets SET value_encrypted = ? WHERE id = ?').run(next, row.id)
-        counts.secrets++
-      }
-    }
-    for (const row of db.query('SELECT id, url_encrypted, signing_secret_encrypted FROM webhook_channels').all() as any[]) {
-      const nextUrl = tryRotate(row.url_encrypted)
-      const nextSig = tryRotate(row.signing_secret_encrypted)
-      if (nextUrl || nextSig) {
-        db.prepare('UPDATE webhook_channels SET url_encrypted = COALESCE(?, url_encrypted), signing_secret_encrypted = COALESCE(?, signing_secret_encrypted) WHERE id = ?')
-          .run(nextUrl, nextSig, row.id)
-        counts.webhooks++
-      }
-    }
-    for (const row of db.query('SELECT id, key_encrypted, read_key_encrypted FROM hq_connections').all() as any[]) {
-      const nextKey = tryRotate(row.key_encrypted)
-      const nextRead = tryRotate(row.read_key_encrypted)
-      if (nextKey || nextRead) {
-        db.prepare('UPDATE hq_connections SET key_encrypted = COALESCE(?, key_encrypted), read_key_encrypted = COALESCE(?, read_key_encrypted) WHERE id = ?')
-          .run(nextKey, nextRead, row.id)
-        counts.hqConnections++
-      }
-    }
+    return envelope
   })
-  txn()
+    catch {}
 
-  return { rotated: counts, skipped }
+  // One statement at a time inside one immediate transaction, so a running
+  // server cannot store a value under the old key halfway through.
+  db.run('BEGIN IMMEDIATE')
+  try {
+    // The audit log is hashed as it stands and never holds a secret.
+    const tables = db.query('SELECT name FROM sqlite_master WHERE type = \'table\' AND name NOT LIKE \'sqlite_%\' AND name <> \'audit_logs\'').all() as Array<{ name: string }>
+    for (const { name: table } of tables) {
+      const columns = (db.query(`PRAGMA table_info("${table}")`).all() as Array<{ name: string, type: string }>).filter(c => /TEXT|CHAR|CLOB|JSON|^$/i.test(c.type))
+      for (const { name: column } of columns) {
+        const rows = db.query(`SELECT rowid AS row, "${column}" AS value FROM "${table}" WHERE "${column}" LIKE '%v1.%' OR "${column}" LIKE '%v2.%'`).all() as Array<{ row: number, value: unknown }>
+        const update = db.prepare(`UPDATE "${table}" SET "${column}" = ? WHERE rowid = ?`)
+        for (const { row, value } of rows) {
+          if (typeof value !== 'string')
+            continue
+          const next = rotateIn(value, table, column)
+          if (next !== value)
+            update.run(next, row)
+        }
+      }
+    }
+    result.ok = force || Object.keys(result.unreadable).length === 0
+    db.run(result.ok ? 'COMMIT' : 'ROLLBACK')
+  }
+  catch (error) {
+    db.run('ROLLBACK')
+    throw error
+  }
+  return result.ok ? result : { ...result, rotated: {} }
 }
 
 

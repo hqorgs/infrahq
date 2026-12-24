@@ -3,11 +3,12 @@ import { rotateAllEncryptedEnvelopes } from '../Support/state-store'
 
 export default defineCommand({
   name: 'infra:rotate-key',
-  description: 'Re-encrypt all AES-256-GCM credential envelopes (cloud accounts, secrets, webhooks, HQ keys) under a new APP_KEY / key ID',
+  description: 'Re-encrypt every stored secret under a new APP_KEY / key ID',
   options: {
     '--old-key <key>': 'Previous APP_KEY secret material (defaults to first entry in APP_PREVIOUS_KEYS)',
     '--new-key <key>': 'New APP_KEY secret material (defaults to current APP_KEY)',
     '--kid <id>': 'Target HKDF key ID (default: k2)',
+    '--force': 'Rotate what can be read even if some values open with neither key',
   },
   async handle(options: Record<string, any>) {
     const oldKey = String(options.oldKey || (process.env.APP_PREVIOUS_KEYS || '').split(',')[0] || '').trim()
@@ -16,10 +17,15 @@ export default defineCommand({
 
     if (oldKey.length < 16 || newKey.length < 16) {
       console.error('Error: Both --old-key and --new-key must be at least 16 characters.')
+      process.exitCode = 1
       return
     }
 
-    const result = rotateAllEncryptedEnvelopes(oldKey, newKey, kid)
-    console.log(JSON.stringify({ ok: true, kid, ...result }, null, 2))
+    const result = rotateAllEncryptedEnvelopes(oldKey, newKey, kid, Boolean(options.force))
+    console.log(JSON.stringify({ kid, ...result }, null, 2))
+    if (!result.ok) {
+      console.error('Nothing was changed: neither key opens the values listed as unreadable. Check --old-key, or pass --force to leave those as they are.')
+      process.exitCode = 1
+    }
   },
 })

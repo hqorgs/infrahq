@@ -52,11 +52,15 @@ async function main() {
     const srv = provisionServer({ name: 'dr-node-1', provider: 'hetzner', region: 'fsn1' }, ctx)
     const { project } = createProject({ name: 'DR Web App', repoUrl: 'https://github.com/hqorgs/dr-app' }, ctx)
     setProjectSecret(project.id, 'production', 'DATABASE_URL', 'postgres://dr:secret@10.99.0.2/app', ctx)
-    const dep = triggerDeployment({ projectId: project.id, commitSha: 'dr001122' }, ctx)
+    const dep = triggerDeployment({ projectId: project.id, commitSha: 'd4001122' }, ctx)
     if (!dep.ok)
       throw new Error(`DR drill deploy failed: ${dep.error}`)
 
     const rotation = rotateAllEncryptedEnvelopes(oldKey, newKey, 'k2')
+    if (!rotation.ok || !rotation.rotated.cloud_accounts || !rotation.rotated.env_secrets || !rotation.rotated.env_secret_versions)
+      throw new Error(`Key rotation left values behind: ${JSON.stringify(rotation)}`)
+    if (rotateAllEncryptedEnvelopes(newKey, newKey, 'k2').ok !== true)
+      throw new Error('Some values do not open with the new key')
     const rotatedSecrets = listEnvSecrets(project.id, 'team-dr', 'production')
     const decrypted = decryptString(rotatedSecrets[0]!.valueEncrypted, newKey)
     if (decrypted !== 'postgres://dr:secret@10.99.0.2/app') {

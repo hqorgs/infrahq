@@ -237,8 +237,9 @@ describe('Round 2 P0 Security & Auth Hardening', () => {
     setProjectSecret('proj-rot', 'production', 'STRIPE_KEY', 'sk_live_secret_value', { ...ownerCtx, teamId: 'team-rot' })
 
     const res = rotateAllEncryptedEnvelopes(oldKey, newKey, 'k2')
-    expect(res.rotated.accounts).toBeGreaterThanOrEqual(1)
-    expect(res.rotated.secrets).toBeGreaterThanOrEqual(1)
+    expect(res.ok).toBe(true)
+    expect(res.rotated.cloud_accounts).toBeGreaterThanOrEqual(1)
+    expect(res.rotated.env_secrets).toBeGreaterThanOrEqual(1)
 
     const rawDb = new Database(dbPath)
     const row = rawDb.query('SELECT value_encrypted FROM env_secrets WHERE project_id = ?').get('proj-rot') as { value_encrypted: string }
