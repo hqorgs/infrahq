@@ -334,15 +334,19 @@ export function buildAwsS3PresignedUrl(input: {
   bucket: string
   key: string
   region: string
-  method?: 'GET' | 'PUT'
+  /** Of storage that is not Amazon's. The bucket then comes first in the path. */
+  endpoint?: string
+  method?: 'GET' | 'PUT' | 'DELETE'
   expiresSec?: number
   keys: AwsKeys
   query?: Record<string, string>
 }): { url: string, expiresSec: number } {
   const expiresSec = Math.max(60, Math.min(86_400, Math.round(input.expiresSec || 900)))
   const { accessKeyId, secretAccessKey, sessionToken } = input.keys
-  const host = `${input.bucket}.s3.${input.region}.amazonaws.com`
-  const encodedKey = input.key.replace(/^\/+/, '').split('/').map(awsEncode).join('/')
+  const base = new URL(input.endpoint || `https://${input.bucket}.s3.${input.region}.amazonaws.com`)
+  const host = base.host
+  const encodedKey = [...(input.endpoint ? [input.bucket] : []), ...input.key.replace(/^\/+/, '').split('/')].map(awsEncode).join('/')
+  const path = `${base.pathname.replace(/\/+$/, '')}/${encodedKey}`
   const now = new Date()
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '')
   const dateStamp = amzDate.slice(0, 8)
@@ -358,7 +362,7 @@ export function buildAwsS3PresignedUrl(input: {
   }).map(([name, value]) => `${awsEncode(name)}=${awsEncode(value)}`).sort().join('&')
   const canonicalRequest = [
     (input.method || 'PUT').toUpperCase(),
-    `/${encodedKey}`,
+    path,
     signedQuery,
     `host:${host}\n`,
     'host',
@@ -376,7 +380,7 @@ export function buildAwsS3PresignedUrl(input: {
   const kSigning = createHmac('sha256', kService).update('aws4_request').digest()
   const signature = createHmac('sha256', kSigning).update(stringToSign).digest('hex')
   return {
-    url: `https://${host}/${encodedKey}?${signedQuery}&X-Amz-Signature=${signature}`,
+    url: `${base.protocol}//${host}${path}?${signedQuery}&X-Amz-Signature=${signature}`,
     expiresSec,
   }
 }
