@@ -8,6 +8,7 @@ import {
   hqSwitcherApps,
   settingsNavItem,
 } from '../../../resources/data/site'
+import { fleetSourceLabel } from '../../functions/fleet'
 
 interface InheritedContext {
   navActive?: string
@@ -35,14 +36,13 @@ const layoutPinnedServers = layoutSnap.resources
   }))
 const layoutSeedJson = JSON.stringify({
   summary: {
-    source: layoutSnap.source || 'baseline',
+    source: layoutSnap.source,
     awsCount: layoutSnap.byProvider.aws?.resources || 0,
     gcpCount: layoutSnap.byProvider.gcp?.resources || 0,
     hetznerCount: layoutSnap.byProvider.hetzner?.resources || 0,
     openAlerts: layoutSnap.totals?.openAlerts || 0,
     projectedUsd: layoutProjectedUsd,
     budgetUsd: layoutBudgetUsd,
-    syncedLabel: layoutSnap.source === 'live' ? 'Live' : 'Baseline',
   },
   pinnedServers: layoutPinnedServers,
 }).replace(/</g, '\\u003c')
@@ -116,14 +116,13 @@ const lastChordKey = state('')
 
 const liveResources = keptState<Array<{ id: string, name: string, provider: string, region: string, kind: string, status: string, sshCommand?: string }>>('ihq.liveServers', [])
 const liveSummary = keptState('ihq.liveSummary', {
-  source: 'baseline',
+  source: 'empty',
   awsCount: 0,
   gcpCount: 0,
   hetznerCount: 0,
   openAlerts: 0,
   projectedUsd: 0,
   budgetUsd: 1000,
-  syncedLabel: 'Live',
 })
 const toasts = state<Array<{ id: number, text: string, tone: string }>>([])
 
@@ -311,19 +310,21 @@ async function refreshLiveClouds(reloadPage = false) {
   headerRefreshing.set(true)
   try {
     const res = await fetch('/api/overview?refresh=1')
-    if (res.ok) {
+    if (!res.ok) {
+      pushToast('Could not refresh the clouds. Try again in a moment.', 'error')
+    }
+    else {
       const data = await res.json()
       const snap = data.fleet || data.snapshot || data.data || data
       if (snap?.byProvider) {
         liveSummary.set({
-          source: snap.source || 'baseline',
+          source: snap.source || 'empty',
           awsCount: snap.byProvider.aws?.resources || 0,
           gcpCount: snap.byProvider.gcp?.resources || 0,
           hetznerCount: snap.byProvider.hetzner?.resources || 0,
           openAlerts: snap.totals?.openAlerts || 0,
           projectedUsd: Number(((snap.totals?.projectedSpendCents || 0) / 100).toFixed(2)),
           budgetUsd: Number(data.budget?.monthlyBudgetUsd || 1000),
-          syncedLabel: 'Synced just now',
         })
       }
       if (Array.isArray(snap?.resources)) {
@@ -462,14 +463,13 @@ onMount(async () => {
       const snap = data.fleet || data.snapshot || data.data || data
       if (snap?.byProvider) {
         liveSummary.set({
-          source: snap.source || 'baseline',
+          source: snap.source || 'empty',
           awsCount: snap.byProvider.aws?.resources || 0,
           gcpCount: snap.byProvider.gcp?.resources || 0,
           hetznerCount: snap.byProvider.hetzner?.resources || 0,
           openAlerts: snap.totals?.openAlerts || 0,
           projectedUsd: Number(((snap.totals?.projectedSpendCents || 0) / 100).toFixed(2)),
           budgetUsd: Number(data.budget?.monthlyBudgetUsd || 1000),
-          syncedLabel: snap.source === 'live' ? 'Live' : 'Baseline',
         })
       }
       if (Array.isArray(snap?.resources)) {
@@ -686,7 +686,7 @@ useEventListener('keydown', (e: KeyboardEvent) => {
         <!-- Quiet Live Servers Quick-Jump (SSR-seeded for 0-CLS first paint) -->
         @if(layoutPinnedServers.length > 0)
           <div :show="!sidebarCollapsed()" class="pt-4">
-            <p class="mb-1 px-2.5 font-mono text-[10px] text-fg-subtle tracking-[0.06em] uppercase">Live Servers</p>
+            <p class="mb-1 px-2.5 font-mono text-[10px] text-fg-subtle tracking-[0.06em] uppercase">Running servers</p>
             <div class="space-y-0.5">
               @foreach(layoutPinnedServers as srv)
                 <a
@@ -805,8 +805,9 @@ useEventListener('keydown', (e: KeyboardEvent) => {
 
         <div class="flex gap-2 items-center shrink-0 ihq-no-drag">
           <!-- Unified Live Cloud Status + Inline Refresh Button (SSR-seeded counts = 0 horizontal CLS) -->
-          <div class="hidden md:flex gap-2 items-center pl-2.5 pr-1 py-1 font-mono tabular-nums text-[11px] bg-surface/90 border border-line rounded-control" :title="`Source: ${liveSummary().source} · ${liveSummary().syncedLabel} (Press R to refresh)`">
+          <div class="hidden md:flex gap-2 items-center pl-2.5 pr-1 py-1 font-mono tabular-nums text-[11px] bg-surface/90 border border-line rounded-control" :title="`${fleetSourceLabel(liveSummary().source)}. Press R to refresh.`">
             <span class="h-1.5 w-1.5 rounded-full {{ layoutSnap.source === 'live' ? 'bg-success ihq-pulse-live' : 'bg-fg-subtle' }}" :class="liveSummary().source === 'live' ? 'bg-success ihq-pulse-live' : 'bg-fg-subtle'"></span>
+            <span :show="liveSummary().source !== 'live'" class="text-fg-muted whitespace-nowrap" :text="fleetSourceLabel(liveSummary().source)">{{ layoutSnap.source === 'live' ? '' : fleetSourceLabel(layoutSnap.source) }}</span>
             <a href="/dashboard?provider=aws" class="inline-flex gap-1 items-center text-fg-muted whitespace-nowrap hover:text-fg-strong">
               <span class="h-1.5 w-1.5 bg-amber-500 rounded-full"></span>
               <span :text="`AWS ${liveSummary().awsCount || {{ layoutSnap.byProvider.aws.resources }}}`">AWS {{ layoutSnap.byProvider.aws.resources }}</span>
@@ -915,6 +916,7 @@ useEventListener('keydown', (e: KeyboardEvent) => {
             <i class="h-4 w-4 text-fg-muted i-hugeicons-search-01"></i>
             <input
               id="ihq-palette-input"
+              aria-label="Search"
               type="text"
               placeholder="Search servers, buckets, pages, or type > for actions..."
               :value="paletteQuery()"

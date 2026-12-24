@@ -5,6 +5,7 @@ import { formatUsdCents } from '../../../app/Billing/limits'
 import { getFleetSnapshot, getLocalCloudDiscoveryStatus } from '../../../app/Services/InfraInventoryService'
 import { getCloudCredits, listApiTokens, listStoredAccounts, listWebhookDeliveries, listWebhooks } from '../../../app/Support/state-store'
 import { pageWorkspace } from '../../../app/Support/page-context'
+import { fleetSourceLabel } from '../../functions/fleet'
 
 definePageMeta({ middleware: ['workspace'] })
 
@@ -14,10 +15,19 @@ const navActive = '/dashboard/accounts'
 const localClouds = getLocalCloudDiscoveryStatus(teamId)
 const liveSnap = await getFleetSnapshot({ teamId })
 const cloudCredits = getCloudCredits(teamId)
-const activeAwsLabel = localClouds.selected.awsProfiles.join(', ') || 'Not selected'
-const activeGcpLabel = localClouds.selected.gcpProjects.join(', ') || 'Not selected'
+const savedAccounts = listStoredAccounts(teamId)
+/** Which logins a cloud is read with: the accounts saved here, else the ones of this computer. */
+const loginsOf = (provider: string, onThisComputer: string[]) => {
+  const saved = savedAccounts.filter(a => a.provider === provider).map(a => a.label)
+  return saved.length ? saved.join(', ') : onThisComputer.length ? `${onThisComputer.join(', ')} (from this computer)` : 'none'
+}
+const awsLogins = loginsOf('aws', localClouds.selected.awsProfiles)
+const gcpLogins = loginsOf('gcp', localClouds.selected.gcpProjects)
+const hetznerLogins = loginsOf('hetzner', localClouds.hetzner.detected ? [localClouds.hetzner.label] : [])
+const cloudState = (resources: number) => resources > 0 ? `${fleetSourceLabel(liveSnap.source)} · ${resources} ${resources === 1 ? 'resource' : 'resources'}` : 'Nothing found'
+const cloudTone = (resources: number) => resources > 0 && liveSnap.source === 'live' ? 'bg-success/15 text-success' : 'bg-surface text-fg-muted'
 const accountsSeedJson = JSON.stringify({
-  accounts: listStoredAccounts(teamId).map(a => ({ id: a.id, provider: a.provider, label: a.label, region: a.region, status: a.status, allowWriteActions: a.allowWriteActions })),
+  accounts: savedAccounts.map(a => ({ id: a.id, provider: a.provider, label: a.label, region: a.region, status: a.status, allowWriteActions: a.allowWriteActions })),
   webhooks: listWebhooks(teamId),
   deliveries: listWebhookDeliveries(teamId, 25),
   tokens: can('keys.manage') ? listApiTokens(teamId) : [],
@@ -35,17 +45,14 @@ const credential = state('')
 const region = state('us-east-1')
 const writeEnabled = state(false)
 const saving = state(false)
-const feedback = state('')
 const whChannel = state('slack')
 const whLabel = state('')
 const whUrl = state('')
-const whNotice = state('')
 const newSigningSecret = state('')
 const tokLabel = state('')
 const tokRole = state('operator')
 const tokExpiry = state(90)
 const newPlainToken = state('')
-const tokNotice = state('')
 
 async function loadAccounts() {
   try {
@@ -64,83 +71,49 @@ async function loadAccounts() {
 }
 
 async function toggleWriteConsent(acc: any) {
-  const res = await apiFetch(`/api/accounts/${encodeURIComponent(acc.id)}`, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ allowWriteActions: !acc.allowWriteActions }),
-  })
-  if (res.ok) {
-    feedback.set(`Updated ${acc.label} to ${!acc.allowWriteActions ? 'Read + Gated Write' : 'Read-Only'}.`)
+  const allow = !acc.allowWriteActions
+  if (allow && !await stxConfirm(`Let InfraHQ change things in ${acc.label}? Members with the right role can then restart, resize and delete its resources.`))
+    return
+  if (await apiDo(`/api/accounts/${encodeURIComponent(acc.id)}`, { method: 'PATCH', body: { allowWriteActions: allow } }, `${acc.label} is ${allow ? 'open for changes' : 'read-only'}`))
     await loadAccounts()
-  }
 }
 
 async function disconnectAccount(acc: any) {
-  const ok = await stxConfirm(`Disconnect cloud account ${acc.label} (${acc.provider.toUpperCase()})?`)
-  if (!ok)
+  if (!await stxConfirm(`Disconnect ${acc.label} (${acc.provider.toUpperCase()})? Its saved credential is deleted.`))
     return
-  const res = await apiFetch(`/api/accounts/${encodeURIComponent(acc.id)}`, { method: 'DELETE' })
-  if (res.ok) {
-    feedback.set(`Disconnected ${acc.label}.`)
+  if (await apiDo(`/api/accounts/${encodeURIComponent(acc.id)}`, { method: 'DELETE' }, `Disconnected ${acc.label}`))
     await loadAccounts()
-  }
 }
 
 async function createApiToken() {
-  tokNotice.set('')
   newPlainToken.set('')
-  const res = await apiFetch('/api/tokens', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ label: tokLabel().trim() || 'CLI / MCP Token', role: tokRole(), expiryDays: Number(tokExpiry()) }),
-  })
-  const body = await res.json()
-  if (!res.ok || !body.ok) {
-    tokNotice.set(body.error || 'Could not create API token')
+  const body = await apiDo('/api/tokens', { body: { label: tokLabel().trim(), role: tokRole(), expiryDays: Number(tokExpiry()) } }, b => `Created a key with the role ${b.role}, valid until ${b.expiresAt.slice(0, 10)}`)
+  if (!body)
     return
-  }
   tokLabel.set('')
   newPlainToken.set(body.token)
-  tokNotice.set(`Created ${body.role} token (expires ${body.expiresAt.slice(0, 10)}). Copy it now; it will not be shown again.`)
   await loadAccounts()
 }
 
-async function revokeToken(id: string) {
-  const res = await apiFetch(`/api/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' })
-  if (res.ok) {
-    tokNotice.set(`Revoked token ${id}`)
+async function revokeToken(tok: any) {
+  if (!await stxConfirm(`Revoke ${tok.label}? Whatever uses it stops working at once.`))
+    return
+  if (await apiDo(`/api/tokens/${encodeURIComponent(tok.id)}`, { method: 'DELETE' }, `Revoked ${tok.label}`))
     await loadAccounts()
-  }
 }
 
 async function addWebhook() {
-  if (!whUrl().trim().startsWith('https://')) {
-    whNotice.set('Webhook URL must start with https://')
+  const body = await apiDo('/api/webhooks', { body: { channel: whChannel(), label: whLabel().trim() || undefined, url: whUrl().trim() } }, b => `Added ${b.data.label}`)
+  if (!body)
     return
-  }
-  const res = await apiFetch('/api/webhooks', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ channel: whChannel(), label: whLabel().trim() || undefined, url: whUrl().trim() }),
-  })
-  const body = await res.json()
-  if (!res.ok || !body.ok) {
-    whNotice.set(body.error || 'Could not add webhook channel')
-    return
-  }
   whLabel.set('')
   whUrl.set('')
   newSigningSecret.set(body.signingSecret || '')
-  whNotice.set(`Added ${body.data.channel} channel ${body.data.label}`)
   await loadAccounts()
 }
 
-async function testWebhook(id: string) {
-  const res = await apiFetch(`/api/webhooks/${encodeURIComponent(id)}/test`, { method: 'POST' })
-  const body = await res.json()
-  if (body.ok) {
-    whNotice.set(`Delivered test alert to ${id} at ${body.deliveredAt}`)
-  }
+async function testWebhook(wh: any) {
+  await apiDo(`/api/webhooks/${encodeURIComponent(wh.id)}/test`, {}, `Sent a test alert to ${wh.label}`)
 }
 
 onMount(() => {
@@ -160,33 +133,24 @@ onMount(() => {
 })
 
 async function connectAccount() {
-  if (!name().trim() || !credential().trim()) {
-    feedback.set('Provide an account label and read-only credential or Role ARN.')
+  if (saving())
     return
-  }
   saving.set(true)
-  feedback.set('')
   try {
-    const res = await apiFetch('/api/accounts', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
+    const body = await apiDo('/api/accounts', {
+      body: {
         provider: provider(),
         label: name().trim(),
         region: region().trim(),
         allowWriteActions: writeEnabled(),
         credential: credential().trim(),
-      }),
-    })
-    const body = await res.json()
-    if (!res.ok) {
-      feedback.set(body.error || 'Could not save cloud account')
+      },
+    }, b => `Connected ${b.data.label}`)
+    if (!body)
       return
-    }
     name.set('')
     credential.set('')
     writeEnabled.set(false)
-    feedback.set(`Connected ${body.data.label} (${body.data.provider.toUpperCase()}) with AES-256-GCM encryption.`)
     await loadAccounts()
   }
   finally {
@@ -203,10 +167,10 @@ async function connectAccount() {
     <div class="flex flex-col gap-3 items-start p-5 bg-panel border border-line rounded-panel">
       <div class="flex items-center justify-between w-full">
         <ProviderBadge provider="aws" />
-        <span class="px-2 py-0.5 font-mono text-[10px] rounded-pill {{ liveSnap.byProvider.aws.resources > 0 ? 'bg-success/15 text-success' : 'bg-surface text-fg-muted' }}">{{ liveSnap.byProvider.aws.resources > 0 ? `Live · ${liveSnap.byProvider.aws.resources} res` : 'Disconnected' }}</span>
+        <span class="px-2 py-0.5 font-mono text-[10px] rounded-pill {{ cloudTone(liveSnap.byProvider.aws.resources) }}">{{ cloudState(liveSnap.byProvider.aws.resources) }}</span>
       </div>
       <h2 class="font-semibold text-base text-fg-strong">Amazon Web Services</h2>
-      <p class="font-mono text-fg-muted text-xs">Profile: <strong class="text-fg-strong">{{ activeAwsLabel }}</strong> ({{ localClouds.awsProfiles.length }} in ~/.aws/credentials)</p>
+      <p class="text-fg-muted text-xs">Read with: <strong class="text-fg-strong">{{ awsLogins }}</strong></p>
       <div class="flex items-center justify-between p-2.5 w-full font-mono text-xs bg-surface border border-line rounded-control">
         <span class="text-fg-muted">Credits: <strong class="text-success">${{ cloudCredits.aws.balanceUsd.toLocaleString() }}</strong> pool</span>
         <span class="font-semibold text-fg-strong">{{ formatUsdCents(liveSnap.byProvider.aws.projectedCents) }}/mo net</span>
@@ -216,10 +180,10 @@ async function connectAccount() {
     <div class="flex flex-col gap-3 items-start p-5 bg-panel border border-line rounded-panel">
       <div class="flex items-center justify-between w-full">
         <ProviderBadge provider="gcp" />
-        <span class="px-2 py-0.5 font-mono text-[10px] rounded-pill {{ liveSnap.byProvider.gcp.resources > 0 ? 'bg-success/15 text-success' : 'bg-surface text-fg-muted' }}">{{ liveSnap.byProvider.gcp.resources > 0 ? `Live · ${liveSnap.byProvider.gcp.resources} res` : 'Disconnected' }}</span>
+        <span class="px-2 py-0.5 font-mono text-[10px] rounded-pill {{ cloudTone(liveSnap.byProvider.gcp.resources) }}">{{ cloudState(liveSnap.byProvider.gcp.resources) }}</span>
       </div>
       <h2 class="font-semibold text-base text-fg-strong">Google Cloud Platform</h2>
-      <p class="font-mono text-fg-muted text-xs">Project: <strong class="text-fg-strong">{{ activeGcpLabel }}</strong> ({{ localClouds.gcpProjects.length }} discovered via gcloud)</p>
+      <p class="text-fg-muted text-xs">Read with: <strong class="text-fg-strong">{{ gcpLogins }}</strong></p>
       <div class="flex items-center justify-between p-2.5 w-full font-mono text-xs bg-surface border border-line rounded-control">
         <span class="text-fg-muted">Credits: <strong class="text-success">${{ cloudCredits.gcp.monthlyAllowanceUsd.toLocaleString() }}/mo</strong></span>
         <span class="font-semibold text-fg-strong">{{ formatUsdCents(liveSnap.byProvider.gcp.projectedCents) }}/mo net</span>
@@ -229,10 +193,10 @@ async function connectAccount() {
     <div class="flex flex-col gap-3 items-start p-5 bg-panel border border-line rounded-panel">
       <div class="flex items-center justify-between w-full">
         <ProviderBadge provider="hetzner" />
-        <span class="px-2 py-0.5 font-mono text-[10px] rounded-pill {{ localClouds.hetzner.detected ? 'bg-success/15 text-success' : 'bg-surface text-fg-muted' }}">{{ localClouds.hetzner.detected ? `Live · ${liveSnap.byProvider.hetzner.resources} res` : 'Disconnected' }}</span>
+        <span class="px-2 py-0.5 font-mono text-[10px] rounded-pill {{ cloudTone(liveSnap.byProvider.hetzner.resources) }}">{{ cloudState(liveSnap.byProvider.hetzner.resources) }}</span>
       </div>
       <h2 class="font-semibold text-base text-fg-strong">Hetzner Cloud</h2>
-      <p class="font-mono text-fg-muted text-xs">Account: <strong class="text-fg-strong">{{ localClouds.hetzner.label || 'Not configured' }}</strong> · 20 TB free egress</p>
+      <p class="text-fg-muted text-xs">Read with: <strong class="text-fg-strong">{{ hetznerLogins }}</strong></p>
       <div class="flex items-center justify-between p-2.5 w-full font-mono text-xs bg-surface border border-line rounded-control">
         <span class="text-fg-muted">Credits: ${{ cloudCredits.hetzner.balanceUsd.toLocaleString() }}</span>
         <span class="font-semibold text-fg-strong">{{ formatUsdCents(liveSnap.byProvider.hetzner.projectedCents) }}/mo net</span>
@@ -248,34 +212,33 @@ async function connectAccount() {
 
       <div class="flex flex-col gap-4 mt-4">
         <div>
-          <label class="block mb-1 font-medium text-fg-strong text-xs">Cloud Provider</label>
-          <select :value="provider()" @change="provider.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control">
+          <label for="f-provider" class="block mb-1 font-medium text-fg-strong text-xs">Cloud Provider</label>
+          <select id="f-provider" :value="provider()" @change="provider.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control">
             <option value="aws">Amazon Web Services (AWS)</option>
             <option value="gcp">Google Cloud Platform (GCP)</option>
             <option value="hetzner">Hetzner Cloud</option>
           </select>
         </div>
         <div>
-          <label class="block mb-1 font-medium text-fg-strong text-xs">Account Label</label>
-          <input type="text" placeholder="e.g. stacks-prod-aws" :value="name()" @input="name.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
+          <label for="f-name" class="block mb-1 font-medium text-fg-strong text-xs">Account Label</label>
+          <input id="f-name" type="text" placeholder="e.g. stacks-prod-aws" :value="name()" @input="name.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
         </div>
         <div>
-          <label class="block mb-1 font-medium text-fg-strong text-xs">Primary Region</label>
-          <input type="text" placeholder="us-east-1 / europe-west3 / fsn1" :value="region()" @input="region.set($event.target.value)" class="px-3 py-2 w-full font-mono text-fg-strong text-sm bg-surface border border-line rounded-control" />
+          <label for="f-region" class="block mb-1 font-medium text-fg-strong text-xs">Primary Region</label>
+          <input id="f-region" type="text" placeholder="us-east-1 / europe-west3 / fsn1" :value="region()" @input="region.set($event.target.value)" class="px-3 py-2 w-full font-mono text-fg-strong text-sm bg-surface border border-line rounded-control" />
         </div>
         <div>
-          <label class="block mb-1 font-medium text-fg-strong text-xs">Role ARN, Service Account JSON, or API Token</label>
-          <textarea rows="3" placeholder="arn:aws:iam::... or {&quot;type&quot;:&quot;service_account&quot;...} or hcloud token" :value="credential()" @input="credential.set($event.target.value)" class="px-3 py-2 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control"></textarea>
+          <label for="f-credential" class="block mb-1 font-medium text-fg-strong text-xs">Role ARN, Service Account JSON, or API Token</label>
+          <textarea id="f-credential" rows="3" placeholder="arn:aws:iam::... or {&quot;type&quot;:&quot;service_account&quot;...} or hcloud token" :value="credential()" @input="credential.set($event.target.value)" class="px-3 py-2 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control"></textarea>
         </div>
         <label class="flex gap-2 items-center text-fg-muted text-xs cursor-pointer">
           <input type="checkbox" :checked="writeEnabled()" @change="writeEnabled.set($event.target.checked)" />
           <span>Allow opt-in operator write actions (reboot/scale, gated by `team:owner,admin,operator`)</span>
         </label>
         <div class="flex gap-3 items-center">
-          <button type="button" @click="connectAccount()" :disabled="saving()" class="px-4 py-2 font-semibold text-accent-ink text-sm bg-accent-solid hover:bg-accent-solid-hover rounded-control">
+          <button type="button" @click="connectAccount()" :disabled="saving() || !name().trim() || !credential().trim()" class="px-4 py-2 font-semibold text-accent-ink text-sm bg-accent-solid hover:bg-accent-solid-hover rounded-control">
             <span :text="saving() ? 'Encrypting...' : 'Encrypt & Connect'">Encrypt &amp; Connect</span>
           </button>
-          <span :show="feedback() !== ''" class="text-fg-muted text-xs" :text="feedback()"></span>
         </div>
       </div>
     </div>
@@ -312,18 +275,17 @@ async function connectAccount() {
         <h2 class="font-semibold text-base text-fg-strong">Alert &amp; Budget Notification Webhooks</h2>
         <p class="mt-0.5 text-fg-muted text-xs">Route critical posture drifts, high CPU alerts, and budget threshold breaches to Slack, Discord, PagerDuty, or any HTTPS webhook.</p>
       </div>
-      <span :show="whNotice() !== ''" class="font-mono text-success text-xs" :text="whNotice()"></span>
     </div>
     <div class="grid gap-3 grid-cols-1 md:grid-cols-12 mb-4">
-      <select :value="whChannel()" @change="whChannel.set($event.target.value)" class="md:col-span-2 px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control">
+      <select aria-label="Channel" :value="whChannel()" @change="whChannel.set($event.target.value)" class="md:col-span-2 px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control">
         <option value="slack">Slack</option>
         <option value="discord">Discord</option>
         <option value="pagerduty">PagerDuty</option>
         <option value="webhook">Webhook</option>
       </select>
-      <input type="text" placeholder="#infra-alerts" :value="whLabel()" @input="whLabel.set($event.target.value)" class="md:col-span-3 px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control" />
-      <input type="url" placeholder="https://hooks.slack.com/services/..." :value="whUrl()" @input="whUrl.set($event.target.value)" class="md:col-span-5 px-3 py-2 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
-      <button type="button" @click="addWebhook()" class="md:col-span-2 px-3 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Add Channel</button>
+      <input aria-label="Name of the channel" type="text" placeholder="#infra-alerts" :value="whLabel()" @input="whLabel.set($event.target.value)" class="md:col-span-3 px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+      <input aria-label="Webhook address" type="url" placeholder="https://hooks.slack.com/services/..." :value="whUrl()" @input="whUrl.set($event.target.value)" class="md:col-span-5 px-3 py-2 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+      <button type="button" @click="addWebhook()" :disabled="!whUrl().trim().startsWith('https://')" class="disabled:opacity-50 md:col-span-2 px-3 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Add Channel</button>
     </div>
     <div :show="newSigningSecret() !== ''" class="mb-4 p-3 font-mono text-xs bg-accent-soft/50 border border-accent/40 rounded-control">
       <p class="font-semibold text-fg-strong">One-Time Webhook HMAC Signing Secret (copy now):</p>
@@ -337,7 +299,7 @@ async function connectAccount() {
             <span class="font-semibold text-fg-strong text-xs" :text="wh.label"></span>
             <span class="ml-2 font-mono text-[11px] text-fg-muted" :text="wh.targetMasked"></span>
           </div>
-          <button type="button" @click="testWebhook(wh.id)" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control">Send Test Alert</button>
+          <button type="button" @click="testWebhook(wh)" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control">Send Test Alert</button>
         </div>
       </template>
     </div>
@@ -361,22 +323,21 @@ async function connectAccount() {
         <h2 class="font-semibold text-base text-fg-strong">Personal &amp; MCP API Tokens</h2>
         <p class="mt-0.5 text-fg-muted text-xs">Mint least-privilege Bearer tokens for `buddy`, CI/CD, and the InfraHQ DevOps MCP server. Tokens are stored as SHA-256 hashes and capped to your role.</p>
       </div>
-      <span :show="tokNotice() !== ''" class="font-mono text-success text-xs" :text="tokNotice()"></span>
     </div>
     <div class="grid gap-3 grid-cols-1 md:grid-cols-12 mb-4">
-      <input type="text" placeholder="e.g. Claude Desktop MCP or GitHub CI" :value="tokLabel()" @input="tokLabel.set($event.target.value)" class="md:col-span-5 px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control" />
-      <select :value="tokRole()" @change="tokRole.set($event.target.value)" class="md:col-span-3 px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control">
+      <input aria-label="Name of the key" type="text" placeholder="e.g. Claude Desktop MCP or GitHub CI" :value="tokLabel()" @input="tokLabel.set($event.target.value)" class="md:col-span-5 px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+      <select aria-label="What the key may do" :value="tokRole()" @change="tokRole.set($event.target.value)" class="md:col-span-3 px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control">
         <option value="viewer">Viewer (Read-Only)</option>
         <option value="operator">Operator (Deploy &amp; Ops)</option>
         <option value="admin">Admin (Provision &amp; Secrets)</option>
         <option value="owner">Owner (Full Workspace)</option>
       </select>
-      <select :value="tokExpiry()" @change="tokExpiry.set(Number($event.target.value))" class="md:col-span-2 px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control">
+      <select aria-label="Expires after" :value="tokExpiry()" @change="tokExpiry.set(Number($event.target.value))" class="md:col-span-2 px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control">
         <option value="7">7 days</option>
         <option value="30">30 days</option>
         <option value="90">90 days</option>
       </select>
-      <button type="button" @click="createApiToken()" class="md:col-span-2 px-3 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Mint Token</button>
+      <button type="button" @click="createApiToken()" :disabled="!tokLabel().trim()" class="disabled:opacity-50 md:col-span-2 px-3 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Mint Token</button>
     </div>
     <div :show="newPlainToken() !== ''" class="mb-4 p-3 font-mono text-xs bg-success/10 border border-success/40 rounded-control">
       <p class="font-semibold text-fg-strong">New Bearer Token (copy now; stored as SHA-256 hash):</p>
@@ -390,7 +351,7 @@ async function connectAccount() {
             <span class="ml-2 px-2 py-0.5 font-mono text-[10px] uppercase bg-panel border border-line rounded-pill" :text="tok.role"></span>
             <span class="ml-2 font-mono text-[11px] text-fg-muted" :text="tok.revokedAt ? 'Revoked' : `Expires ${(tok.expiresAt || '').slice(0, 10)}`"></span>
           </div>
-          <button type="button" :show="!tok.revokedAt" @click="revokeToken(tok.id)" class="px-2.5 py-1 font-medium text-danger text-xs bg-panel hover:bg-danger/10 border border-line rounded-control">Revoke</button>
+          <button type="button" :show="!tok.revokedAt" @click="revokeToken(tok)" class="px-2.5 py-1 font-medium text-danger text-xs bg-panel hover:bg-danger/10 border border-line rounded-control">Revoke</button>
         </div>
       </template>
     </div>

@@ -647,8 +647,8 @@ export function getLocalCloudDiscoveryStatus(teamId = 'team-default'): {
   const awsProfiles = rawAwsProfiles.map(name => ({
     name,
     active: selectedAws.includes(name),
-    valid: name === 'stacks' || name === process.env.AWS_PROFILE,
-    status: name === 'stacks' ? 'Active IAM profile' : 'Configured in ~/.aws/credentials',
+    valid: true,
+    status: 'In ~/.aws/credentials',
   }))
 
   // Discover GCP projects via cached `gcloud projects list --format=json`
