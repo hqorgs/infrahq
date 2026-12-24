@@ -11,7 +11,7 @@ useProductionInstall()
 let handle: (request: any) => Promise<Response>
 const handlerOf = (method: string, path: string) => (route as any).routes.find((r: any) => r.method === method && [path, `/api${path}`].includes(r.path)).handler
 beforeAll(async () => {
-  await import('../../routes/api')
+  await route.group({ prefix: '/api' }, async () => void await import('../../routes/api'))
   handle = handlerOf('POST', '/mcp')
 })
 

@@ -50,7 +50,7 @@ beforeAll(async () => {
   process.env.GITHUB_WEBHOOK_SECRET = 'gh_whsec_test_123456'
   process.env.INFRAHQ_HQ_WEBHOOK_SECRET = 'hq_whsec_test_123456'
   resetStateStoreForTests()
-  await import('../routes/api')
+  await route.group({ prefix: '/api' }, async () => void await import('../routes/api'))
   await import('../routes/hq')
 })
 

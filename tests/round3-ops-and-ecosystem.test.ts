@@ -53,7 +53,7 @@ beforeAll(async () => {
   process.env.APP_ENV = 'test'
   process.env.APP_KEY = 'round3-ops-ecosystem-test-key-0123456789'
   resetStateStoreForTests()
-  await import('../routes/platform')
+  await route.group({ prefix: '/api' }, async () => void await import('../routes/platform'))
 })
 
 afterAll(() => {
