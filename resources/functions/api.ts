@@ -49,3 +49,68 @@ export async function apiFetch(url: string, init: RequestInit = {}): Promise<Res
     headers.set(CSRF_COOKIE, token)
   return fetch(url, { credentials: 'same-origin', ...init, headers })
 }
+
+export interface ApiAnswer {
+  ok: boolean
+  status: number
+  /** Whatever the API sent, or an empty object. */
+  body: any
+  /** Ready to show, and set whenever `ok` is false. */
+  error: string
+}
+
+/** Shows a line in the corner of the screen. The dashboard layout listens for it. */
+export function showToast(text: string, tone: 'success' | 'error' = 'success'): void {
+  globalThis.dispatchEvent(new CustomEvent('ihq:toast', { detail: { text, tone } }))
+}
+
+/** Has the layout ask for the authenticator code or password. False when the person closes the question. */
+function confirmIdentity(): Promise<boolean> {
+  return new Promise((resolve) => {
+    const asked = new CustomEvent('ihq:confirm-identity', { detail: { resolve }, cancelable: true })
+    // The layout answers by cancelling the event; where it is missing, nobody will.
+    if (globalThis.dispatchEvent(asked))
+      resolve(false)
+  })
+}
+
+/**
+ * Asks the API to do something and says whether it did.
+ *
+ * It never throws and never takes a refusal for a success: a lost connection, an
+ * error page and an answer with `ok: false` all come back as `ok: false` with a
+ * message. When the API wants proof of who is there, it asks for it and tries once more.
+ */
+export async function apiAction(url: string, options: { method?: string, body?: unknown } = {}): Promise<ApiAnswer> {
+  const send = async (): Promise<ApiAnswer> => {
+    let res: Response
+    try {
+      res = await apiFetch(url, {
+        method: options.method ?? 'POST',
+        headers: { 'accept': 'application/json', ...(options.body === undefined ? {} : { 'content-type': 'application/json' }) },
+        ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+      })
+    }
+    catch {
+      return { ok: false, status: 0, body: {}, error: 'Could not reach InfraHQ. Check your connection and try again.' }
+    }
+    const body = await res.json().catch(() => null) ?? {}
+    const ok = res.ok && body.ok !== false
+    const reason = [body.error, body.message, body.error?.message].find(text => typeof text === 'string' && text)
+    return { ok, status: res.status, body, error: ok ? '' : reason ?? `InfraHQ answered with an error (${res.status}).` }
+  }
+  const first = await send()
+  return first.body.stepUpRequired === true && await confirmIdentity() ? send() : first
+}
+
+/** Where to go after signing in: a page of this site, and never another one. */
+export function safeNextPage(next: string | null | undefined): string {
+  const origin = 'https://here.invalid'
+  try {
+    const url = new URL(next || '/dashboard', origin)
+    return next?.startsWith('/') && url.origin === origin && !url.pathname.startsWith('//') && !url.pathname.startsWith('/auth/') ? url.pathname + url.search + url.hash : '/dashboard'
+  }
+  catch {
+    return '/dashboard'
+  }
+}

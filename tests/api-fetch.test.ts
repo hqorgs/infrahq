@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { apiFetch } from '../resources/functions/api'
+import { apiAction, apiFetch, safeNextPage } from '../resources/functions/api'
 
 const TOKEN = 'ab'.repeat(32)
 const realFetch = globalThis.fetch
@@ -56,5 +56,60 @@ describe('apiFetch', () => {
   it('keeps a token the caller set', async () => {
     await apiFetch('/api/teams', { method: 'PUT', headers: { 'X-CSRF-Token': 'mine' } })
     expect(header(0, 'x-csrf-token')).toBe('mine')
+  })
+})
+
+describe('apiAction', () => {
+  const answers = (...replies: Array<() => Response>) => {
+    let i = 0
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      calls.push({ url, init })
+      return replies[Math.min(i++, replies.length - 1)]!()
+    }) as unknown as typeof fetch
+  }
+
+  it('never takes a refusal for a success', async () => {
+    answers(() => Response.json({ ok: false, error: 'Not allowed' }))
+    expect(await apiAction('/api/x')).toMatchObject({ ok: false, error: 'Not allowed' })
+    answers(() => Response.json({ message: 'Name is taken' }, { status: 422 }))
+    expect(await apiAction('/api/x')).toMatchObject({ ok: false, status: 422, error: 'Name is taken' })
+    answers(() => new Response('<h1>Bad gateway</h1>', { status: 502 }))
+    expect(await apiAction('/api/x')).toMatchObject({ ok: false, error: expect.stringContaining('502') })
+    answers(() => { throw new TypeError('offline') })
+    expect(await apiAction('/api/x')).toMatchObject({ ok: false, status: 0 })
+  })
+
+  it('sends JSON and hands back what came', async () => {
+    answers(() => Response.json({ ok: true, id: 'srv-1' }))
+    expect(await apiAction('/api/servers', { body: { name: 'web' } })).toEqual({ ok: true, status: 200, body: { ok: true, id: 'srv-1' }, error: '' })
+    expect(calls[0]!.init).toMatchObject({ method: 'POST', body: '{"name":"web"}' })
+    expect(header(0, 'content-type')).toBe('application/json')
+  })
+
+  it('asks who is there when the API wants proof, then tries once more', async () => {
+    const needed = () => Response.json({ ok: false, stepUpRequired: true, error: 'Confirm it is you' }, { status: 403 })
+    answers(needed, () => Response.json({ ok: true }))
+    expect(await apiAction('/api/x')).toMatchObject({ ok: false, status: 403 })
+
+    for (const confirmed of [true, false]) {
+      const layout = (event: Event) => {
+        event.preventDefault()
+        ;(event as CustomEvent).detail.resolve(confirmed)
+      }
+      globalThis.addEventListener('ihq:confirm-identity', layout)
+      answers(needed, () => Response.json({ ok: true }))
+      calls = []
+      expect((await apiAction('/api/x')).ok).toBe(confirmed)
+      expect(calls).toHaveLength(confirmed ? 2 : 1)
+      globalThis.removeEventListener('ihq:confirm-identity', layout)
+    }
+  })
+})
+
+describe('safeNextPage', () => {
+  it('stays on this site', () => {
+    expect(safeNextPage('/dashboard/audit?tab=keys#top')).toBe('/dashboard/audit?tab=keys#top')
+    for (const next of [null, '', 'https://evil.example', '//evil.example', '/\\\\evil.example', '/\\evil.example', 'javascript:alert(1)', '/auth/login', '/.//evil.example', '/\t/evil.example'])
+      expect(safeNextPage(next)).toBe('/dashboard')
   })
 })
