@@ -76,11 +76,14 @@ import {
 import { processInboundHqWebhook } from '../app/Services/HqFederationClient'
 import {
   buildServiceTopologyGraph,
+  clearLiveFleetCache,
   compareDatadogMonthlyBill,
   compareMultiCloudCost,
+  executeGatedPostureRemediation,
   executeGatedResourceAction,
   exportSpendCsv,
   getFleetSnapshot,
+  getLocalCloudDiscoveryStatus,
 } from '../app/Services/InfraInventoryService'
 import { enrollServerInPrivateMesh } from '../app/Services/MeshNetworkService'
 import {
@@ -104,6 +107,7 @@ import {
   findCronByHeartbeatToken,
   findProjectByDeployHook,
   getBudgetSettings,
+  getCloudCredits,
   getDeployment,
   getOverrideMap,
   insertAlertRule,
@@ -134,6 +138,7 @@ import {
   revokeApiToken,
   revokeTeamInvite,
   saveBudgetSettings,
+  saveCloudCredits,
   setOverride,
   teamSlugExists,
   updateProjectAddons,
@@ -412,14 +417,19 @@ route.get('/resources', async (request: any) => {
 route.post('/resources/{id}/action', async (request: any) => {
   const body = readBody(request)
   const action = String(body.action || 'healthcheck')
-  if (!['healthcheck', 'snapshot', 'reboot'].includes(action)) {
-    return response.json({ ok: false, error: 'Allowed actions: healthcheck, snapshot, reboot' }, 400)
+  if (!['healthcheck', 'snapshot', 'reboot', 'poweroff', 'poweron', 'delete'].includes(action)) {
+    return response.json({ ok: false, error: 'Allowed actions: healthcheck, snapshot, reboot, poweroff, poweron, delete' }, 400)
   }
   const g = guard(request, action === 'healthcheck' ? 'inventory.view' : 'resources.operate')
   if (g.denied)
     return g.denied
   const id = readParam(request, 'id')
-  const res = await executeGatedResourceAction(id, action as 'healthcheck' | 'snapshot' | 'reboot', g.ctx)
+  const res = await executeGatedResourceAction(
+    id,
+    action as 'healthcheck' | 'snapshot' | 'reboot' | 'poweroff' | 'poweron' | 'delete',
+    g.ctx,
+    { confirmName: body.confirmName ? String(body.confirmName) : undefined },
+  )
   if (!res.ok)
     return jsonStatus({ ok: false, error: res.error }, res.status)
   return response.json(res)
@@ -436,14 +446,49 @@ route.get('/spend', async (request: any) => {
     data: {
       mtdSpendCents: snapshot.totals.mtdSpendCents,
       projectedSpendCents: snapshot.totals.projectedSpendCents,
+      grossMtdSpendCents: snapshot.totals.grossMtdSpendCents,
+      grossProjectedSpendCents: snapshot.totals.grossProjectedSpendCents,
+      creditAppliedMtdCents: snapshot.totals.creditAppliedMtdCents,
+      creditAppliedProjectedCents: snapshot.totals.creditAppliedProjectedCents,
       potentialSavingsCents: snapshot.totals.potentialSavingsCents,
       budget,
+      credits: getCloudCredits(g.ctx.teamId),
       circuitBreaker: breaker,
       byProvider: snapshot.byProvider,
       services: snapshot.spend,
       daily: snapshot.dailySpend,
     },
   })
+})
+
+route.get('/credits', (request: any) => {
+  const g = guard(request, 'spend.view')
+  if (g.denied)
+    return g.denied
+  return response.json({ data: getCloudCredits(g.ctx.teamId) })
+})
+
+route.post('/credits', (request: any) => {
+  const g = guard(request, 'alerts.manage')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  const next = saveCloudCredits({
+    aws: body.aws,
+    gcp: body.gcp,
+    hetzner: body.hetzner,
+  }, g.ctx.teamId)
+  clearLiveFleetCache()
+  recordAuditLog({
+    teamId: g.ctx.teamId,
+    actor: g.ctx.actorEmail,
+    role: g.ctx.role,
+    action: 'credits.updated',
+    targetType: 'credits',
+    targetId: g.ctx.teamId,
+    metadata: { ...next },
+  })
+  return response.json({ ok: true, data: next })
 })
 
 route.get('/budgets', (request: any) => {
@@ -499,7 +544,21 @@ route.get('/posture', async (request: any) => {
   const snapshot = await getFleetSnapshot({ teamId: g.ctx.teamId })
   const overrides = getOverrideMap('posture', g.ctx.teamId)
   const { score, findings } = computeAdjustedPosture(snapshot.posture, overrides)
-  return response.json({ data: { score, findings } })
+  return response.json({ data: { score, findings, orphanedResources: snapshot.orphanedResources || [] } })
+})
+
+route.post('/posture/{id}/remediate', async (request: any) => {
+  const g = guard(request, 'incidents.manage')
+  if (g.denied)
+    return g.denied
+  const id = readParam(request, 'id')
+  const body = readBody(request)
+  const res = await executeGatedPostureRemediation(id, g.ctx, { execute: Boolean(body.execute) })
+  if (!res.ok)
+    return jsonStatus({ ok: false, error: res.error }, res.status)
+  if (!res.dryRun)
+    setOverride('posture', id, 'fixed', g.ctx.teamId)
+  return response.json(res)
 })
 
 route.post('/posture/{id}/status', async (request: any) => {
@@ -638,6 +697,8 @@ route.get('/accounts', (request: any) => {
       lastSyncedAt: acc.lastSyncedAt,
       createdAt: acc.createdAt,
     })),
+    localDetected: getLocalCloudDiscoveryStatus(g.ctx.teamId),
+    credits: getCloudCredits(g.ctx.teamId),
   })
 })
 

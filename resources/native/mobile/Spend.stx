@@ -16,6 +16,8 @@ const loading = state(false)
 const errorText = state('')
 const fetchedAt = keptState('ihq.mobile.spend.fetchedAt', '')
 const projectedCents = keptState('ihq.mobile.spend.projectedCents', 0)
+const creditsAppliedCents = keptState('ihq.mobile.spend.creditsAppliedCents', 0)
+const awsRunwayMonths = keptState<number | null>('ihq.mobile.spend.awsRunwayMonths', null)
 const budgetUsd = keptState('ihq.mobile.spend.budgetUsd', 1000)
 const savingsCents = keptState('ihq.mobile.spend.savingsCents', 0)
 const awsCents = keptState('ihq.mobile.spend.awsCents', 0)
@@ -49,6 +51,8 @@ async function refresh(): Promise<void> {
     const data = (await spendRes.json() as { data?: any }).data
     if (data) {
       projectedCents.set(data.projectedSpendCents ?? 0)
+      creditsAppliedCents.set(data.creditAppliedProjectedCents ?? 0)
+      awsRunwayMonths.set(data.byProvider?.aws?.credit?.runwayMonths ?? null)
       savingsCents.set(data.potentialSavingsCents ?? 0)
       awsCents.set(data.byProvider?.aws?.projectedCents ?? 0)
       gcpCents.set(data.byProvider?.gcp?.projectedCents ?? 0)
@@ -103,12 +107,12 @@ onMount(() => {
 
       <view class="flex-row gap-2.5 mt-4">
         <view class="flex-1 justify-between p-3.5 h-[76px] bg-white/15 rounded-2xl">
-          <text class="text-white/75 text-xs" :numberOfLines="1">Projected</text>
+          <text class="text-white/75 text-xs" :numberOfLines="1" :text="creditsAppliedCents() > 0 ? 'Net / mo' : 'Projected'"></text>
           <text class="font-bold text-white text-xl" :numberOfLines="1" :text="formatMoneyShort(projectedCents())"></text>
         </view>
         <view class="flex-1 justify-between p-3.5 h-[76px] bg-white/15 rounded-2xl">
-          <text class="text-white/75 text-xs" :numberOfLines="1">Budget</text>
-          <text class="font-bold text-white text-xl" :numberOfLines="1" :text="budgetPct() + '%'"></text>
+          <text class="text-white/75 text-xs" :numberOfLines="1" :text="creditsAppliedCents() > 0 ? 'Credits / mo' : 'Budget'"></text>
+          <text class="font-bold text-emerald-200 text-xl" :numberOfLines="1" :text="creditsAppliedCents() > 0 ? ('-' + formatMoneyShort(creditsAppliedCents())) : (budgetPct() + '%')"></text>
         </view>
         <view class="flex-1 justify-between p-3.5 h-[76px] bg-white/15 rounded-2xl">
           <text class="text-white/75 text-xs" :numberOfLines="1">Savings</text>

@@ -55,7 +55,59 @@ const shortcutsOpen = state(false)
 const mobileNavOpen = state(false)
 const hqMenuOpen = state(false)
 const newMenuOpen = state(false)
+const gcpMenuOpen = state(false)
+const gcpProjectsList = state<Array<{ projectId: string, name: string, active: boolean }>>([])
+const selectedGcpIds = state<string[]>([])
+const savedAwsProfiles = state<string[]>([])
+const gcpSwitchBusy = state(false)
 const headerRefreshing = state(false)
+
+async function toggleGcpMenu() {
+  const next = !gcpMenuOpen()
+  gcpMenuOpen.set(next)
+  if (next && gcpProjectsList().length === 0) {
+    try {
+      const res = await fetch('/api/clouds/local-status')
+      if (res.ok) {
+        const json = await res.json()
+        const d = json.data || json
+        gcpProjectsList.set(d.gcpProjects || [])
+        selectedGcpIds.set(d.selected?.gcpProjects || [])
+        savedAwsProfiles.set(d.selected?.awsProfiles || [])
+      }
+    }
+    catch {}
+  }
+}
+
+function toggleHeaderGcpProject(id: string) {
+  const cur = selectedGcpIds()
+  selectedGcpIds.set(cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id])
+}
+
+async function applyHeaderGcpProjects() {
+  if (gcpSwitchBusy())
+    return
+  gcpSwitchBusy.set(true)
+  try {
+    const res = await apiFetch('/api/clouds/local-selection', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        awsProfiles: savedAwsProfiles(),
+        gcpProjects: selectedGcpIds(),
+      }),
+    })
+    if (res.ok) {
+      gcpMenuOpen.set(false)
+      pushToast(`Synced ${selectedGcpIds().length} GCP project(s)`)
+      location.reload()
+    }
+  }
+  finally {
+    gcpSwitchBusy.set(false)
+  }
+}
 const paletteQuery = state('')
 const paletteIndex = state(0)
 const lastChordKey = state('')
@@ -282,6 +334,8 @@ useEventListener('click', (e: MouseEvent) => {
     hqMenuOpen.set(false)
   if (newMenuOpen() && !el?.closest?.('[data-new-popover]'))
     newMenuOpen.set(false)
+  if (gcpMenuOpen() && !el?.closest?.('[data-gcp-popover]'))
+    gcpMenuOpen.set(false)
 })
 
 onMount(async () => {
@@ -692,10 +746,29 @@ useEventListener('keydown', (e: KeyboardEvent) => {
               <span :text="`AWS ${liveSummary().awsCount || {{ layoutSnap.byProvider.aws.resources }}}`">AWS {{ layoutSnap.byProvider.aws.resources }}</span>
             </a>
             <span class="text-line">·</span>
-            <a href="/dashboard?provider=gcp" class="inline-flex gap-1 items-center text-fg-muted whitespace-nowrap hover:text-fg-strong">
-              <span class="h-1.5 w-1.5 bg-blue-500 rounded-full"></span>
-              <span :text="`GCP ${liveSummary().gcpCount || {{ layoutSnap.byProvider.gcp.resources }}}`">GCP {{ layoutSnap.byProvider.gcp.resources }}</span>
-            </a>
+            <div data-gcp-popover class="relative">
+              <button type="button" @click="toggleGcpMenu()" class="inline-flex gap-1 items-center text-fg-muted whitespace-nowrap hover:text-fg-strong" title="Switch Google Cloud projects">
+                <span class="h-1.5 w-1.5 bg-blue-500 rounded-full"></span>
+                <span :text="`GCP ${liveSummary().gcpCount || {{ layoutSnap.byProvider.gcp.resources }}}`">GCP {{ layoutSnap.byProvider.gcp.resources }}</span>
+              </button>
+              <div :show="gcpMenuOpen()" class="absolute right-0 top-7 z-30 p-2.5 w-64 font-sans bg-panel border border-line rounded-panel shadow-xl ihq-popover-pop">
+                <div class="flex items-center justify-between mb-2">
+                  <span class="font-semibold text-fg-strong text-xs">Google Cloud Projects</span>
+                  <a href="/dashboard?provider=gcp" @click="gcpMenuOpen.set(false)" class="text-[10px] text-accent hover:underline">Filter GCP</a>
+                </div>
+                <div class="overflow-y-auto space-y-1 max-h-52">
+                  <template :for="proj in gcpProjectsList()" :key="proj.projectId">
+                    <label class="flex gap-2 items-center px-2 py-1 text-xs hover:bg-surface rounded-control cursor-pointer">
+                      <input type="checkbox" :checked="selectedGcpIds().includes(proj.projectId)" @change="toggleHeaderGcpProject(proj.projectId)" />
+                      <span class="flex-1 text-fg-strong truncate" :text="proj.name || proj.projectId"></span>
+                    </label>
+                  </template>
+                </div>
+                <div class="flex gap-1.5 items-center justify-end mt-2 pt-2 border-t border-line">
+                  <button type="button" @click="applyHeaderGcpProjects()" :disabled="gcpSwitchBusy()" class="px-2.5 py-1 font-semibold text-accent-ink text-[11px] bg-accent-solid hover:bg-accent-solid-hover rounded-control ihq-btn" :text="gcpSwitchBusy() ? 'Syncing...' : 'Apply'">Apply</button>
+                </div>
+              </div>
+            </div>
             <span class="text-line">·</span>
             <a href="/dashboard?provider=hetzner" class="inline-flex gap-1 items-center text-fg-muted whitespace-nowrap hover:text-fg-strong">
               <span class="h-1.5 w-1.5 bg-red-500 rounded-full"></span>

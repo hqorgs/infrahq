@@ -22,6 +22,8 @@ const theme = derived(() => desktopTheme(scheme(), themeId()))
 
 const profile = state(activeProfile())
 const projectedCents = keptState('ihq.desktop.projectedSpendCents', 0)
+const creditsAppliedCents = keptState('ihq.desktop.creditsAppliedCents', 0)
+const awsRunwayMonths = keptState<number | null>('ihq.desktop.awsRunwayMonths', null)
 const postureScore = keptState('ihq.desktop.postureScore', 100)
 const statusNotice = state('')
 const busy = state(false)
@@ -46,6 +48,8 @@ async function refreshTray(): Promise<void> {
       const data = (await res.json() as any).data
       if (data?.totals) {
         projectedCents.set(data.totals.projectedSpendCents ?? projectedCents())
+        creditsAppliedCents.set(data.totals.creditAppliedProjectedCents ?? 0)
+        awsRunwayMonths.set(data.byProvider?.aws?.credit?.runwayMonths ?? null)
         postureScore.set(data.totals.postureScore ?? postureScore())
         flashStatus('Synced live clouds')
       }
@@ -126,7 +130,7 @@ onMount(() => {
 
   <View class="flex-row gap-[8px]">
     <View class="flex-1 flex-col justify-between p-[12px] h-[68px] border rounded-[12px]" :style="theme().card">
-      <Text class="font-medium text-[10px]" :style="theme().secondary" :text="'EST. MONTHLY'" />
+      <Text class="font-medium text-[10px]" :style="theme().secondary" :text="creditsAppliedCents() > 0 ? 'NET MONTHLY' : 'EST. MONTHLY'" />
       <Text class="font-bold text-[18px]" :style="theme().text" :numberOfLines="1" :text="formatMoneyShort(projectedCents())" />
     </View>
     <View class="flex-1 flex-col justify-between p-[12px] h-[68px] border rounded-[12px]" :style="theme().card">
@@ -137,7 +141,7 @@ onMount(() => {
 
   <!-- Reserved fixed-height status strip (0px popover resize jump!) -->
   <View class="justify-center h-[18px]">
-    <Text class="font-mono text-[11px]" :style="statusNotice() ? theme().good : theme().caption" :numberOfLines="1" :text="statusNotice() || 'Ready · AWS, GCP & Hetzner'" />
+    <Text class="font-mono text-[11px]" :style="statusNotice() ? theme().good : theme().caption" :numberOfLines="1" :text="statusNotice() || (creditsAppliedCents() > 0 ? (`-${formatMoneyShort(creditsAppliedCents())} credits` + (awsRunwayMonths() ? ` · AWS ~${awsRunwayMonths()} mo` : '')) : 'Ready · AWS, GCP & Hetzner')" />
   </View>
 
   <View class="flex-row gap-[8px]">

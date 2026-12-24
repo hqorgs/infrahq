@@ -90,6 +90,49 @@ const focusedRowIndex = state(-1)
 const inspectedId = state('')
 const copiedId = state('')
 const alertBusyId = state('')
+const drawerActionBusy = state(false)
+const drawerActionMsg = state('')
+const deleteConfirmText = state('')
+const showDeleteConfirm = state(false)
+
+async function runDrawerLifecycle(action: 'snapshot' | 'reboot' | 'poweroff' | 'poweron' | 'delete') {
+  const node = inspectedNode()
+  if (!node || drawerActionBusy())
+    return
+  if (action === 'delete' && deleteConfirmText().trim() !== node.name) {
+    drawerActionMsg.set(`Type "${node.name}" to confirm deletion.`)
+    return
+  }
+  drawerActionBusy.set(true)
+  drawerActionMsg.set('')
+  try {
+    const res = await apiFetch(`/api/resources/${encodeURIComponent(node.id)}/action`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action, confirmName: action === 'delete' ? deleteConfirmText().trim() : undefined }),
+    })
+    const body = await res.json()
+    if (!res.ok || !body.ok) {
+      drawerActionMsg.set(body.error || `Action ${action} failed`)
+      return
+    }
+    const msg = body.receipt?.detail || `${action} ${body.receipt?.status || 'queued'} for ${node.name}`
+    drawerActionMsg.set(msg)
+    try {
+      (globalThis as any).window?.dispatchEvent?.(new CustomEvent('ihq:toast', { detail: { text: msg } }))
+    }
+    catch {}
+    if (action === 'delete') {
+      resources.set(resources().filter(r => r.id !== node.id))
+      showDeleteConfirm.set(false)
+      deleteConfirmText.set('')
+      inspectedId.set('')
+    }
+  }
+  finally {
+    drawerActionBusy.set(false)
+  }
+}
 
 function onMapClick(ev: MouseEvent) {
   const target = (ev.target as Element | null)?.closest?.('[data-region]') as HTMLElement | null
@@ -355,12 +398,14 @@ function compareHrefFor(node: any): string {
       </div>
     </div>
 
-    <!-- KPI 2: Est. Monthly + Budget Bar -->
-    <div class="flex gap-3 items-center justify-between p-3.5 bg-panel border border-line rounded-panel">
+    <!-- KPI 2: Est. Monthly (Net after Credits) + Budget Bar -->
+    <a href="/dashboard/spend" class="flex gap-3 items-center justify-between p-3.5 bg-panel hover:bg-surface/40 border border-line rounded-panel transition-colors" title="{{ snap.totals.creditAppliedProjectedCents > 0 ? `Gross ${formatUsdCents(snap.totals.grossProjectedSpendCents)} - ${formatUsdCents(snap.totals.creditAppliedProjectedCents)} cloud credits = ${formatUsdCents(snap.totals.projectedSpendCents)} net out-of-pocket` : 'Estimated monthly cloud spend' }}">
       <div class="min-w-0">
-        <p class="font-medium text-[10px] text-fg-muted tracking-[0.06em] uppercase">Est. Monthly</p>
+        <p class="font-medium text-[10px] text-fg-muted tracking-[0.06em] uppercase">{{ snap.totals.creditAppliedProjectedCents > 0 ? 'Net Monthly' : 'Est. Monthly' }}</p>
         <p class="mt-0.5 font-bold leading-tight tabular-nums text-2xl text-fg-strong">{{ formatUsdCents(snap.totals.projectedSpendCents) }}</p>
-        <p class="mt-0.5 text-[11px] text-fg-muted whitespace-nowrap">{{ formatUsdCents(snap.totals.mtdSpendCents) }} MTD</p>
+        <p class="mt-0.5 text-[11px] text-fg-muted whitespace-nowrap">
+          {{ formatUsdCents(snap.totals.mtdSpendCents) }} MTD@if(snap.totals.creditAppliedProjectedCents > 0) · <span class="text-success">-{{ formatUsdCents(snap.totals.creditAppliedProjectedCents) }} cr</span>@endif
+        </p>
       </div>
       <div class="flex flex-col gap-1 items-end shrink-0 w-20">
         <span class="font-mono tabular-nums text-[10px] text-fg-muted whitespace-nowrap">{{ budgetPct }}% cap</span>
@@ -368,7 +413,7 @@ function compareHrefFor(node: any): string {
           <div class="h-full {{ budgetPct >= 80 ? 'bg-danger' : 'bg-accent-solid' }} rounded-pill" style="width: {{ budgetPct }}%"></div>
         </div>
       </div>
-    </div>
+    </a>
 
     <!-- KPI 3: Savings + Optimization Chip -->
     <a href="/dashboard/spend" class="flex gap-3 items-center justify-between p-3.5 bg-panel hover:bg-surface/40 border border-line rounded-panel transition-colors group">
@@ -679,6 +724,22 @@ function compareHrefFor(node: any): string {
             class="mt-2 px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control"
             :text="copiedId() === inspectedNode().id ? '✓ Copied' : 'Copy Command'"
           ></button>
+        </div>
+
+        <div :show="inspectedNode().kind === 'compute' || inspectedNode().kind === 'firewall'" class="p-3 space-y-2 bg-surface rounded-control">
+          <p class="font-mono text-[10px] text-fg-muted tracking-[0.06em] uppercase">Live Lifecycle Actions</p>
+          <div class="flex flex-wrap gap-1.5">
+            <button type="button" :show="inspectedNode().kind === 'compute'" :disabled="drawerActionBusy()" @click="runDrawerLifecycle('snapshot')" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control ihq-btn">Snapshot</button>
+            <button type="button" :show="inspectedNode().kind === 'compute'" :disabled="drawerActionBusy()" @click="runDrawerLifecycle('reboot')" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control ihq-btn">Reboot</button>
+            <button type="button" :show="inspectedNode().kind === 'compute' && inspectedNode().status === 'running'" :disabled="drawerActionBusy()" @click="runDrawerLifecycle('poweroff')" class="px-2.5 py-1 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control ihq-btn">Power Off</button>
+            <button type="button" :show="inspectedNode().kind === 'compute' && inspectedNode().status === 'stopped'" :disabled="drawerActionBusy()" @click="runDrawerLifecycle('poweron')" class="px-2.5 py-1 font-medium text-success text-xs bg-success/10 border border-success/30 rounded-control ihq-btn">Power On</button>
+            <button type="button" :disabled="drawerActionBusy()" @click="showDeleteConfirm.set(!showDeleteConfirm()); deleteConfirmText.set('')" class="px-2.5 py-1 font-medium text-danger text-xs bg-danger/10 hover:bg-danger/15 border border-danger/30 rounded-control ihq-btn">Delete...</button>
+          </div>
+          <div :show="showDeleteConfirm()" class="flex gap-1.5 pt-2 border-t border-line">
+            <input type="text" :placeholder="`Type ${inspectedNode().name} to delete`" :value="deleteConfirmText()" @input="deleteConfirmText.set($event.target.value)" class="flex-1 min-w-0 px-2 py-1 font-mono text-fg-strong text-xs bg-panel border border-danger/40 rounded-control" />
+            <button type="button" :disabled="drawerActionBusy() || deleteConfirmText().trim() !== inspectedNode().name" @click="runDrawerLifecycle('delete')" class="px-2.5 py-1 font-semibold text-white text-xs bg-danger disabled:opacity-40 rounded-control ihq-btn">Confirm</button>
+          </div>
+          <p :show="drawerActionMsg() !== ''" class="font-mono text-[11px] text-fg-muted" :text="drawerActionMsg()"></p>
         </div>
 
         <!-- Related Open Security Findings -->

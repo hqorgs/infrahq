@@ -184,9 +184,9 @@ export function renderDailySpendChart(snapshot: FleetSnapshot): string {
 }
 
 export function renderSpendSankey(snapshot: FleetSnapshot): string {
-  const awsTotal = Math.round(snapshot.byProvider.aws.projectedCents / 100)
-  const gcpTotal = Math.round(snapshot.byProvider.gcp.projectedCents / 100)
-  const hetzTotal = Math.round(snapshot.byProvider.hetzner.projectedCents / 100)
+  const awsTotal = Math.round((snapshot.byProvider.aws.grossProjectedCents ?? snapshot.byProvider.aws.projectedCents) / 100)
+  const gcpTotal = Math.round((snapshot.byProvider.gcp.grossProjectedCents ?? snapshot.byProvider.gcp.projectedCents) / 100)
+  const hetzTotal = Math.round((snapshot.byProvider.hetzner.grossProjectedCents ?? snapshot.byProvider.hetzner.projectedCents) / 100)
   const nodes = [
     { id: 'total', label: 'Projected Bill', column: 0, color: '#78716c' },
     { id: 'aws', label: 'AWS', column: 1, color: PROVIDER_COLORS.aws },

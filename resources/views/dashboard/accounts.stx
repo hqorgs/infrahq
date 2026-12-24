@@ -1,10 +1,17 @@
 @extends('layouts/dashboard')
 
 <script server>
-import { listApiTokens, listStoredAccounts, listWebhookDeliveries, listWebhooks } from '../../../app/Support/state-store'
+import { formatUsdCents } from '../../../app/Billing/limits'
+import { getFleetSnapshot, getLocalCloudDiscoveryStatus } from '../../../app/Services/InfraInventoryService'
+import { getCloudCredits, listApiTokens, listStoredAccounts, listWebhookDeliveries, listWebhooks } from '../../../app/Support/state-store'
 
 const pageTitle = 'Cloud Accounts & Alerts'
 const navActive = '/dashboard/accounts'
+const localClouds = getLocalCloudDiscoveryStatus('team-default')
+const liveSnap = await getFleetSnapshot({ teamId: 'team-default' })
+const cloudCredits = getCloudCredits('team-default')
+const activeAwsLabel = localClouds.selected.awsProfiles.join(', ') || 'Not selected'
+const activeGcpLabel = localClouds.selected.gcpProjects.join(', ') || 'Not selected'
 const accountsSeedJson = JSON.stringify({
   accounts: listStoredAccounts('team-default').map(a => ({ id: a.id, provider: a.provider, label: a.label, region: a.region, status: a.status, allowWriteActions: a.allowWriteActions })),
   webhooks: listWebhooks('team-default'),
@@ -189,23 +196,44 @@ async function connectAccount() {
 <div class="flex flex-col gap-8">
 
   <div class="grid gap-6 grid-cols-1 md:grid-cols-3">
-    <div class="flex flex-col gap-3 items-start p-6 bg-panel border border-line rounded-panel">
-      <ProviderBadge provider="aws" />
+    <div class="flex flex-col gap-3 items-start p-5 bg-panel border border-line rounded-panel">
+      <div class="flex items-center justify-between w-full">
+        <ProviderBadge provider="aws" />
+        <span class="px-2 py-0.5 font-mono text-[10px] rounded-pill {{ liveSnap.byProvider.aws.resources > 0 ? 'bg-success/15 text-success' : 'bg-surface text-fg-muted' }}">{{ liveSnap.byProvider.aws.resources > 0 ? `Live · ${liveSnap.byProvider.aws.resources} res` : 'Disconnected' }}</span>
+      </div>
       <h2 class="font-semibold text-base text-fg-strong">Amazon Web Services</h2>
-      <p class="text-fg-muted text-sm">Connect via IAM Role ARN (STS AssumeRole + External ID) or read-only access keys. Discovers EC2, RDS, S3, CloudFront, Lambda, Route53, and Cost Explorer.</p>
-      <code class="block p-2.5 w-full font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">AWS_PROFILE / IAM Role ARN</code>
+      <p class="font-mono text-fg-muted text-xs">Profile: <strong class="text-fg-strong">{{ activeAwsLabel }}</strong> ({{ localClouds.awsProfiles.length }} in ~/.aws/credentials)</p>
+      <div class="flex items-center justify-between p-2.5 w-full font-mono text-xs bg-surface border border-line rounded-control">
+        <span class="text-fg-muted">Credits: <strong class="text-success">${{ cloudCredits.aws.balanceUsd.toLocaleString() }}</strong> pool</span>
+        <span class="font-semibold text-fg-strong">{{ formatUsdCents(liveSnap.byProvider.aws.projectedCents) }}/mo net</span>
+      </div>
+      <a href="/dashboard/settings" class="text-accent text-xs hover:underline">Manage profiles &amp; regions &rarr;</a>
     </div>
-    <div class="flex flex-col gap-3 items-start p-6 bg-panel border border-line rounded-panel">
-      <ProviderBadge provider="gcp" />
+    <div class="flex flex-col gap-3 items-start p-5 bg-panel border border-line rounded-panel">
+      <div class="flex items-center justify-between w-full">
+        <ProviderBadge provider="gcp" />
+        <span class="px-2 py-0.5 font-mono text-[10px] rounded-pill {{ liveSnap.byProvider.gcp.resources > 0 ? 'bg-success/15 text-success' : 'bg-surface text-fg-muted' }}">{{ liveSnap.byProvider.gcp.resources > 0 ? `Live · ${liveSnap.byProvider.gcp.resources} res` : 'Disconnected' }}</span>
+      </div>
       <h2 class="font-semibold text-base text-fg-strong">Google Cloud Platform</h2>
-      <p class="text-fg-muted text-sm">Drop a read-only Service Account JSON (`roles/viewer`, `roles/monitoring.viewer`). Discovers Compute Engine, Cloud SQL, Cloud Run, GKE, GCS, Firewalls, and Cloud DNS.</p>
-      <code class="block p-2.5 w-full font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">GCP_SERVICE_ACCOUNT_JSON</code>
+      <p class="font-mono text-fg-muted text-xs">Project: <strong class="text-fg-strong">{{ activeGcpLabel }}</strong> ({{ localClouds.gcpProjects.length }} discovered via gcloud)</p>
+      <div class="flex items-center justify-between p-2.5 w-full font-mono text-xs bg-surface border border-line rounded-control">
+        <span class="text-fg-muted">Credits: <strong class="text-success">${{ cloudCredits.gcp.monthlyAllowanceUsd.toLocaleString() }}/mo</strong></span>
+        <span class="font-semibold text-fg-strong">{{ formatUsdCents(liveSnap.byProvider.gcp.projectedCents) }}/mo net</span>
+      </div>
+      <a href="/dashboard/settings" class="text-accent text-xs hover:underline">Select GCP projects &rarr;</a>
     </div>
-    <div class="flex flex-col gap-3 items-start p-6 bg-panel border border-line rounded-panel">
-      <ProviderBadge provider="hetzner" />
+    <div class="flex flex-col gap-3 items-start p-5 bg-panel border border-line rounded-panel">
+      <div class="flex items-center justify-between w-full">
+        <ProviderBadge provider="hetzner" />
+        <span class="px-2 py-0.5 font-mono text-[10px] rounded-pill {{ localClouds.hetzner.detected ? 'bg-success/15 text-success' : 'bg-surface text-fg-muted' }}">{{ localClouds.hetzner.detected ? `Live · ${liveSnap.byProvider.hetzner.resources} res` : 'Disconnected' }}</span>
+      </div>
       <h2 class="font-semibold text-base text-fg-strong">Hetzner Cloud</h2>
-      <p class="text-fg-muted text-sm">Paste a read-only Hetzner Cloud project API token. Discovers Servers, Volumes, Load Balancers, Firewalls, Networks, Floating IPs, and live CPU/Network metrics.</p>
-      <code class="block p-2.5 w-full font-mono text-fg-muted text-xs bg-surface border border-line rounded-control">HETZNER_API_TOKEN</code>
+      <p class="font-mono text-fg-muted text-xs">Account: <strong class="text-fg-strong">{{ localClouds.hetzner.label || 'Not configured' }}</strong> · 20 TB free egress</p>
+      <div class="flex items-center justify-between p-2.5 w-full font-mono text-xs bg-surface border border-line rounded-control">
+        <span class="text-fg-muted">Credits: ${{ cloudCredits.hetzner.balanceUsd.toLocaleString() }}</span>
+        <span class="font-semibold text-fg-strong">{{ formatUsdCents(liveSnap.byProvider.hetzner.projectedCents) }}/mo net</span>
+      </div>
+      <a href="/dashboard/spend" class="text-accent text-xs hover:underline">View spend &amp; credits &rarr;</a>
     </div>
   </div>
 

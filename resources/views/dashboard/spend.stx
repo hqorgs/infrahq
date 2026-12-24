@@ -4,12 +4,13 @@
 import { formatUsdCents } from '../../../app/Billing/limits'
 import { renderDailySpendChart, renderSpendSankey } from '../../../app/Services/ChartsAndMapsService'
 import { computeFinOpsUnitEconomics, getArm64SpotRecommendations, getFleetSnapshot, getUpstreamProviderStatuses } from '../../../app/Services/InfraInventoryService'
-import { getBudgetSettings, listGpuNodes } from '../../../app/Support/state-store'
+import { getBudgetSettings, getCloudCredits, listGpuNodes } from '../../../app/Support/state-store'
 
 const pageTitle = 'Spend & FinOps Guardrails'
 const navActive = '/dashboard/spend'
 const snap = await getFleetSnapshot()
 const budget = getBudgetSettings()
+const cloudCredits = getCloudCredits()
 const unitEconomics = computeFinOpsUnitEconomics(snap)
 const armSpotAdvisor = getArm64SpotRecommendations(snap)
 const armSpotSavingsLabel = formatUsdCents(armSpotAdvisor.reduce((s, r) => s + r.monthlySavingsCents, 0))
@@ -33,6 +34,7 @@ const spendSeedJson = JSON.stringify({
     autoHibernateOnCap: Boolean(budget.autoHibernateOnCap),
     currency: budget.currency || 'USD',
   },
+  credits: cloudCredits,
   waste: wasteItems.map(w => ({ id: w.id, cents: w.monthlySavingsCents || 0 })),
 }).replace(/</g, '\\u003c')
 </script>
@@ -43,6 +45,11 @@ const alertPct = state(80)
 const hardCapEnabled = state(false)
 const autoHibernateOnCap = state(false)
 const currency = state<'USD' | 'EUR' | 'GBP'>('USD')
+const awsCreditPoolUsd = state(1000)
+const awsCreditAsOf = state('')
+const gcpMonthlyCreditUsd = state(100)
+const hetznerCreditPoolUsd = state(0)
+const savingCredits = state(false)
 const activeTab = state<'overview' | 'savings' | 'guardrails'>('overview')
 const arbitrageReport = state<any>(null)
 const anomalyReport = state<any>(null)
@@ -107,6 +114,12 @@ onMount(async () => {
         autoHibernateOnCap.set(Boolean(seed.budget.autoHibernateOnCap))
         if (seed.budget.currency)
           currency.set(seed.budget.currency)
+      }
+      if (seed.credits) {
+        awsCreditPoolUsd.set(Number(seed.credits.aws?.balanceUsd ?? 0))
+        awsCreditAsOf.set(String(seed.credits.aws?.asOfDate || ''))
+        gcpMonthlyCreditUsd.set(Number(seed.credits.gcp?.monthlyAllowanceUsd ?? 0))
+        hetznerCreditPoolUsd.set(Number(seed.credits.hetzner?.balanceUsd ?? 0))
       }
       if (Array.isArray(seed.waste) && seed.waste.length) {
         wasteLookup.set(seed.waste)
@@ -174,37 +187,72 @@ async function saveBudget() {
     fireToast(`Saved ${fmtMoney(budgetUsd())}/mo cap (alert ${alertPct()}%)`)
   }
 }
+
+async function saveCredits() {
+  if (savingCredits())
+    return
+  savingCredits.set(true)
+  try {
+    const res = await apiFetch('/api/credits', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        aws: { mode: 'pool', balanceUsd: Number(awsCreditPoolUsd()) || 0, asOfDate: awsCreditAsOf().trim() },
+        gcp: { mode: 'monthly', monthlyAllowanceUsd: Number(gcpMonthlyCreditUsd()) || 0 },
+        hetzner: { mode: 'pool', balanceUsd: Number(hetznerCreditPoolUsd()) || 0 },
+      }),
+    })
+    if (res.ok) {
+      fireToast('Saved cloud credits. Refreshing net spend...')
+      setTimeout(() => location.reload(), 350)
+    }
+  }
+  finally {
+    savingCredits.set(false)
+  }
+}
 </script>
 
 @section('content')
 <div id="ihq-spend-seed" hidden style="display:none" data-seed="{{ spendSeedJson }}"></div>
 <div class="flex flex-col gap-4">
-  <!-- 3-Up Provider Summary Strip + Currency/CSV Controls -->
+  <!-- 3-Up Provider Summary Strip (Net Out-of-Pocket + Credit Coverage) -->
   <div class="grid gap-3 grid-cols-1 sm:grid-cols-3">
-    <div class="flex items-center justify-between p-3.5 bg-panel border border-line rounded-panel">
+    <div class="flex items-start justify-between p-3.5 bg-panel border border-line rounded-panel">
       <div>
         <ProviderBadge provider="aws" />
-        <p class="mt-1.5 font-bold font-mono tabular-nums text-fg-strong text-xl">{{ formatUsdCents(snap.byProvider.aws.projectedCents) }}<span class="font-normal text-fg-muted text-xs">/mo</span></p>
+        <p class="mt-1.5 font-bold font-mono tabular-nums text-fg-strong text-xl">{{ formatUsdCents(snap.byProvider.aws.projectedCents) }}<span class="font-normal text-fg-muted text-xs">/mo net</span></p>
+        @if(snap.byProvider.aws.credit.balanceCents > 0)
+          <p class="mt-0.5 font-mono text-[11px] text-success">Gross {{ formatUsdCents(snap.byProvider.aws.grossProjectedCents) }} · {{ formatUsdCents(snap.byProvider.aws.credit.balanceCents) }} pool@if(snap.byProvider.aws.credit.runwayMonths) (~{{ snap.byProvider.aws.credit.runwayMonths }} mo)@endif</p>
+        @endif
       </div>
       <div class="font-mono text-[11px] text-fg-muted text-right">
         <p>{{ snap.byProvider.aws.resources }} res</p>
-        <p>{{ formatUsdCents(snap.byProvider.aws.mtdSpendCents) }} MTD</p>
+        <p>{{ formatUsdCents(snap.byProvider.aws.mtdSpendCents) }} net MTD</p>
       </div>
     </div>
-    <div class="flex items-center justify-between p-3.5 bg-panel border border-line rounded-panel">
+    <div class="flex items-start justify-between p-3.5 bg-panel border border-line rounded-panel">
       <div>
         <ProviderBadge provider="gcp" />
-        <p class="mt-1.5 font-bold font-mono tabular-nums text-fg-strong text-xl">{{ formatUsdCents(snap.byProvider.gcp.projectedCents) }}<span class="font-normal text-fg-muted text-xs">/mo</span></p>
+        <p class="mt-1.5 font-bold font-mono tabular-nums text-fg-strong text-xl">{{ formatUsdCents(snap.byProvider.gcp.projectedCents) }}<span class="font-normal text-fg-muted text-xs">/mo net</span></p>
+        @if(snap.byProvider.gcp.credit.monthlyAllowanceCents > 0)
+          <p class="mt-0.5 font-mono text-[11px] text-success">Gross {{ formatUsdCents(snap.byProvider.gcp.grossProjectedCents) }} · {{ formatUsdCents(snap.byProvider.gcp.credit.monthlyAllowanceCents) }}/mo cr ({{ formatUsdCents(snap.byProvider.gcp.credit.unusedMonthlyCents) }} left)</p>
+        @endif
       </div>
       <div class="font-mono text-[11px] text-fg-muted text-right">
         <p>{{ snap.byProvider.gcp.resources }} res</p>
-        <p>{{ formatUsdCents(snap.byProvider.gcp.mtdSpendCents) }} MTD</p>
+        <p>{{ formatUsdCents(snap.byProvider.gcp.mtdSpendCents) }} net MTD</p>
       </div>
     </div>
-    <div class="flex items-center justify-between p-3.5 bg-panel border border-line rounded-panel">
+    <div class="flex items-start justify-between p-3.5 bg-panel border border-line rounded-panel">
       <div>
         <ProviderBadge provider="hetzner" />
-        <p class="mt-1.5 font-bold font-mono tabular-nums text-fg-strong text-xl">{{ formatUsdCents(snap.byProvider.hetzner.projectedCents) }}<span class="font-normal text-fg-muted text-xs">/mo</span></p>
+        <p class="mt-1.5 font-bold font-mono tabular-nums text-fg-strong text-xl">{{ formatUsdCents(snap.byProvider.hetzner.projectedCents) }}<span class="font-normal text-fg-muted text-xs">/mo net</span></p>
+        @if(snap.byProvider.hetzner.credit.balanceCents > 0)
+          <p class="mt-0.5 font-mono text-[11px] text-success">Gross {{ formatUsdCents(snap.byProvider.hetzner.grossProjectedCents) }} · {{ formatUsdCents(snap.byProvider.hetzner.credit.balanceCents) }} credits</p>
+        @else
+          <p class="mt-0.5 font-mono text-[11px] text-fg-muted">Out-of-pocket · 20 TB free egress</p>
+        @endif
       </div>
       <div class="font-mono text-[11px] text-fg-muted text-right">
         <p>{{ snap.byProvider.hetzner.resources }} res</p>
@@ -262,7 +310,36 @@ async function saveBudget() {
           <label class="block mb-1 text-fg-muted text-xs">Alert at (%)</label>
           <input type="number" min="25" max="100" step="5" :value="alertPct()" @input="alertPct.set(Number($event.target.value) || 80)" class="px-3 py-1.5 w-20 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
         </div>
-        <button type="button" @click="saveBudget()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Save Guardrail</button>
+        <button type="button" @click="saveBudget()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control ihq-btn">Save Guardrail</button>
+      </div>
+    </div>
+
+    <!-- Cloud Credits & Promotional Allowances -->
+    <div class="mt-5 pt-4 border-t border-line">
+      <div class="flex flex-wrap gap-4 items-end justify-between">
+        <div>
+          <h3 class="font-semibold text-fg-strong text-sm">Cloud Credits &amp; Monthly Allowances</h3>
+          <p class="mt-0.5 text-fg-muted text-xs">Automatically offsets gross provider usage to compute true net out-of-pocket monthly spend and credit runway.</p>
+        </div>
+        <div class="flex flex-wrap gap-3 items-end">
+          <div>
+            <label class="block mb-1 text-fg-muted text-xs">AWS Credit Pool (USD)</label>
+            <input type="number" min="0" max="1000000" step="50" :value="awsCreditPoolUsd()" @input="awsCreditPoolUsd.set(Number($event.target.value) || 0)" class="px-3 py-1.5 w-32 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          </div>
+          <div>
+            <label class="block mb-1 text-fg-muted text-xs">AWS As-Of Date (Auto-Burn)</label>
+            <input type="date" :value="awsCreditAsOf()" @input="awsCreditAsOf.set($event.target.value)" class="px-2.5 py-1.5 w-36 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          </div>
+          <div>
+            <label class="block mb-1 text-fg-muted text-xs">GCP Monthly Credit (USD/mo)</label>
+            <input type="number" min="0" max="100000" step="10" :value="gcpMonthlyCreditUsd()" @input="gcpMonthlyCreditUsd.set(Number($event.target.value) || 0)" class="px-3 py-1.5 w-32 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          </div>
+          <div>
+            <label class="block mb-1 text-fg-muted text-xs">Hetzner Credits (USD)</label>
+            <input type="number" min="0" max="100000" step="10" :value="hetznerCreditPoolUsd()" @input="hetznerCreditPoolUsd.set(Number($event.target.value) || 0)" class="px-3 py-1.5 w-28 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          </div>
+          <button type="button" @click="saveCredits()" :disabled="savingCredits()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control ihq-btn" :text="savingCredits() ? 'Saving...' : 'Save Credits'">Save Credits</button>
+        </div>
       </div>
     </div>
   </div>
@@ -329,6 +406,25 @@ async function saveBudget() {
             </tr>
           @endforeach
         </tbody>
+        @if(snap.totals.creditAppliedProjectedCents > 0)
+          <tfoot class="bg-surface/50 border-t border-line">
+            <tr>
+              <td colspan="2" class="px-5 py-2.5 text-fg-muted text-xs">Gross Cloud Usage</td>
+              <td class="px-5 py-2.5 font-mono tabular-nums text-fg-muted text-right">{{ formatUsdCents(snap.totals.grossMtdSpendCents) }}</td>
+              <td class="px-5 py-2.5 font-mono tabular-nums text-fg-muted text-right">{{ formatUsdCents(snap.totals.grossProjectedSpendCents) }}</td>
+            </tr>
+            <tr>
+              <td colspan="2" class="px-5 py-2.5 font-medium text-success text-xs">Cloud Credits Applied (AWS {{ formatUsdCents(snap.byProvider.aws.credit.balanceCents) }} pool · GCP {{ formatUsdCents(snap.byProvider.gcp.credit.monthlyAllowanceCents) }}/mo)</td>
+              <td class="px-5 py-2.5 font-mono tabular-nums text-success text-right">-{{ formatUsdCents(snap.totals.creditAppliedMtdCents) }}</td>
+              <td class="px-5 py-2.5 font-mono tabular-nums text-success text-right">-{{ formatUsdCents(snap.totals.creditAppliedProjectedCents) }}</td>
+            </tr>
+            <tr class="border-t border-line">
+              <td colspan="2" class="px-5 py-3 font-semibold text-fg-strong text-xs">Net Out-of-Pocket Bill</td>
+              <td class="px-5 py-3 font-mono font-semibold tabular-nums text-fg-strong text-right">{{ formatUsdCents(snap.totals.mtdSpendCents) }}</td>
+              <td class="px-5 py-3 font-mono font-bold tabular-nums text-fg-strong text-right">{{ formatUsdCents(snap.totals.projectedSpendCents) }}</td>
+            </tr>
+          </tfoot>
+        @endif
       </table>
     </div>
   </div>

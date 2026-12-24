@@ -26,16 +26,65 @@ const highCount = mergedFindings.filter(f => f.severity === 'high').length
 const postureSeedJson = JSON.stringify({
   findings: mergedFindings,
   score: initialScore,
+  orphanedResources: snap.orphanedResources || [],
 }).replace(/</g, '\\u003c')
 </script>
 
 <script client>
 const findings = state<any[]>([])
+const orphaned = state<any[]>([])
 const score = state(0)
 const severityFilter = state('all')
 const providerFilter = state('all')
 const euModeEnabled = state(false)
 const scanBusy = state(false)
+const remediateBusyId = state('')
+
+async function lockDownFinding(f: any) {
+  if (remediateBusyId())
+    return
+  const cmd = f.remediationCli || f.remediation
+  const ok = await stxConfirm(`Lock down "${f.title}" (${f.resourceName})?\n\nCommand:\n${cmd}`)
+  if (!ok)
+    return
+  remediateBusyId.set(f.id)
+  try {
+    const res = await apiFetch(`/api/posture/${encodeURIComponent(f.id)}/remediate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ execute: true }),
+    })
+    const body = await res.json()
+    if (!res.ok || !body.ok) {
+      fireToast(body.error || 'Remediation failed')
+      return
+    }
+    findings.set(findings().map(item => item.id === f.id ? { ...item, status: 'fixed' } : item))
+    fireToast(body.output || `Locked down ${f.resourceName}`)
+  }
+  finally {
+    remediateBusyId.set('')
+  }
+}
+
+async function cleanupOrphan(item: any) {
+  const ok = await stxConfirm(`Delete orphaned ${item.kind} "${item.name}" (${item.provider.toUpperCase()})?`)
+  if (!ok)
+    return
+  const res = await apiFetch(`/api/resources/${encodeURIComponent(item.id)}/action`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'delete', confirmName: item.name }),
+  })
+  const body = await res.json()
+  if (res.ok && body.ok) {
+    orphaned.set(orphaned().filter(x => x.id !== item.id))
+    fireToast(body.receipt?.detail || `Cleaned up ${item.name}`)
+  }
+  else {
+    fireToast(body.error || `Could not delete ${item.name}`)
+  }
+}
 
 function fireToast(text: string) {
   try {
@@ -81,6 +130,8 @@ onMount(async () => {
       const seed = JSON.parse(seedTxt)
       if (Array.isArray(seed.findings))
         findings.set(seed.findings)
+      if (Array.isArray(seed.orphanedResources))
+        orphaned.set(seed.orphanedResources)
       if (typeof seed.score === 'number')
         score.set(seed.score)
       return
@@ -204,9 +255,10 @@ async function copyCli(cmd: string) {
             <span :show="f.status !== 'open'" class="px-2 py-0.5 font-mono text-[11px] text-success uppercase bg-success/10 rounded-pill" :text="f.status"></span>
           </div>
           <div class="flex gap-1.5 items-center">
-            <button type="button" :show="f.status === 'open'" @click="setStatus(f.id, 'fixed')" class="px-2.5 py-1 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Mark Fixed</button>
-            <button type="button" :show="f.status === 'open'" @click="setStatus(f.id, 'muted')" class="px-2.5 py-1 font-medium text-fg-muted text-xs bg-surface border border-line rounded-control">Mute</button>
-            <button type="button" :show="f.status !== 'open'" @click="setStatus(f.id, 'open')" class="px-2.5 py-1 font-medium text-fg-muted text-xs bg-surface border border-line rounded-control">Reopen</button>
+            <button type="button" :show="f.status === 'open'" :disabled="remediateBusyId() === f.id" @click="lockDownFinding(f)" class="px-2.5 py-1 font-semibold text-white text-xs bg-danger hover:bg-danger/90 rounded-control ihq-btn" :text="remediateBusyId() === f.id ? 'Locking...' : 'Lock Down'">Lock Down</button>
+            <button type="button" :show="f.status === 'open'" @click="setStatus(f.id, 'fixed')" class="px-2.5 py-1 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control ihq-btn">Mark Fixed</button>
+            <button type="button" :show="f.status === 'open'" @click="setStatus(f.id, 'muted')" class="px-2.5 py-1 font-medium text-fg-muted text-xs bg-surface border border-line rounded-control ihq-btn">Mute</button>
+            <button type="button" :show="f.status !== 'open'" @click="setStatus(f.id, 'open')" class="px-2.5 py-1 font-medium text-fg-muted text-xs bg-surface border border-line rounded-control ihq-btn">Reopen</button>
           </div>
         </div>
         <p class="text-fg-muted text-sm" :text="f.description"></p>
@@ -216,6 +268,28 @@ async function copyCli(cmd: string) {
         </div>
       </article>
     </template>
+  </div>
+
+  <!-- Orphaned Cloud Resources Hygiene -->
+  <div :show="orphaned().length > 0" class="p-5 bg-panel border border-line rounded-panel">
+    <div class="flex items-center justify-between mb-3">
+      <div>
+        <h2 class="font-semibold text-fg-strong text-sm">Orphaned Resource Hygiene</h2>
+        <p class="text-fg-muted text-xs">Unattached firewalls or volumes left behind after host deletion.</p>
+      </div>
+      <span class="px-2 py-0.5 font-mono text-[11px] text-fg-muted bg-surface border border-line rounded-pill" :text="`${orphaned().length} item(s)`"></span>
+    </div>
+    <div class="flex flex-col gap-2">
+      <template :for="item in orphaned()" :key="item.id">
+        <div class="flex flex-wrap gap-3 items-center justify-between p-3 bg-surface/70 border border-line rounded-control">
+          <div class="min-w-0">
+            <p class="font-mono font-semibold text-fg-strong text-xs" :text="`${item.name} (${item.provider.toUpperCase()} · ${item.kind} · ${item.region})`"></p>
+            <p class="mt-0.5 text-fg-muted text-xs" :text="item.reason"></p>
+          </div>
+          <button type="button" @click="cleanupOrphan(item)" class="px-2.5 py-1 font-semibold text-danger text-xs bg-danger/10 hover:bg-danger/15 border border-danger/30 rounded-control ihq-btn">Delete Orphan</button>
+        </div>
+      </template>
+    </div>
   </div>
 </div>
 @endsection

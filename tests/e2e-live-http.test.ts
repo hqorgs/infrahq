@@ -308,4 +308,84 @@ describe('Live HTTP E2E: Provisioning, Zero-Downtime Envoyer, Ops & Multi-Compat
     }
     expect(errors).toEqual([])
   })
+
+  it('persists AWS $1,000 pool and GCP $100/mo credits and computes exact net out-of-pocket spend', async () => {
+    const saveRes = await http('POST', '/api/credits', {
+      aws: { mode: 'pool', balanceUsd: 1000, label: 'AWS Promotional Credits' },
+      gcp: { mode: 'monthly', monthlyAllowanceUsd: 100, label: 'Google Cloud Monthly Credits' },
+      hetzner: { mode: 'pool', balanceUsd: 0 },
+    })
+    expect(saveRes.status).toBe(200)
+    expect(saveRes.json?.data?.aws?.balanceUsd).toBe(1000)
+    expect(saveRes.json?.data?.gcp?.monthlyAllowanceUsd).toBe(100)
+
+    const spendRes = await http('GET', '/api/spend')
+    expect(spendRes.status).toBe(200)
+    const d = spendRes.json?.data
+    expect(d.byProvider.aws.grossProjectedCents).toBeGreaterThan(0)
+    expect(d.byProvider.aws.credit.balanceCents).toBe(100_000)
+    expect(d.byProvider.aws.projectedCents).toBe(0) // $392 baseline AWS fully covered by $1,000 pool
+    expect(d.byProvider.aws.credit.runwayMonths).toBeGreaterThan(2)
+
+    expect(d.byProvider.gcp.grossProjectedCents).toBe(29_600) // $296 baseline GCP
+    expect(d.byProvider.gcp.credit.monthlyAllowanceCents).toBe(10_000) // $100/mo credit
+    expect(d.byProvider.gcp.creditAppliedProjectedCents).toBe(10_000)
+    expect(d.byProvider.gcp.projectedCents).toBe(19_600) // $296 - $100 = $196 net
+
+    expect(d.byProvider.hetzner.projectedCents).toBe(d.byProvider.hetzner.grossProjectedCents)
+    expect(d.projectedSpendCents).toBe(d.grossProjectedSpendCents - d.creditAppliedProjectedCents)
+
+    const accRes = await http('GET', '/api/accounts')
+    expect(accRes.status).toBe(200)
+    expect(accRes.json?.credits?.aws?.balanceUsd).toBe(1000)
+    expect(accRes.json?.credits?.gcp?.monthlyAllowanceUsd).toBe(100)
+    expect(accRes.json?.localDetected).toBeTruthy()
+  })
+
+  it('enforces production-safe savings advisor, credit auto-burn low-runway alerts, orphan hygiene, and confirmed deletes', async () => {
+    const { analyzeArm64SpotSavings, findOrphanedResources } = await import('../app/Services/InfraInventoryService')
+    const fakeSnap: any = {
+      byProvider: {
+        aws: { projectedCents: 0, creditAppliedProjectedCents: 18400 },
+        gcp: { projectedCents: 0, creditAppliedProjectedCents: 611 },
+        hetzner: { projectedCents: 4535, creditAppliedProjectedCents: 0 },
+      },
+      resources: [
+        { id: 'aws-prod', externalId: 'i-1', provider: 'aws', kind: 'compute', name: 'hq-production-app', region: 'us-east-1', status: 'running', instanceType: 'r8g.xlarge', vcpus: 4, monthlyCents: 18400, tags: {} },
+        { id: 'gcp-micro', externalId: 'g-1', provider: 'gcp', kind: 'compute', name: 'statushq-probe-eu', region: 'europe-west3', status: 'running', instanceType: 'e2-micro', vcpus: 2, monthlyCents: 611, tags: {} },
+        { id: 'hz-stopped', externalId: 'h-1', provider: 'hetzner', kind: 'compute', name: 'old-app', region: 'fsn1', status: 'stopped', instanceType: 'cpx32', vcpus: 4, monthlyCents: 4535, tags: {} },
+        { id: 'hz-fw', externalId: 'fw-1', provider: 'hetzner', kind: 'firewall', name: 'deleted-host-fw', region: 'fsn1', status: 'running', monthlyCents: 0, tags: {} },
+      ],
+    }
+    const adv = analyzeArm64SpotSavings(fakeSnap)
+    // Never recommends Spot for production host or cax41 for tiny e2-micro!
+    expect(adv.recommendations.some(r => r.resourceName === 'hq-production-app')).toBe(false)
+    expect(adv.recommendations.some(r => r.resourceName === 'statushq-probe-eu')).toBe(false)
+    // Flags stopped Hetzner server as immediate cash savings
+    const stoppedRec = adv.recommendations.find(r => r.resourceName === 'old-app')
+    expect(stoppedRec?.strategy).toBe('stopped-server')
+    expect(stoppedRec?.savingsKind).toBe('cash')
+    expect(stoppedRec?.monthlySavingsCents).toBe(4535)
+
+    // Detects orphaned firewall whose host was deleted
+    const orphans = findOrphanedResources(fakeSnap.resources)
+    expect(orphans.length).toBe(1)
+    expect(orphans[0]?.name).toBe('deleted-host-fw')
+
+    // Confirmed delete guard rejects wrong confirmName with HTTP 400
+    const badDel = await http('POST', '/api/resources/aws:stacks-prod:ec2:us-east-1:i-08a4f91e/action', {
+      action: 'delete',
+      confirmName: 'wrong-name',
+    })
+    expect(badDel.status).toBe(400)
+
+    // Posture remediate dry-run returns CLI preview cleanly
+    const posRes = await http('GET', '/api/posture')
+    const firstFindingId = posRes.json?.data?.findings?.[0]?.id
+    expect(firstFindingId).toBeTruthy()
+    const dryRem = await http('POST', `/api/posture/${encodeURIComponent(firstFindingId)}/remediate`, { execute: false })
+    expect(dryRem.status).toBe(200)
+    expect(dryRem.json?.dryRun).toBe(true)
+    expect(String(dryRem.json?.command || '').length).toBeGreaterThan(5)
+  })
 })

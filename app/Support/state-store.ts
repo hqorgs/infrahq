@@ -53,6 +53,20 @@ export interface BudgetSettings {
   currency: 'USD' | 'EUR' | 'GBP'
 }
 
+export interface ProviderCreditConfig {
+  mode: 'pool' | 'monthly'
+  balanceUsd: number
+  monthlyAllowanceUsd: number
+  label: string
+  asOfDate?: string
+}
+
+export interface CloudCreditSettings {
+  aws: ProviderCreditConfig
+  gcp: ProviderCreditConfig
+  hetzner: ProviderCreditConfig
+}
+
 export interface ProjectRecord {
   id: string
   teamId: string
@@ -937,6 +951,142 @@ export function saveBudgetSettings(settings: Partial<BudgetSettings> & { monthly
   setOverride('budget', 'autoHibernateOnCap', String(next.autoHibernateOnCap), teamId)
   setOverride('budget', 'currency', next.currency, teamId)
   return next
+}
+
+function isTestRuntime(): boolean {
+  return process.env.APP_ENV === 'test' || process.env.NODE_ENV === 'test' || Boolean(process.env.CI)
+}
+
+export function getCloudCredits(teamId = 'team-default'): CloudCreditSettings {
+  const map = getOverrideMap('cloud_credits', teamId)
+  const testMode = isTestRuntime()
+  const envAws = process.env.INFRAHQ_AWS_CREDITS_USD !== undefined
+    ? Number(process.env.INFRAHQ_AWS_CREDITS_USD)
+    : (testMode ? 0 : 1000)
+  const envGcp = process.env.INFRAHQ_GCP_MONTHLY_CREDITS_USD !== undefined
+    ? Number(process.env.INFRAHQ_GCP_MONTHLY_CREDITS_USD)
+    : (testMode ? 0 : 100)
+  const envHetzner = process.env.INFRAHQ_HETZNER_CREDITS_USD !== undefined
+    ? Number(process.env.INFRAHQ_HETZNER_CREDITS_USD)
+    : 0
+
+  const awsBalance = map.has('aws.balanceUsd') ? Number(map.get('aws.balanceUsd')) : envAws
+  const awsMode = map.get('aws.mode') === 'monthly' ? 'monthly' : 'pool'
+  const awsMonthly = map.has('aws.monthlyAllowanceUsd') ? Number(map.get('aws.monthlyAllowanceUsd')) : 0
+  const awsLabel = map.get('aws.label') || 'AWS Promotional Credits'
+  const awsAsOf = map.get('aws.asOfDate') || process.env.INFRAHQ_AWS_CREDITS_AS_OF || undefined
+
+  const gcpMode = map.get('gcp.mode') === 'pool' ? 'pool' : 'monthly'
+  const gcpBalance = map.has('gcp.balanceUsd') ? Number(map.get('gcp.balanceUsd')) : 0
+  const gcpMonthly = map.has('gcp.monthlyAllowanceUsd') ? Number(map.get('gcp.monthlyAllowanceUsd')) : envGcp
+  const gcpLabel = map.get('gcp.label') || 'Google Cloud Monthly Credits'
+  const gcpAsOf = map.get('gcp.asOfDate') || undefined
+
+  const hzMode = map.get('hetzner.mode') === 'monthly' ? 'monthly' : 'pool'
+  const hzBalance = map.has('hetzner.balanceUsd') ? Number(map.get('hetzner.balanceUsd')) : envHetzner
+  const hzMonthly = map.has('hetzner.monthlyAllowanceUsd') ? Number(map.get('hetzner.monthlyAllowanceUsd')) : 0
+  const hzLabel = map.get('hetzner.label') || 'Hetzner Credits'
+  const hzAsOf = map.get('hetzner.asOfDate') || undefined
+
+  return {
+    aws: {
+      mode: awsMode,
+      balanceUsd: Math.max(0, Number.isFinite(awsBalance) ? awsBalance : 0),
+      monthlyAllowanceUsd: Math.max(0, Number.isFinite(awsMonthly) ? awsMonthly : 0),
+      label: awsLabel,
+      asOfDate: awsAsOf,
+    },
+    gcp: {
+      mode: gcpMode,
+      balanceUsd: Math.max(0, Number.isFinite(gcpBalance) ? gcpBalance : 0),
+      monthlyAllowanceUsd: Math.max(0, Number.isFinite(gcpMonthly) ? gcpMonthly : 0),
+      label: gcpLabel,
+      asOfDate: gcpAsOf,
+    },
+    hetzner: {
+      mode: hzMode,
+      balanceUsd: Math.max(0, Number.isFinite(hzBalance) ? hzBalance : 0),
+      monthlyAllowanceUsd: Math.max(0, Number.isFinite(hzMonthly) ? hzMonthly : 0),
+      label: hzLabel,
+      asOfDate: hzAsOf,
+    },
+  }
+}
+
+export function saveCloudCredits(
+  input: Partial<{
+    aws: Partial<ProviderCreditConfig>
+    gcp: Partial<ProviderCreditConfig>
+    hetzner: Partial<ProviderCreditConfig>
+  }>,
+  teamId = 'team-default',
+): CloudCreditSettings {
+  const cur = getCloudCredits(teamId)
+  const clampUsd = (v: unknown, fallback: number) => {
+    const n = Number(v)
+    return Number.isFinite(n) ? Math.max(0, Math.min(10_000_000, Number(n.toFixed(2)))) : fallback
+  }
+  const cleanDate = (v: unknown, fallback?: string): string | undefined => {
+    if (v === '')
+      return undefined
+    if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v.trim()))
+      return v.trim()
+    return fallback
+  }
+  const next: CloudCreditSettings = {
+    aws: {
+      mode: input.aws?.mode === 'monthly' ? 'monthly' : (input.aws?.mode === 'pool' ? 'pool' : cur.aws.mode),
+      balanceUsd: input.aws?.balanceUsd !== undefined ? clampUsd(input.aws.balanceUsd, cur.aws.balanceUsd) : cur.aws.balanceUsd,
+      monthlyAllowanceUsd: input.aws?.monthlyAllowanceUsd !== undefined ? clampUsd(input.aws.monthlyAllowanceUsd, cur.aws.monthlyAllowanceUsd) : cur.aws.monthlyAllowanceUsd,
+      label: input.aws?.label ? String(input.aws.label).trim().slice(0, 80) : cur.aws.label,
+      asOfDate: input.aws?.asOfDate !== undefined ? cleanDate(input.aws.asOfDate, cur.aws.asOfDate) : cur.aws.asOfDate,
+    },
+    gcp: {
+      mode: input.gcp?.mode === 'pool' ? 'pool' : (input.gcp?.mode === 'monthly' ? 'monthly' : cur.gcp.mode),
+      balanceUsd: input.gcp?.balanceUsd !== undefined ? clampUsd(input.gcp.balanceUsd, cur.gcp.balanceUsd) : cur.gcp.balanceUsd,
+      monthlyAllowanceUsd: input.gcp?.monthlyAllowanceUsd !== undefined ? clampUsd(input.gcp.monthlyAllowanceUsd, cur.gcp.monthlyAllowanceUsd) : cur.gcp.monthlyAllowanceUsd,
+      label: input.gcp?.label ? String(input.gcp.label).trim().slice(0, 80) : cur.gcp.label,
+      asOfDate: input.gcp?.asOfDate !== undefined ? cleanDate(input.gcp.asOfDate, cur.gcp.asOfDate) : cur.gcp.asOfDate,
+    },
+    hetzner: {
+      mode: input.hetzner?.mode === 'monthly' ? 'monthly' : (input.hetzner?.mode === 'pool' ? 'pool' : cur.hetzner.mode),
+      balanceUsd: input.hetzner?.balanceUsd !== undefined ? clampUsd(input.hetzner.balanceUsd, cur.hetzner.balanceUsd) : cur.hetzner.balanceUsd,
+      monthlyAllowanceUsd: input.hetzner?.monthlyAllowanceUsd !== undefined ? clampUsd(input.hetzner.monthlyAllowanceUsd, cur.hetzner.monthlyAllowanceUsd) : cur.hetzner.monthlyAllowanceUsd,
+      label: input.hetzner?.label ? String(input.hetzner.label).trim().slice(0, 80) : cur.hetzner.label,
+      asOfDate: input.hetzner?.asOfDate !== undefined ? cleanDate(input.hetzner.asOfDate, cur.hetzner.asOfDate) : cur.hetzner.asOfDate,
+    },
+  }
+  for (const p of ['aws', 'gcp', 'hetzner'] as const) {
+    setOverride('cloud_credits', `${p}.mode`, next[p].mode, teamId)
+    setOverride('cloud_credits', `${p}.balanceUsd`, String(next[p].balanceUsd), teamId)
+    setOverride('cloud_credits', `${p}.monthlyAllowanceUsd`, String(next[p].monthlyAllowanceUsd), teamId)
+    setOverride('cloud_credits', `${p}.label`, next[p].label, teamId)
+    setOverride('cloud_credits', `${p}.asOfDate`, next[p].asOfDate || '', teamId)
+  }
+  return next
+}
+
+export function getSavedLocalCloudSelection(teamId = 'team-default'): { awsProfiles: string[], gcpProjects: string[] } | null {
+  const raw = getOverrideValue('local_clouds', 'selection', teamId)
+  if (!raw)
+    return null
+  try {
+    const parsed = JSON.parse(raw)
+    return {
+      awsProfiles: Array.isArray(parsed?.awsProfiles) ? parsed.awsProfiles.map(String).filter(Boolean) : [],
+      gcpProjects: Array.isArray(parsed?.gcpProjects) ? parsed.gcpProjects.map(String).filter(Boolean) : [],
+    }
+  }
+  catch {
+    return null
+  }
+}
+
+export function saveLocalCloudSelectionRecord(
+  teamId: string,
+  selection: { awsProfiles: string[], gcpProjects: string[] },
+): void {
+  setOverride('local_clouds', 'selection', JSON.stringify(selection), teamId)
 }
 
 // --- Projects, Environments & Deployments ---
