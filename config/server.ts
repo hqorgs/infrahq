@@ -77,6 +77,8 @@ export default {
    * `buddy dev` prints the effective rules at boot.
    */
   redirects: {
+    // Not /status itself, which would go to the API with the pages below it.
+    '/status': '/status-pages',
     '/demo': '/dashboard',
     '/dashboard/fleet': '/dashboard',
     '/dashboard/security': '/dashboard/posture',

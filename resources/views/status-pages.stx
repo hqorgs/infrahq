@@ -6,7 +6,7 @@ import { publicStatusPage } from '../../app/Services/PublicStatusService'
 const page = publicStatusPage('infrahq-web')
 const pageTitle = page ? `${page.name} Status` : 'Project Status Pages'
 const pageDescription = 'Whether each environment of a project is switched on, and how its latest releases ended.'
-const canonicalPath = '/status'
+const canonicalPath = '/status-pages'
 </script>
 
 @section('content')
