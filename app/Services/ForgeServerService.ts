@@ -595,8 +595,9 @@ export function provisionManagedDatabase(
 }
 
 /**
- * Writes down that a backup was asked for. InfraHQ does not take backups yet,
- * so the record is `simulated`: no size, nothing stored, nothing to restore.
+ * Writes down that a backup was asked for of a database that is only listed here.
+ * The record is `simulated`: no size, nothing stored, nothing to restore. Databases
+ * on connected servers have real backups, see `Compat/Forge/backups.ts`.
  */
 export function recordBackupRequest(
   input: { targetType: 'database' | 'server', targetId: string, targetName: string, destination?: BackupSnapshotRecord['destination'] },

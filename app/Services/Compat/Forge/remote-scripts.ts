@@ -933,3 +933,129 @@ if [ "$engine" = mysql ]; then mysql -e ${q(`DROP USER IF EXISTS '${user}'@'%'`)
 echo "Database user ${user} removed."
 `
 }
+
+// ---------------------------------------------------------------------------
+// Database backups
+// ---------------------------------------------------------------------------
+
+/** One upload to S3 may not be larger. */
+const LARGEST_UPLOAD = 5_000_000_000
+
+/**
+ * A folder of its own that is gone afterwards, and `request`, which talks to
+ * the storage. An address there is as good as a key until it expires, so it is
+ * handed to curl on its standard input, where no other user can see it.
+ */
+const STORAGE = `umask 077
+dir=$(mktemp -d /var/tmp/infrahq-backup.XXXXXX)
+trap 'rm -rf "$dir"' EXIT
+request() { # the address as base64, where to put the answer, curl's options
+  local address=$1 answer=$2
+  shift 2
+  code=$(printf 'url = "%s"\\n' "$(printf %s "$address" | base64 -d)" | curl -sS --globoff --path-as-is --proto '=http,https' --connect-timeout 20 --retry 3 -o "$answer" -w '%{http_code}' "$@" -K -) || { echo "The storage could not be reached."; return 1; }
+  case "$code" in
+    2??) ;;
+    *) echo "The storage refused with HTTP $code. $(head -c 2000 "$answer" 2>/dev/null | tr -d '\\n' | sed -n 's/.*<Code>\\([A-Za-z0-9]*\\)<.*/\\1/p')"; return 1 ;;
+  esac
+}
+dump() {
+  if [ "$engine" = mysql ]; then mysqldump --single-transaction --quick --routines --triggers --events "$1" </dev/null
+  else sudo -u postgres pg_dump "$1" </dev/null; fi
+}`
+
+/** What a backup prints for each database that reached the storage. */
+const STORED = /^infrahq-stored (\w{1,63}) (\d+)$/gm
+
+/** The databases a backup's output says were stored, with their size in bytes. */
+export function storedDatabases(output: string): Map<string, number> {
+  return new Map([...output.matchAll(STORED)].map(([, name, size]) => [name!, Number(size)]))
+}
+
+/** Dump each database and send it to its address. One that fails does not keep the others from being stored. */
+export function backupDatabases(databases: Array<{ name: string, url: string }>): string {
+  const uploads = databases.map(({ name, url }) => `store ${must(IDENT, name, 'database name')} ${q(b64(url))} || failed=1`)
+  return `${HEAD}${ENGINE}
+(
+${STORAGE}
+store() {
+  file="$dir/$1.sql.gz"
+  dump "$1" | gzip > "$file" || { echo "$1 could not be dumped."; return 1; }
+  size=$(wc -c < "$file" | tr -d " ")
+  [ "$size" -le ${LARGEST_UPLOAD} ] || { echo "$1 is $size bytes compressed. The storage takes at most ${LARGEST_UPLOAD} at once."; return 1; }
+  request "$2" "$dir/answer" -T "$file" || { echo "$1 was not stored."; return 1; }
+  rm -f "$file"
+  echo "infrahq-stored $1 $size"
+}
+failed=0
+${uploads.join('\n')}
+exit "$failed"
+)
+`
+}
+
+/** Take objects out of the storage. One that is not there counts as removed. */
+export function deleteStored(urls: string[]): string {
+  return `${HEAD}(
+${STORAGE}
+failed=0
+${urls.map(url => `request ${q(b64(url))} "$dir/answer" -X DELETE || [ "\${code:-}" = 404 ] || failed=1`).join('\n')}
+[ "$failed" -eq 0 ] && echo "${urls.length} removed from the storage."
+exit "$failed"
+)
+`
+}
+
+/** Empties a database for the dump that follows it in the same transaction. */
+const EMPTY_POSTGRES = `SET client_min_messages = warning;
+SET lock_timeout = '60s';
+SELECT lo_unlink(oid) FROM pg_largeobject_metadata;
+DO $$ DECLARE s record; BEGIN
+  FOR s IN SELECT nspname FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema' LOOP
+    EXECUTE format('DROP SCHEMA %I CASCADE', s.nspname);
+  END LOOP;
+  IF current_setting('server_version_num')::int >= 150000 THEN
+    CREATE SCHEMA public AUTHORIZATION pg_database_owner;
+    GRANT USAGE ON SCHEMA public TO PUBLIC;
+  ELSE
+    CREATE SCHEMA public;
+    GRANT ALL ON SCHEMA public TO PUBLIC;
+  END IF;
+END $$;
+`
+
+/**
+ * Put a database back to what a backup holds, or leave it as it was.
+ *
+ * Postgres does it in one transaction. MySQL cannot, so there the database is
+ * dumped first and that dump is loaded again if the backup does not go in.
+ */
+export function restoreDatabase(name: string, url: string): string {
+  const database = must(IDENT, name, 'database name')
+  return `${HEAD}${ENGINE}
+(
+${STORAGE}
+backup="$dir/backup.sql.gz"
+request ${q(b64(url))} "$backup" || { echo "Nothing was changed."; exit 1; }
+gzip -t "$backup" || { echo "The backup is damaged. Nothing was changed."; exit 1; }
+if [ "$engine" = mysql ]; then
+  before="$dir/before.sql.gz"
+  dump ${database} | gzip > "$before" || { echo "${database} could not be saved first. Nothing was changed."; exit 1; }
+  load() {
+    mysql -e ${q(`DROP DATABASE IF EXISTS \`${database}\`; CREATE DATABASE \`${database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)} </dev/null && gunzip -c "$1" | mysql ${database}
+  }
+  if ! load "$backup"; then
+    if load "$before"; then echo "The backup could not be loaded. ${database} is as it was."
+    else
+      kept=/var/backups/${database}-before-restore-$(date +%s).sql.gz
+      mv "$before" "$kept"
+      echo "Neither the backup nor the earlier content could be loaded. The earlier content is in $kept."
+    fi
+    exit 1
+  fi
+else
+  { printf %s ${q(b64(EMPTY_POSTGRES))} | base64 -d; gunzip -c "$backup"; } | sudo -u postgres psql -q -X --single-transaction -v ON_ERROR_STOP=1 -d ${database} -f - >/dev/null || { echo "The backup could not be loaded. ${database} is as it was."; exit 1; }
+fi
+echo "${database} is restored."
+)
+`
+}

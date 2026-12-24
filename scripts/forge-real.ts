@@ -26,6 +26,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { startStorage } from '../tests/forge/storage'
 
 const ROOT = resolve(import.meta.dir, '..')
 const HOST = process.env.FORGE_REAL_HOST || '127.0.0.1'
@@ -414,6 +415,36 @@ try {
     const table = await onBox('PGPASSWORD=\'p@ss\'"\'"\'word"1\' psql -h 127.0.0.1 -U shop_app -d shop -tAc "create table orders (id int); insert into orders values (7); select id from orders"')
     check('on the machine: and can create and use tables there', table.out.endsWith('7'), table)
     const schemaId = schema.json?.data?.id
+
+    const storage = startStorage('AKIDREAL', 'real-secret', 'eu-test-1')
+    const store = await api('POST', `/orgs/${org}/storage-providers`, { name: 'Backups', provider: 'custom', region: 'eu-test-1', endpoint: storage.endpoint, bucket: 'backups', access_key: 'AKIDREAL', secret_key: 'real-secret' })
+    await api('POST', `${base}/database/backups`, { storage_provider_id: Number(store.json?.data?.id), name: 'Nightly', frequency: 'daily', time: '02:30', database_ids: [Number(schemaId)], retention: 1 })
+    const backups = `${base}/database/backups/${(await api('GET', `${base}/database/backups`)).json?.data?.[0]?.id}/instances`
+    await api('POST', backups)
+    await remoteSettled()
+    const backup = (await api('GET', backups)).json?.data?.[0]
+    check('a backup of the database reaches the storage', backup?.attributes?.status === 'finished' && backup.attributes.size > 0 && storage.objects.size === 1, { backup, event: await eventOutput(base, 'Running backup'), requests: storage.requests })
+    const asApp = (sql: string) => onBox(`PGPASSWORD='p@ss'"'"'word"1' psql -h 127.0.0.1 -U shop_app -d shop -tAc "${sql}"`)
+    await asApp('delete from orders; insert into orders values (8); create table later (id int)')
+    await api('POST', `${backups}/${backup?.id}/restores`, { database_id: Number(schemaId) })
+    await remoteSettled()
+    const restored = await asApp('select id from orders')
+    check('on the machine: restoring brings the rows back, for the same user', restored.out === '7', { restored, event: await eventOutput(base, 'Restoring database shop') })
+    check('on the machine: and drops what came after the backup', (await asApp('select to_regclass(\'later\') is null')).out === 't', await asApp('select 1'))
+    check('on the machine: that user can still create tables', (await asApp('create table again (id int); select count(*) from again')).out.endsWith('0'), await asApp('create table again2 (id int)'))
+    for (const [key] of storage.objects)
+      storage.objects.set(key, Bun.gzipSync('CREATE TABLE half (id int); SELECT no_such_function();'))
+    await api('POST', `${backups}/${backup?.id}/restores`, { database_id: Number(schemaId) })
+    await remoteSettled()
+    check('on the machine: a backup that does not load changes nothing', (await asApp('select id from orders')).out === '7', { event: await eventOutput(base, 'Restoring database shop') })
+    await api('POST', backups)
+    // Once for the backup, once for the removal it leads to.
+    await remoteSettled()
+    await remoteSettled()
+    check('only as many backups as asked for stay in the storage', storage.objects.size === 1 && (await api('GET', backups)).json?.data?.length === 1, storage.requests)
+    check('on the machine: nothing is left behind', (await onBox('ls -d /var/tmp/infrahq-backup.* 2>/dev/null | wc -l')).out === '0')
+    storage.stop()
+
     await api('DELETE', `${base}/database/schemas/${schemaId}`)
     await remoteSettled()
     check('on the machine: DELETE drops the database', (await onBox('sudo -u postgres psql -tAc "select count(*) from pg_database where datname = \'shop\'"')).out === '0', await onBox('sudo -u postgres psql -lqt | head'))

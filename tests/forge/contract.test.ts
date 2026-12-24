@@ -8,7 +8,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { forgeOperations } from '../../app/Services/Compat/Forge/contract'
-import { handleFor } from '../../app/Services/Compat/Forge/store'
+import { handleFor, patchRecord } from '../../app/Services/Compat/Forge/store'
 import { encryptSecretJson } from '../../app/Support/crypto'
 import { insertStoredAccount, upsertTeamMember, upsertTeamSubscription } from '../../app/Support/state-store'
 import { api, bootForgeApi, covered, forge, org, shutdownForgeApi, TEAM } from './harness'
@@ -284,6 +284,8 @@ describe('Forge contract: servers', () => {
     const instances = await api('GET', S(`/database/backups/${config}/instances`))
     expect(instances.data).toHaveLength(2)
     await api('GET', S(`/database/backups/${config}/instances/${instances.data[0].id}`))
+    // This server is not linked, so no backup was taken. One that was can be restored.
+    patchRecord(Number(instances.data[0].id), { data: { objects: [{ database: 'app', databaseId: id(database), key: 'app.sql.gz', size: 1 }] } })
     await api('POST', S(`/database/backups/${config}/instances/${instances.data[0].id}/restores`), { database_id: id(database) })
     await api('DELETE', S(`/database/backups/${config}/instances/${instances.data[0].id}`))
     await api('DELETE', S(`/database/backups/${config}`))

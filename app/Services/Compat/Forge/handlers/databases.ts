@@ -3,10 +3,11 @@
  */
 import type { ForgeCall, ForgeItem } from '../engine'
 import type { ForgeRow } from '../store'
-import { recordBackupRequest } from '../../../ForgeServerService'
+import { recordAuditLog } from '../../../../Support/state-store'
+import { removeBackup, restoreBackup, startBackup, storedObject } from '../backups'
 import { recordEvent, serverOf } from '../context'
 import { idParam, rowList } from '../engine'
-import { invalid, invalidField, notFound } from '../http'
+import { conflict, invalid, invalidField, notFound } from '../http'
 import { on } from '../registry'
 import * as scripts from '../remote-scripts'
 import { resource } from '../resource'
@@ -178,6 +179,8 @@ function backupData(call: ForgeCall, serverId: number): Record<string, any> {
     include_new_databases: body.include_new_databases ?? false,
     retention: body.retention,
     notify_email: body.notification_email ?? null,
+    // A new schedule starts now and does not make up for times before it.
+    scheduled_from: new Date().toISOString(),
   }
 }
 
@@ -195,6 +198,8 @@ const configs = resource({
   },
   attrs: row => ({
     ...row.data,
+    // Undefined, so it is left out: it is for the scheduler.
+    scheduled_from: undefined,
     name: row.name,
     status: row.status,
     next_run_time: nextRun(row.data.cron_schedule) ?? '',
@@ -204,7 +209,7 @@ const configs = resource({
 function backupItem(call: ForgeCall, config: ForgeRow, row: ForgeRow): ForgeItem {
   return {
     id: row.id,
-    attrs: { status: row.status, is_partial: '', size: row.data.size, finished_at: row.data.finished_at, created_at: row.createdAt, updated_at: row.updatedAt },
+    attrs: { status: row.status, is_partial: row.status === 'partial' ? '1' : '', size: row.data.size, finished_at: row.data.finished_at, created_at: row.createdAt, updated_at: row.updatedAt },
     self: `orgs/${call.org.slug}/servers/${config.serverId}/database/backups/${config.id}/instances/${row.id}`,
   }
 }
@@ -224,28 +229,7 @@ on('GET @$/database/backups/{backupConfiguration}/instances', (call) => {
 on('POST @$/database/backups/{backupConfiguration}/instances', (call) => {
   const server = serverOf(call)
   const { row: config } = configs.find(call)
-  // InfraHQ does not take database backups yet, so the request is kept as a
-  // failed one: nobody should count on a backup that is not there.
-  const request = recordBackupRequest({
-    targetType: 'server',
-    targetId: server.native.id,
-    targetName: `${server.native.name}: ${config.name}`,
-    destination: config.data.provider === 's3' ? 's3' : 'r2',
-  }, call.ctx)
-  insertRecord({
-    teamId: call.org.teamId,
-    kind: 'backup',
-    nativeId: request.id,
-    serverId: server.id,
-    parentId: config.id,
-    status: 'failed',
-    data: { size: 0, finished_at: Math.floor(Date.now() / 1000) },
-  })
-  // Keep only as many backups as the configuration retains.
-  const kept = listRecords(call.org.teamId, 'backup', { parentId: config.id }, true)
-  for (const old of kept.slice(config.data.retention))
-    deleteRecord(old)
-  recordEvent(call, server.id, `Running backup ${config.name}.`, 'No backup was taken: InfraHQ cannot back up databases yet.')
+  startBackup(call, server, config)
 })
 
 on('GET @$/database/backups/{backupConfiguration}/instances/{backup}', (call) => {
@@ -254,16 +238,25 @@ on('GET @$/database/backups/{backupConfiguration}/instances/{backup}', (call) =>
 })
 
 on('DELETE @$/database/backups/{backupConfiguration}/instances/{backup}', (call) => {
-  const { row: config, scoped } = configs.find(call)
-  deleteRecord(backupOf(call, config))
-  recordEvent(call, scoped.serverId, `Deleting a backup of ${config.name}.`)
+  const server = serverOf(call)
+  const { row: config } = configs.find(call)
+  const backup = backupOf(call, config)
+  if (backup.status === 'running')
+    throw conflict('This backup is still being taken.')
+  if (backup.status !== 'deleting')
+    removeBackup(call, server, config, backup)
 })
 
 on('POST @$/database/backups/{backupConfiguration}/instances/{backup}/restores', (call) => {
-  const { row: config, scoped } = configs.find(call)
-  backupOf(call, config)
+  const server = serverOf(call)
+  const { row: config } = configs.find(call)
+  const backup = backupOf(call, config)
   const database = findRecord(call.org.teamId, 'database', call.body.database_id)
-  if (!database || database.serverId !== scoped.serverId || !config.data.database_ids.includes(database.id))
+  if (!database || database.serverId !== server.id)
     throw invalidField('database_id', 'The selected database id is invalid.')
-  recordEvent(call, scoped.serverId, `Restoring database ${database.name} from backup.`, 'Nothing was restored: this backup was never taken.')
+  const object = storedObject(backup, database.id)
+  if (!object)
+    throw invalidField('database_id', `This backup does not hold ${database.name}.`)
+  restoreBackup(call, server, backup, object)
+  recordAuditLog({ teamId: call.org.teamId, actor: call.ctx.actorEmail, role: call.ctx.role, action: 'backup.restore_started', targetType: 'database', targetId: String(database.id), metadata: { database: database.name, backupId: backup.id, server: server.native.name } })
 })

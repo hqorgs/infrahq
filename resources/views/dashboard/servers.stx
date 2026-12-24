@@ -245,7 +245,7 @@ function addDatabase() {
 function backUp(db: any) {
   return once(async () => {
     const body = await apiDo('/api/backups', { body: { targetType: 'database', targetId: db.id, destination: 'r2' } }, b => b.data.status === 'simulated'
-      ? `Noted for ${db.name}. InfraHQ does not take database backups yet, so nothing was stored.`
+      ? `Noted for ${db.name}. It is only listed here, so nothing was stored. InfraHQ backs up databases on connected servers.`
       : `Backup of ${db.name}: ${b.data.status}`)
     if (body)
       await refresh()
@@ -518,7 +518,7 @@ onMount(() => {
           </div>
         </template>
         <template :for="bk in backups()" :key="bk.id">
-          <p class="px-2.5 py-1.5 font-mono text-[11px] rounded" :class="bk.status === 'verified' ? 'text-success bg-success/10' : 'text-fg-muted bg-surface'" :text="bk.status === 'simulated' ? `${bk.targetName}: requested ${bk.createdAt.slice(0, 10)}, not taken` : `${bk.targetName}: ${bk.status}, ${bk.destination.toUpperCase()} (${bk.sizeMb} MB)`"></p>
+          <p class="px-2.5 py-1.5 font-mono text-[11px] rounded" :class="bk.status === 'verified' || bk.status === 'completed' ? 'text-success bg-success/10' : bk.status === 'failed' ? 'text-danger bg-danger/10' : 'text-fg-muted bg-surface'" :text="bk.status === 'simulated' ? `${bk.targetName}: requested ${bk.createdAt.slice(0, 10)}, not taken` : bk.status === 'failed' ? `${bk.targetName}: failed ${bk.createdAt.slice(0, 10)}` : `${bk.targetName}: ${bk.status}, ${bk.destination.toUpperCase()} (${bk.sizeMb} MB)`"></p>
         </template>
       </div>
     </div>

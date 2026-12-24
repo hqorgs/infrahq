@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { Schedule } from '@stacksjs/scheduler'
 import { emitInfraEvent } from './Listeners/InfraEventListener'
 import { evaluatePolicyRunbooks } from './Services/AdvancedOpsService'
+import { runDueBackups } from './Services/Compat/Forge/backups'
 import { purgeExpiredPasskeyChallenges } from './Services/PasskeyService'
 import { purgeExpiredPasswordResets } from './Services/PasswordResetService'
 import { purgeExpiredSsoRecords } from './Services/SsoService'
@@ -167,6 +168,15 @@ export const scheduledJobs = [
     description: 'Poll AWS, Google Cloud, and Hetzner resources across all teams, persist metrics, evaluate alerts, and enforce FinOps caps',
     handler: async () => {
       await runAllTeamsFleetPollCycle()
+    },
+  },
+  {
+    name: 'infrahq:database-backups',
+    schedule: '* * * * *',
+    description: 'Start the database backups that are due on connected servers',
+    // Not waited for: a long backup must not hold up the ones of the next minute.
+    handler: async () => {
+      runDueBackups()
     },
   },
   {
