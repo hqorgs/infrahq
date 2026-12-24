@@ -311,7 +311,7 @@ function createInvite(call: ForgeCall, team: ForgeRow, email: string, roleId: nu
     name: invite.email,
     data: { role_id: role?.id ?? null },
   })
-  return { row, accept: `/register?invite=${encodeURIComponent(token)}` }
+  return { row, accept: `/auth/register?invite=${encodeURIComponent(token)}` }
 }
 
 function removeInvite(call: ForgeCall, row: ForgeRow): void {
