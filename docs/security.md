@@ -13,7 +13,7 @@ InfraHQ is designed from the ground up as a security-first multi-cloud PaaS cont
 - **Passkeys, Magic Links, OIDC SSO & SCIM:** Passwordless sign-in backed by `AuthSessionService`, hardware passkey step-up (`WebAuthn`), and enterprise OIDC/SAML SSO with SCIM directory provisioning.
 - **Fine-Grained RBAC & Custom Roles:** Built-in roles (`owner`, `admin`, `developer`, `viewer`) plus custom permission grants enforced via `app/Support/team-permissions.ts`.
 - **Break-Glass Access & Production Approval Gates:** High-risk actions (production rollbacks, secret reveals, destructive deletes) enforce dual-approval policies and immutable audit logs.
-- **IP Allowlists & Per-Token Rate Limits:** Team CIDR allowlists (`isIpAllowedByCidrList`) and sliding-window rate limiting protect every API route.
+- **IP Allowlists & Per-Token Rate Limits:** Team CIDR allowlists (`ipInRanges`) and sliding-window rate limiting protect every API route.
 
 ## 3. Transport, Request & Runtime Hardening
 

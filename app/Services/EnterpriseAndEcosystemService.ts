@@ -70,51 +70,6 @@ export function checkFido2StepUpRequirement(input: {
 }
 
 // ---------------------------------------------------------------------------
-// #459 Control-Plane IP Allowlist (IPv4 / CIDR Matcher)
-// ---------------------------------------------------------------------------
-function ipv4ToInt(ip: string): number | null {
-  const parts = ip.trim().split('.')
-  if (parts.length !== 4)
-    return null
-  let out = 0
-  for (const p of parts) {
-    const n = Number(p)
-    if (!Number.isInteger(n) || n < 0 || n > 255)
-      return null
-    out = (out << 8) | n
-  }
-  return out >>> 0
-}
-
-export function isIpAllowedByCidrList(clientIp: string, allowlist: string[]): boolean {
-  if (!allowlist.length)
-    return true
-  const trimmed = clientIp.trim()
-  if (!trimmed || trimmed.includes('/') || trimmed.includes(','))
-    return false
-  const ipNum = ipv4ToInt(trimmed)
-  if (ipNum === null) {
-    // Only allow strict IPv6 literal exact match (must contain ':' and only hex/colons)
-    if (!/^[0-9a-f:]+$/i.test(trimmed) || !trimmed.includes(':'))
-      return false
-    return allowlist.some(entry => entry.trim().toLowerCase() === trimmed.toLowerCase())
-  }
-  for (const entry of allowlist) {
-    const [base, maskRaw] = entry.trim().split('/')
-    const baseNum = ipv4ToInt(base || '')
-    if (baseNum === null)
-      continue
-    const bits = maskRaw !== undefined ? Number(maskRaw) : 32
-    if (!Number.isInteger(bits) || bits < 0 || bits > 32)
-      continue
-    const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0
-    if ((ipNum & mask) === (baseNum & mask))
-      return true
-  }
-  return false
-}
-
-// ---------------------------------------------------------------------------
 // #460 Privileged SSH asciinema Session Dangerous-Command Auditor
 // ---------------------------------------------------------------------------
 export function auditSshSessionRecording(commands: string[]): {

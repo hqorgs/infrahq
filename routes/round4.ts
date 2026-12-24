@@ -63,14 +63,11 @@ import {
   trackOwnUsageEvent,
 } from '../app/Services/SelfTelemetryService'
 import { getProject, listBackupSnapshots, verifyAuditLogChain } from '../app/Support/state-store'
+import { readBody } from '../app/Support/http'
 import { authorizeRequest } from '../app/Support/team-permissions'
 
 function jsonRes(data: unknown, status = 200): Response {
   return secureJsonResponse(data, status)
-}
-
-function getBody(request: any): Record<string, any> {
-  return (typeof request?.all === 'function' ? request.all() : request?.jsonBody || {}) as Record<string, any>
 }
 
 // ---------------------------------------------------------------------------
@@ -121,7 +118,7 @@ route.post('/api/hq/provision', async (request: any) => {
   const auth = authorizeRequest(request, 'hq.connect')
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
-  const b = getBody(request)
+  const b = readBody(request)
   const service = String(b.service || '').trim() as HqServiceSlug
   if (!service)
     return jsonRes({ error: 'service is required' }, 400)
@@ -148,7 +145,7 @@ route.post('/api/hq/provision-stack', async (request: any) => {
   const auth = authorizeRequest(request, 'hq.connect')
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
-  const b = getBody(request)
+  const b = readBody(request)
   const projectSlug = hqProjectSlug(b, auth.ctx.teamId)
   if (!projectSlug)
     return jsonRes(NO_HQ_PROJECT, 422)
@@ -177,7 +174,7 @@ route.post('/api/hq/rotate', async (request: any) => {
   const auth = authorizeRequest(request, 'hq.connect')
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
-  const b = getBody(request)
+  const b = readBody(request)
   if (!b.service)
     return jsonRes({ ok: false, error: 'service is required' }, 422)
   const projectSlug = hqProjectSlug(b, auth.ctx.teamId)
@@ -199,7 +196,7 @@ route.post('/api/hq/teardown', (request: any) => {
   const auth = authorizeRequest(request, 'hq.connect')
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
-  const b = getBody(request)
+  const b = readBody(request)
   return jsonRes(teardownHqService({
     service: String(b.service || '') as HqServiceSlug,
     projectId: b.projectId ? String(b.projectId) : undefined,
@@ -221,7 +218,7 @@ route.get('/api/self/usage', (request: any) => {
 })
 
 route.post('/api/self/telemetry', async (request: any) => {
-  const b = getBody(request)
+  const b = readBody(request)
   const event = String(b.event || '').trim().slice(0, 80)
   if (!event)
     return jsonRes({ ok: false, error: 'event required' }, 400)
@@ -241,7 +238,7 @@ route.put('/v8/artifacts/{hash}', async (request: any) => {
   const hash = String(request?.param?.('hash') || request?.params?.hash || '')
   const raw = typeof request?.arrayBuffer === 'function'
     ? new Uint8Array(await request.arrayBuffer())
-    : Buffer.from(JSON.stringify(getBody(request)))
+    : Buffer.from(JSON.stringify(readBody(request)))
   return jsonRes(putRemoteCacheArtifact(auth.ctx.teamId, hash, raw))
 }).skipCsrf()
 
@@ -266,7 +263,7 @@ route.post('/api/database/studio/query', (request: any) => {
   const auth = authorizeRequest(request, 'databases.manage')
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
-  const b = getBody(request)
+  const b = readBody(request)
   const out = executeGuardedStudioQuery({ sql: String(b.sql || ''), maxRows: Number(b.maxRows || 50) }, auth.ctx)
   return jsonRes(out, out.ok ? 200 : 400)
 })
@@ -275,7 +272,7 @@ route.post('/api/database/slow-query-advisor', (request: any) => {
   const auth = authorizeRequest(request, 'inventory.view')
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
-  const b = getBody(request)
+  const b = readBody(request)
   return jsonRes({ ok: true, data: analyzeSlowQueriesAndIndexes(Array.isArray(b.queries) ? b.queries : []) })
 }).skipCsrf()
 
@@ -283,7 +280,7 @@ route.post('/api/database/pgtune', (request: any) => {
   const auth = authorizeRequest(request, 'inventory.view')
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
-  const b = getBody(request)
+  const b = readBody(request)
   return jsonRes({ ok: true, data: computePgTuneConfig({ ramGb: Number(b.ramGb || 16), vcpus: Number(b.vcpus || 4), storage: b.storage }) })
 }).skipCsrf()
 
@@ -291,7 +288,7 @@ route.post('/api/database/pitr-plan', (request: any) => {
   const auth = authorizeRequest(request, 'inventory.view')
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
-  const b = getBody(request)
+  const b = readBody(request)
   return jsonRes({
     ok: true,
     data: buildPitrRestorePlan({
@@ -307,7 +304,7 @@ route.post('/api/environments/diff', (request: any) => {
   const auth = authorizeRequest(request, 'inventory.view')
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
-  const b = getBody(request)
+  const b = readBody(request)
   return jsonRes({
     ok: true,
     data: diffEnvironmentsSideBySide({
@@ -323,7 +320,7 @@ route.post('/api/logs/cluster', (request: any) => {
   const auth = authorizeRequest(request, 'inventory.view')
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
-  const b = getBody(request)
+  const b = readBody(request)
   return jsonRes({ ok: true, data: clusterLogPatterns(Array.isArray(b.lines) ? b.lines : []) })
 }).skipCsrf()
 
@@ -331,7 +328,7 @@ route.post('/api/ai-gateway/meter', (request: any) => {
   const auth = authorizeRequest(request, 'deployments.create')
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
-  const b = getBody(request)
+  const b = readBody(request)
   const out = meterAndGuardAiGateway({
     projectId: String(b.projectId || ''),
     provider: b.provider || 'anthropic',
@@ -347,7 +344,7 @@ route.post('/api/policy/evaluate', (request: any) => {
   const auth = authorizeRequest(request, 'inventory.view')
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
-  const b = getBody(request)
+  const b = readBody(request)
   return jsonRes({
     ok: true,
     data: evaluatePolicyAdmission({
@@ -365,7 +362,7 @@ route.post('/api/secrets/sync-plan', (request: any) => {
   const auth = authorizeRequest(request, 'secrets.manage')
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
-  const b = getBody(request)
+  const b = readBody(request)
   return jsonRes({
     ok: true,
     data: planExternalSecretsSync({
@@ -381,7 +378,7 @@ route.post('/api/monorepo/affected', (request: any) => {
   const auth = authorizeRequest(request, 'inventory.view')
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
-  const b = getBody(request)
+  const b = readBody(request)
   return jsonRes({ ok: true, data: detectAffectedMonorepoProjects({ changedFiles: b.changedFiles || [], projects: b.projects || [] }) })
 }).skipCsrf()
 
@@ -389,7 +386,7 @@ route.post('/api/canary/evaluate', (request: any) => {
   const auth = authorizeRequest(request, 'deployments.create')
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
-  const b = getBody(request)
+  const b = readBody(request)
   return jsonRes({ ok: true, data: evaluateCanaryHealthStep(b as any) })
 }).skipCsrf()
 
@@ -417,17 +414,17 @@ route.post('/api/compliance/license-gate', (request: any) => {
   const auth = authorizeRequest(request, 'inventory.view')
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
-  const b = getBody(request)
+  const b = readBody(request)
   return jsonRes({ ok: true, data: auditSbomLicenses(Array.isArray(b.packages) ? b.packages : [], b.blockedLicenses) })
 }).skipCsrf()
 
 route.post('/api/cron/preview', (request: any) => {
-  const b = getBody(request)
+  const b = readBody(request)
   return jsonRes(computeCronNextRuns(String(b.expression || '*/15 * * * *'), Number(b.count || 5)))
 }).skipCsrf()
 
 route.post('/api/migrate/competitor-plan', (request: any) => {
-  const b = getBody(request)
+  const b = readBody(request)
   return jsonRes({
     ok: true,
     data: planCompetitorMigration({
@@ -439,7 +436,7 @@ route.post('/api/migrate/competitor-plan', (request: any) => {
 }).skipCsrf()
 
 route.post('/api/finops/carbon', (request: any) => {
-  const b = getBody(request)
+  const b = readBody(request)
   return jsonRes({ ok: true, data: estimateRegionCarbonFootprint(String(b.region || 'us-east-1'), Number(b.vcpus || 4)) })
 }).skipCsrf()
 
@@ -477,7 +474,7 @@ route.post('/api/clouds/local-selection', (request: any) => {
     return jsonRes({ error: auth.error }, auth.status)
   if (!mayUseHostCredentials(auth.ctx.teamId))
     return jsonRes({ error: 'This workspace may not use the cloud logins of the server InfraHQ runs on.' }, 403)
-  const b = getBody(request)
+  const b = readBody(request)
   const saved = saveLocalCloudSelection(auth.ctx.teamId, {
     awsProfiles: Array.isArray(b.awsProfiles) ? b.awsProfiles : [],
     gcpProjects: Array.isArray(b.gcpProjects) ? b.gcpProjects : [],
@@ -496,7 +493,7 @@ route.post('/api/dora', (request: any) => {
   const auth = authorizeRequest(request, 'inventory.view')
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
-  const b = getBody(request)
+  const b = readBody(request)
   return jsonRes({
     ok: true,
     data: computeDoraMetrics(Array.isArray(b.deployments) ? b.deployments : [], Number(b.windowDays || 30)),
@@ -507,7 +504,7 @@ route.post('/api/war-room', (request: any) => {
   const auth = authorizeRequest(request, 'inventory.view')
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
-  const b = getBody(request)
+  const b = readBody(request)
   return jsonRes({
     ok: true,
     data: buildUnifiedWarRoomTimeline(Array.isArray(b.events) ? b.events : []),
@@ -518,7 +515,7 @@ route.post('/api/finops/anomalies', (request: any) => {
   const auth = authorizeRequest(request, 'inventory.view')
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
-  const b = getBody(request)
+  const b = readBody(request)
   return jsonRes({
     ok: true,
     data: detectSpendAnomalyZScore(Array.isArray(b.historicalDailyUsd) ? b.historicalDailyUsd : [100, 102, 98], Number(b.currentDayUsd || 100)),
@@ -529,7 +526,7 @@ route.post('/api/security/dangling-dns', (request: any) => {
   const auth = authorizeRequest(request, 'inventory.view')
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
-  const b = getBody(request)
+  const b = readBody(request)
   return jsonRes({
     ok: true,
     data: scanDanglingDnsRecords(Array.isArray(b.records) ? b.records : []),

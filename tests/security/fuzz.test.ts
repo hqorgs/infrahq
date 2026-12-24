@@ -15,10 +15,11 @@ import { describe, expect, test } from 'bun:test'
 import crypto from 'node:crypto'
 import { guardJsonBody } from '../../app/Middleware/PlatformSecurityMiddleware'
 import { executeGuardedStudioQuery } from '../../app/Services/DatabaseStudioService'
-import { computeCronNextRuns, isIpAllowedByCidrList } from '../../app/Services/EnterpriseAndEcosystemService'
+import { computeCronNextRuns } from '../../app/Services/EnterpriseAndEcosystemService'
 import { decryptSecretJson, encryptSecretJson, validateSafeExternalHttpsUrl } from '../../app/Support/crypto'
 import type { AuthContext } from '../../app/Support/team-permissions'
 import { verifyStandardWebhookV2Signature } from '../../packages/sdk/src/index'
+import { ipInRanges } from '../../app/Support/client-ip'
 
 const FUZZ_AUTH: AuthContext = {
   authenticated: true,
@@ -114,10 +115,10 @@ describe('Adversarial Security Fuzz Suite (#685 - 1,100+ Payloads)', () => {
     for (const ip of badIps) {
       if (ip === '198.51.100.10')
         continue
-      expect(isIpAllowedByCidrList(ip, allowlist)).toBe(false)
+      expect(ipInRanges(ip, allowlist)).toBe(false)
     }
-    expect(isIpAllowedByCidrList('203.0.113.42', allowlist)).toBe(true)
-    expect(isIpAllowedByCidrList('198.51.100.10', allowlist)).toBe(true)
+    expect(ipInRanges('203.0.113.42', allowlist)).toBe(true)
+    expect(ipInRanges('198.51.100.10', allowlist)).toBe(true)
   })
 
   test('4. JSON body guard rejects 140+ deeply nested, malformed, and oversized payloads', () => {

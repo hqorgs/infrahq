@@ -55,11 +55,11 @@ import {
   generateGitHubOidcActionYaml,
   generateInfraHqTerraformHcl,
   gradeChaosGameDay,
-  isIpAllowedByCidrList,
   planCompetitorMigration,
   SELF_HOSTED_MARKETPLACE_BLUEPRINTS,
   signStandardWebhookV2,
 } from '../app/Services/EnterpriseAndEcosystemService'
+import { ipInRanges } from '../app/Support/client-ip'
 
 const ownerCtx = {
   authenticated: true,
@@ -258,8 +258,8 @@ describe('Round 4 Model Migrations, Security Middleware, Disk Bugs, Cloud Runtim
     expect(evaluateCustomRolePermission({ id: 'r1', name: 'prod-deployer', permissions: ['deploy.write'], environments: ['production'] }, 'deploy.write', { environment: 'staging' })).toBe(false)
     expect(buildScimOffboardingPlan('user@acme.com').slaSeconds).toBe(1)
     expect(checkFido2StepUpRequirement({ policyEnforced: true, action: 'prod.approve', hasFido2Assertion: false }).allowed).toBe(false)
-    expect(isIpAllowedByCidrList('10.99.0.14', ['10.99.0.0/16'])).toBe(true)
-    expect(isIpAllowedByCidrList('203.0.113.5', ['10.99.0.0/16'])).toBe(false)
+    expect(ipInRanges('10.99.0.14', ['10.99.0.0/16'])).toBe(true)
+    expect(ipInRanges('203.0.113.5', ['10.99.0.0/16'])).toBe(false)
     expect(auditSshSessionRecording(['ls -la', 'rm -rf /']).flagged).toBe(true)
     expect(auditSbomLicenses([{ name: 'pkg-a', license: 'MIT' }, { name: 'pkg-b', license: 'GPL-3.0' }]).ok).toBe(false)
     expect((buildMultiFrameworkOscalExport({ teamId: 't1', postureScore: 95, auditChainValid: true, auditEntries: 10, verifiedBackups: 3 })['assessment-results'] as any).frameworks.length).toBe(5)
