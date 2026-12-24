@@ -3,7 +3,6 @@
  * Provides both Stacks route middleware strings (`teamCan`) and strict runtime
  * request authorization + tenant (`teamId`) isolation guards for API actions.
  */
-import * as crypto from 'node:crypto'
 import infrahqConfig from '../../config/infrahq'
 import { resolveSessionCookieAuth } from '../Services/AuthSessionService'
 import { hashApiToken } from './crypto'
@@ -154,79 +153,6 @@ export function readRequestHeader(request: any, name: string): string {
  */
 export function isStrictAuthMode(): boolean {
   return process.env.INFRAHQ_REQUIRE_AUTH === '1' || !isLocalEnvironment()
-}
-
-/**
- * Verify a signed OIDC workload identity token (e.g. GitHub Actions / GitLab CI)
- * exchanged via HS256 shared test key or configured OIDC issuer audience check.
- */
-export function verifyOidcWorkloadJwt(
-  jwt: string,
-  expectedAudience = 'infrahq.org',
-  hmacSecret = process.env.INFRAHQ_OIDC_SIGNING_SECRET || process.env.APP_KEY || '',
-): {
-  ok: true
-  claims: { iss: string, sub: string, aud: string, repository?: string, ref?: string, exp: number }
-} | { ok: false, error: string } {
-  const parts = jwt.trim().split('.')
-  if (parts.length !== 3)
-    return { ok: false, error: 'Malformed OIDC JWT' }
-
-  const [hdrB64, payloadB64, sigB64] = parts as [string, string, string]
-  let header: { alg?: string }
-  let payload: Record<string, any>
-  try {
-    header = JSON.parse(Buffer.from(hdrB64, 'base64url').toString('utf8'))
-    payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'))
-  }
-  catch {
-    return { ok: false, error: 'Unable to decode OIDC JWT payload' }
-  }
-
-  const allowedIssuers = new Set([
-    'https://token.actions.githubusercontent.com',
-    'https://gitlab.com',
-    'https://hqorgs.com',
-  ])
-  if (!payload.iss || !allowedIssuers.has(String(payload.iss))) {
-    return { ok: false, error: `Untrusted OIDC issuer: ${payload.iss || 'missing'}` }
-  }
-
-  const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud]
-  if (!aud.includes(expectedAudience)) {
-    return { ok: false, error: `OIDC audience mismatch (expected ${expectedAudience})` }
-  }
-
-  const nowSec = Math.floor(Date.now() / 1000)
-  if (!payload.exp || Number(payload.exp) < nowSec) {
-    return { ok: false, error: 'OIDC workload token has expired' }
-  }
-
-  if (header.alg === 'HS256') {
-    if (!hmacSecret)
-      return { ok: false, error: 'OIDC verification key not configured' }
-    const expectedSig = crypto.createHmac('sha256', hmacSecret).update(`${hdrB64}.${payloadB64}`).digest('base64url')
-    const a = Buffer.from(sigB64, 'utf8')
-    const b = Buffer.from(expectedSig, 'utf8')
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-      return { ok: false, error: 'Invalid OIDC token signature' }
-    }
-  }
-  else {
-    return { ok: false, error: `Unsupported OIDC signing algorithm "${header.alg || 'none'}"` }
-  }
-
-  return {
-    ok: true,
-    claims: {
-      iss: String(payload.iss),
-      sub: String(payload.sub || 'workload'),
-      aud: expectedAudience,
-      repository: payload.repository ? String(payload.repository) : undefined,
-      ref: payload.ref ? String(payload.ref) : undefined,
-      exp: Number(payload.exp),
-    },
-  }
 }
 
 /**

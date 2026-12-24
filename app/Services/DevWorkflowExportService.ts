@@ -2,65 +2,83 @@
  * Developer CI/CD Workflow Generator, Terraform HCL Exporter, Self-Host Pantry
  * Installer & Typed SDK Manifest (#968-#971).
  */
+import { oidcAudience } from './OidcTrustService'
 import { listManagedDatabases, listProjects, listServers, listSites } from '../Support/state-store'
 
 // ---------------------------------------------------------------------------
 // #968 Official GitHub Actions & GitLab CI Keyless OIDC Workflows
 // ---------------------------------------------------------------------------
+/** Text that is safe between double quotes in YAML and between single quotes in a shell. */
+function plain(value: string, what: string): string {
+  if (!/^[\w./-]+$/.test(value))
+    throw new Error(`The ${what} may only hold letters, digits, dots, dashes, underscores and slashes.`)
+  return value
+}
+
 export function generateGitHubActionsOidcWorkflow(input: {
   projectSlug: string
   branch?: string
-  mode?: 'infrahq' | 'vapor' | 'cloud'
   baseUrl?: string
 }): string {
   const baseUrl = (input.baseUrl || 'https://infrahq.org').replace(/\/+$/, '')
-  const branch = input.branch || 'main'
-  const mode = input.mode || 'infrahq'
-  const deployStep = mode === 'vapor'
-    ? `        env:\n          VAPOR_API_URL: ${baseUrl}/api/vapor\n          VAPOR_API_TOKEN: \${{ steps.oidc.outputs.token }}\n        run: vendor/bin/vapor deploy production`
-    : mode === 'cloud'
-      ? `        env:\n          LARAVEL_CLOUD_API_URL: ${baseUrl}/api/cloud\n          LARAVEL_CLOUD_API_TOKEN: \${{ steps.oidc.outputs.token }}\n        run: curl -fsSL -X POST "$LARAVEL_CLOUD_API_URL/environments/production/deployments" -H "Authorization: Bearer $LARAVEL_CLOUD_API_TOKEN" -H "Content-Type: application/vnd.api+json"`
-      : `        env:\n          INFRAHQ_API_TOKEN: \${{ steps.oidc.outputs.token }}\n        run: curl -fsSL -X POST "${baseUrl}/api/deployments" -H "Authorization: Bearer $INFRAHQ_API_TOKEN" -H "Content-Type: application/json" -d '{"projectId":"${input.projectSlug}","environmentName":"production","branch":"${branch}"}'`
-
+  const project = plain(input.projectSlug, 'project')
+  const branch = plain(input.branch || 'main', 'branch')
   return [
-    `name: InfraHQ Deploy (${input.projectSlug})`,
+    `# Turn on CI sign-in for ${project} in InfraHQ first: PUT /api/projects/${project}/ci-trust {"enabled": true}`,
+    `name: "InfraHQ Deploy (${project})"`,
     'on:',
     '  push:',
-    `    branches: [${branch}]`,
+    `    branches: ["${branch}"]`,
     'permissions:',
     '  id-token: write',
     '  contents: read',
     'jobs:',
     '  deploy:',
     '    runs-on: ubuntu-latest',
+    '    env:',
+    `      INFRAHQ_URL: "${baseUrl}"`,
+    `      INFRAHQ_PROJECT: "${project}"`,
     '    steps:',
     '      - uses: actions/checkout@v4',
-    '      - name: Exchange GitHub OIDC Token with InfraHQ',
-    '        id: oidc',
+    '      - name: Deploy',
+    '        shell: bash',
     '        run: |',
-    `          JWT=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=infrahq.org" | jq -r .value)`,
-    `          TOKEN=$(curl -fsSL -X POST "${baseUrl}/api/auth/oidc/exchange" -H "Content-Type: application/json" -d "{\\"token\\":\\"$JWT\\"}" | jq -r .accessToken)`,
+    `          JWT=$(curl -fsSL -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${oidcAudience()}" | jq -r .value)`,
+    `          TOKEN=$(jq -n --arg token "$JWT" --arg project "$INFRAHQ_PROJECT" '{token: $token, project: $project}' | curl -fsSL -X POST "$INFRAHQ_URL/api/auth/oidc/exchange" -H "Content-Type: application/json" -d @- | jq -r .token)`,
     '          echo "::add-mask::$TOKEN"',
-    '          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"',
-    '      - name: Trigger Zero-Downtime Deployment',
-    deployStep,
+    `          curl -fsSL -X POST "$INFRAHQ_URL/api/deployments" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \\`,
+    `            -d "$(jq -n --arg project "$INFRAHQ_PROJECT" --arg branch "$GITHUB_REF_NAME" --arg sha "$GITHUB_SHA" '{projectId: $project, branch: $branch, commitSha: $sha}')"`,
+    '',
   ].join('\n')
 }
 
-export function generateGitLabCiOidcPipeline(input: { projectSlug: string, baseUrl?: string }): string {
+export function generateGitLabCiOidcPipeline(input: { projectSlug: string, branch?: string, baseUrl?: string }): string {
   const baseUrl = (input.baseUrl || 'https://infrahq.org').replace(/\/+$/, '')
+  const project = plain(input.projectSlug, 'project')
+  const branch = plain(input.branch || 'main', 'branch')
   return [
+    `# Turn on CI sign-in for ${project} in InfraHQ first: PUT /api/projects/${project}/ci-trust {"enabled": true}`,
     'stages:',
     '  - deploy',
     '',
-    `infrahq_deploy_${input.projectSlug.replace(/[^a-z0-9_]/gi, '_')}:`,
+    `infrahq_deploy_${project.replace(/\W/g, '_')}:`,
     '  stage: deploy',
+    '  image: alpine:3',
+    '  rules:',
+    `    - if: '$CI_COMMIT_BRANCH == "${branch}"'`,
     '  id_tokens:',
     '    INFRAHQ_ID_TOKEN:',
-    '      aud: infrahq.org',
+    `      aud: ${oidcAudience()}`,
+    '  variables:',
+    `    INFRAHQ_URL: "${baseUrl}"`,
+    `    INFRAHQ_PROJECT: "${project}"`,
+    '  before_script:',
+    '    - apk add --no-cache curl jq',
     '  script:',
-    `    - TOKEN=$(curl -fsSL -X POST "${baseUrl}/api/auth/oidc/exchange" -H "Content-Type: application/json" -d "{\\"token\\":\\"$INFRAHQ_ID_TOKEN\\"}" | jq -r .accessToken)`,
-    `    - curl -fsSL -X POST "${baseUrl}/api/deployments" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"projectId":"${input.projectSlug}","environmentName":"production"}'`,
+    '    - |',
+    `      TOKEN=$(jq -n --arg token "$INFRAHQ_ID_TOKEN" --arg project "$INFRAHQ_PROJECT" '{token: $token, project: $project}' | curl -fsSL -X POST "$INFRAHQ_URL/api/auth/oidc/exchange" -H "Content-Type: application/json" -d @- | jq -r .token)`,
+    `      curl -fsSL -X POST "$INFRAHQ_URL/api/deployments" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d "$(jq -n --arg project "$INFRAHQ_PROJECT" --arg branch "$CI_COMMIT_BRANCH" --arg sha "$CI_COMMIT_SHA" '{projectId: $project, branch: $branch, commitSha: $sha}')"`,
+    '',
   ].join('\n')
 }
 

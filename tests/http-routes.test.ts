@@ -158,21 +158,7 @@ describe('Live HTTP Route Integration Tests (#278)', () => {
     expect((await promptsRes.json() as any).result.prompts.length).toBeGreaterThanOrEqual(2)
   })
 
-  it('exchanges GitHub Actions OIDC JWTs and processes inbound HQ regression webhooks (#214, #244)', async () => {
-    const oidcHandler = findRouteHandler('POST', '/auth/oidc/exchange')!
-    const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url')
-    const payload = Buffer.from(JSON.stringify({
-      iss: 'https://token.actions.githubusercontent.com',
-      sub: 'repo:hqorgs/infrahq:ref:refs/heads/main',
-      aud: 'infrahq.org',
-      repository: 'hqorgs/infrahq',
-      exp: Math.floor(Date.now() / 1000) + 300,
-    })).toString('base64url')
-    const sig = crypto.createHmac('sha256', process.env.APP_KEY!).update(`${header}.${payload}`).digest('base64url')
-    const oidcRes = await oidcHandler(buildMockRequest({ method: 'POST', body: { token: `${header}.${payload}.${sig}` } })) as Response
-    expect(oidcRes.status).toBe(201)
-    expect((await oidcRes.json() as any).token).toContain('ihq_oidc_')
-
+  it('processes inbound HQ regression webhooks (#244)', async () => {
     const hqHookHandler = findRouteHandler('POST', '/webhooks/hq')!
     const raw = JSON.stringify({ event: 'deploy.regression', teamId: 'team-default', deploymentId: 'dep-9f82a1', errorRatePct: 22 })
     const hqSig = signWebhookPayload(raw, process.env.INFRAHQ_HQ_WEBHOOK_SECRET!)

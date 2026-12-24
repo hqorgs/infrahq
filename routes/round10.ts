@@ -587,11 +587,13 @@ route.get('/api/export/workflow', (request: any) => {
     return g.denied
   const ci = readCompatQuery(request, 'ci') || 'github'
   const slug = readCompatQuery(request, 'project') || 'infrahq-web'
-  const mode = (readCompatQuery(request, 'mode') || 'infrahq') as any
   const host = normalizeBaseHost(request)
+  const branch = readCompatQuery(request, 'branch') || undefined
+  if (![slug, branch ?? 'main'].every(value => /^[\w./-]+$/.test(value)))
+    return compatValidationError('project', 'The project and branch may only hold letters, digits, dots, dashes, underscores and slashes.')
   const yaml = ci === 'gitlab'
-    ? generateGitLabCiOidcPipeline({ projectSlug: slug, baseUrl: host })
-    : generateGitHubActionsOidcWorkflow({ projectSlug: slug, mode, baseUrl: host })
+    ? generateGitLabCiOidcPipeline({ projectSlug: slug, branch, baseUrl: host })
+    : generateGitHubActionsOidcWorkflow({ projectSlug: slug, branch, baseUrl: host })
   return new Response(yaml, {
     status: 200,
     headers: { 'content-type': 'text/yaml; charset=utf-8' },

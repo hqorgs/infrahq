@@ -5,6 +5,7 @@ import { INFRA_PLAN_LIST } from '../app/Billing/limits'
 import { getTeamJobsOverview } from '../app/Jobs/JobDispatcher'
 import { computePgTuneConfig } from '../app/Services/CloudRuntimeEngineService'
 import { setCloudEnvironmentPower } from '../app/Services/Compat/CloudCompatService'
+import { exchangeWorkloadToken, getOidcTrust, oidcAudience, setOidcTrust } from '../app/Services/OidcTrustService'
 import { runServerCommand } from '../app/Services/ServerCommandService'
 import { applyVaporManifestYaml } from '../app/Services/Compat/VaporCompatService'
 import { listEnvoyerProjects, triggerEnvoyerZeroDowntimeDeploy } from '../app/Services/EnvoyerDeploymentService'
@@ -20,8 +21,8 @@ import {
   enforceWorkspaceQuota,
   getWorkspaceBillingSnapshot,
   handleStripeWebhookEvent,
-} from '../app/Services/BillingService'
   startPlanChange,
+} from '../app/Services/BillingService'
 import {
   compareLaravelCloudMonthlyBill,
   compareVercelMonthlyBill,
@@ -114,7 +115,6 @@ import {
   getEnvironment,
   getOverrideMap,
   insertAlertRule,
-  insertApiToken,
   insertStoredAccount,
   listAlertRules,
   listApiTokens,
@@ -158,7 +158,6 @@ import {
   readRequestHeader,
   ROLE_RANK,
   roleCan,
-  verifyOidcWorkloadJwt,
 } from '../app/Support/team-permissions'
 
 function readBody(request: any): Record<string, any> {
@@ -1164,6 +1163,14 @@ route.post('/deployments/{id}/rollback', (request: any) => {
   return response.json(res)
 })
 
+route.get('/deployments/{id}', (request: any) => {
+  const g = guard(request, 'deployments.view')
+  if (g.denied)
+    return g.denied
+  const deployment = getDeployment(readParam(request, 'id'), g.ctx.teamId)
+  return deployment ? response.json({ data: deployment }) : response.json({ ok: false, error: 'Deployment not found' }, 404)
+})
+
 route.get('/deployments/{id}/diagnose', (request: any) => {
   const g = guard(request, 'deployments.view')
   if (g.denied)
@@ -1859,37 +1866,29 @@ route.post('/approvals/{id}/decide', (request: any) => {
   return response.json(res)
 })
 
-route.post('/auth/oidc/exchange', (request: any) => {
+route.post('/auth/oidc/exchange', async (request: any) => {
   const body = readBody(request)
-  const token = String(body.token || '')
-  const audience = String(body.audience || 'infrahq.org')
-  const verified = verifyOidcWorkloadJwt(token, audience)
-  if (!verified.ok)
-    return response.json({ ok: false, error: verified.error }, 401)
-  const teamId = String(body.teamId || 'team-default')
-  const ephemeralPat = generateOpaqueToken('ihq_oidc')
-  const expiresAt = new Date(Date.now() + 15 * 60_000).toISOString()
-  insertApiToken({
-    id: generateId('tok-oidc'),
-    teamId,
-    label: `OIDC (${verified.claims.sub})`,
-    tokenHash: hashApiToken(ephemeralPat),
-    role: 'operator',
-    scopes: ['deployments.create', 'deployments.view', 'inventory.view'],
-    expiresAt,
-    createdAt: new Date().toISOString(),
-  })
-  recordAuditLog({
-    teamId,
-    actor: verified.claims.sub,
-    role: 'operator',
-    action: 'auth.oidc.exchanged',
-    targetType: 'oidc_workload',
-    targetId: verified.claims.iss,
-    metadata: { repository: verified.claims.repository, ref: verified.claims.ref, expiresAt },
-  })
-  return response.json({ ok: true, token: ephemeralPat, expiresAt, scopes: ['deployments.create', 'deployments.view', 'inventory.view'] }, 201)
+  const res = await exchangeWorkloadToken(String(body.token || ''), body.project ? String(body.project) : undefined)
+  return jsonStatus(res, res.ok ? 201 : res.status)
 }).skipCsrf().rateLimit(30, 'minute')
+
+route.get('/projects/{id}/ci-trust', (request: any) => {
+  const g = guard(request, 'deployments.view')
+  if (g.denied)
+    return g.denied
+  const trust = getOidcTrust(readParam(request, 'id'), g.ctx.teamId)
+  return trust ? response.json({ ok: true, data: trust, audience: oidcAudience() }) : response.json({ ok: false, error: 'Project not found' }, 404)
+})
+
+route.put('/projects/{id}/ci-trust', (request: any) => {
+  // It lets whoever can push to those branches deploy, much like handing out a token.
+  const g = guard(request, 'accounts.manage')
+  if (g.denied)
+    return g.denied
+  const body = readBody(request)
+  const res = setOidcTrust(readParam(request, 'id'), { enabled: body.enabled === true, branches: Array.isArray(body.branches) ? body.branches.map(String) : undefined }, g.ctx)
+  return jsonStatus(res, res.ok ? 200 : res.status)
+})
 
 route.post('/devices/push-token', (request: any) => {
   const g = guard(request, 'inventory.view')
@@ -2217,8 +2216,8 @@ route.post('/mcp', async (request: any) => {
       const res = await provisionSingleHqService({
         service: String(args.service || 'bughq') as HqServiceSlug,
         projectSlug: String(args.projectSlug || 'infrahq'),
-        orgToken: args.orgToken ? String(args.orgToken) : undefined,
         domain: args.domain ? String(args.domain) : undefined,
+        orgToken: args.orgToken ? String(args.orgToken) : undefined,
       }, writeGate.ctx)
       return response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] } })
     }

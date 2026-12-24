@@ -403,7 +403,7 @@ describe('Round 10 Pillars 2-6: Cloud Execution, Pantry Polyglot, Security, FinO
     expect(evaluateAiGatewayBudgetGuardrail({ projectId: 'p1', spentUsd: 40, monthlyCapUsd: 100, primaryProvider: 'anthropic', rateLimited: true }).activeProvider).toBe('bedrock')
     expect(buildSupportHqEscalationTicket({ teamId: CTX_A.teamId, subject: 'Build OOM', resourceType: 'deployment', resourceId: 'd1', sanitizedLogs: 'OOM' }).supportHqUrl).toContain('hq.support')
 
-    expect(generateGitHubActionsOidcWorkflow({ projectSlug: 'shop', mode: 'vapor' })).toContain('VAPOR_API_URL')
+    expect(generateGitHubActionsOidcWorkflow({ projectSlug: 'shop' })).toContain('/api/auth/oidc/exchange')
     expect(generateGitLabCiOidcPipeline({ projectSlug: 'shop' })).toContain('INFRAHQ_ID_TOKEN')
     provisionServer({ name: 'tf-eu-01', provider: 'hetzner', region: 'fsn1' }, CTX_A)
     expect(exportWorkspaceTerraformHcl(CTX_A.teamId)).toContain('resource "infrahq_server"')

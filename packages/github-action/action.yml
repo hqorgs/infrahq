@@ -1,19 +1,19 @@
 name: 'InfraHQ Keyless OIDC Deploy'
-description: 'Deploy projects to AWS, GCP, Hetzner, or Cloudflare via InfraHQ using keyless GitHub OIDC (#631)'
+description: 'Deploy a project through InfraHQ from GitHub Actions without a stored key'
 inputs:
   infrahq-url:
     description: 'InfraHQ control plane URL'
     required: false
     default: 'https://infrahq.org'
   project:
-    description: 'Target InfraHQ project slug or ID'
+    description: 'InfraHQ project slug or ID. CI sign-in has to be on for it.'
     required: true
   branch:
-    description: 'Git branch to deploy'
+    description: 'Git branch to deploy. The branch the workflow runs on by default.'
     required: false
-    default: 'main'
+    default: ''
   wait-for-healthcheck:
-    description: 'Wait until deployment healthcheck reports live'
+    description: 'Wait until the deployment has finished, and fail if it failed'
     required: false
     default: 'true'
 outputs:
@@ -28,10 +28,40 @@ runs:
   steps:
     - id: deploy
       shell: bash
+      # Inputs come in as variables, never pasted into the script: a branch name can hold shell code.
+      env:
+        INFRAHQ_URL: ${{ inputs.infrahq-url }}
+        PROJECT: ${{ inputs.project }}
+        BRANCH: ${{ inputs.branch }}
+        WAIT: ${{ inputs.wait-for-healthcheck }}
       run: |
-        OIDC_TOKEN=$(curl -fsSL -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=infrahq.org" | jq -r .value)
-        EXCHANGE=$(curl -fsSL -X POST "${{ inputs.infrahq-url }}/api/auth/oidc/exchange" -H "content-type: application/json" -d "{\"token\":\"$OIDC_TOKEN\"}")
-        API_KEY=$(echo "$EXCHANGE" | jq -r .token)
-        RES=$(curl -fsSL -X POST "${{ inputs.infrahq-url }}/api/deployments" -H "Authorization: Bearer $API_KEY" -H "content-type: application/json" -d "{\"projectId\":\"${{ inputs.project }}\",\"branch\":\"${{ inputs.branch }}\",\"commitMessage\":\"GitHub Action OIDC deploy\"}")
-        echo "deployment_id=$(echo "$RES" | jq -r .deployment.id)" >> "$GITHUB_OUTPUT"
-        echo "preview_url=$(echo "$RES" | jq -r .deployment.previewUrl)" >> "$GITHUB_OUTPUT"
+        set -euo pipefail
+        BRANCH="${BRANCH:-$GITHUB_REF_NAME}"
+        INFRAHQ_URL="${INFRAHQ_URL%/}"
+        AUDIENCE="${INFRAHQ_URL#*://}"
+        AUDIENCE="${AUDIENCE%%/*}"
+        OIDC_TOKEN=$(curl -fsSL -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE" | jq -er .value)
+        API_KEY=$(jq -n --arg token "$OIDC_TOKEN" --arg project "$PROJECT" '{token: $token, project: $project}' \
+          | curl -sSL -X POST "$INFRAHQ_URL/api/auth/oidc/exchange" -H "content-type: application/json" -d @- \
+          | jq -er '.token // error(.error // "InfraHQ refused the sign-in")')
+        echo "::add-mask::$API_KEY"
+        # The commit is only known to be right for the branch this runs on.
+        SHA=""
+        if [ "$BRANCH" = "$GITHUB_REF_NAME" ]; then SHA="$GITHUB_SHA"; fi
+        RES=$(jq -n --arg project "$PROJECT" --arg branch "$BRANCH" --arg sha "$SHA" '{projectId: $project, branch: $branch, commitMessage: "GitHub Actions deploy"} + (if $sha == "" then {} else {commitSha: $sha} end)' \
+          | curl -sSL -X POST "$INFRAHQ_URL/api/deployments" -H "Authorization: Bearer $API_KEY" -H "content-type: application/json" -d @-)
+        ID=$(echo "$RES" | jq -er '.deployment.id // error(.error // "InfraHQ did not start the deployment")')
+        echo "deployment_id=$ID" >> "$GITHUB_OUTPUT"
+        echo "preview_url=$(echo "$RES" | jq -r '.deployment.previewUrl // ""')" >> "$GITHUB_OUTPUT"
+        if [ "$WAIT" != "true" ]; then exit 0; fi
+        # The sign-in lasts fifteen minutes, so give up before it does.
+        for _ in $(seq 1 160); do
+          STATUS=$(curl -fsSL "$INFRAHQ_URL/api/deployments/$ID" -H "Authorization: Bearer $API_KEY" | jq -er .data.status)
+          case "$STATUS" in
+            live) echo "Deployment $ID is live."; exit 0 ;;
+            failed|cancelled|rolled_back) echo "::error::Deployment $ID ended as $STATUS"; exit 1 ;;
+          esac
+          sleep 5
+        done
+        echo "::error::Deployment $ID had not finished after 13 minutes"
+        exit 1
