@@ -2,17 +2,18 @@
 
 <script server>
 import { verifyAuditLogHashChain } from '../../../app/Services/EnterpriseSecurityService'
-import { listApiTokens, listAuditLogs } from '../../../app/Support/state-store'
+import { listApiTokens, listAuditLogs, listProjects } from '../../../app/Support/state-store'
 import { pageWorkspace } from '../../../app/Support/page-context'
 
 definePageMeta({ middleware: ['workspace'] })
 
 const { teamId, can } = pageWorkspace()
-const pageTitle = 'Immutable Audit Trail & API / MCP Tokens'
+const pageTitle = 'Audit Trail and API Keys'
 const navActive = '/dashboard/audit'
 const chain = verifyAuditLogHashChain(teamId)
 const auditSeedJson = JSON.stringify({
   tokens: can('keys.manage') ? listApiTokens(teamId) : [],
+  projects: can('keys.manage') ? listProjects(teamId).map(({ id, name }) => ({ id, name })) : [],
   auditLogs: can('audit.view') ? listAuditLogs(teamId, 100) : [],
   auditChain: { valid: chain.valid, checked: chain.checkedCount, latestHash: chain.headHash },
 }).replace(/</g, '\\u003c')
@@ -24,51 +25,79 @@ const auditLogs = state<any[]>([])
 const auditChain = state<{ valid: boolean, checked: number, latestHash: string } | null>(null)
 const tokenLabel = state('')
 const tokenRole = state('operator')
-const tokenScopePreset = state('vapor:deploy,cloud:write,forge:write')
+const tokenScopes = state('*')
+const tokenProjects = state<string[]>([])
 const tokenAllowedCidrs = state('')
+const tokenExpiryDays = state('90')
 const newTokenPlain = state('')
-const notice = state('')
+const errorMsg = state('')
+const busy = state(false)
+const projects = state<Array<{ id: string, name: string }>>([])
+
+const list = (text: string) => text.split(',').map(part => part.trim()).filter(Boolean)
 
 async function loadData() {
-  const [tokRes, audRes] = await Promise.all([fetch('/api/tokens'), fetch('/api/audit')])
-  if (tokRes.ok)
-    tokens.set((await tokRes.json()).data || [])
-  if (audRes.ok) {
-    const audBody = await audRes.json()
-    auditLogs.set(audBody.data || [])
-    auditChain.set(audBody.chain || null)
+  const [keys, audit] = await Promise.all([
+    apiAction('/api/tokens', { method: 'GET' }),
+    apiAction('/api/audit', { method: 'GET' }),
+  ])
+  if (keys.ok)
+    tokens.set(keys.body.data || [])
+  if (audit.ok) {
+    auditLogs.set(audit.body.data || [])
+    auditChain.set(audit.body.chain || null)
   }
+}
+
+function toggleProject(id: string) {
+  tokenProjects.set(tokenProjects().includes(id) ? tokenProjects().filter(p => p !== id) : [...tokenProjects(), id])
 }
 
 async function createToken() {
-  if (!tokenLabel().trim())
+  if (busy())
     return
-  const scopes = tokenScopePreset().split(',').map(s => s.trim()).filter(Boolean)
-  const allowedCidrs = tokenAllowedCidrs().split(',').map(s => s.trim()).filter(Boolean)
-  const res = await apiFetch('/api/tokens', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
+  errorMsg.set('')
+  newTokenPlain.set('')
+  busy.set(true)
+  const res = await apiAction('/api/tokens', {
+    body: {
       label: tokenLabel().trim(),
       role: tokenRole(),
-      scopes: scopes.length ? scopes : ['*'],
-      allowedCidrs,
-      expiryDays: 90,
-    }),
+      scopes: list(tokenScopes()),
+      allowedProjects: tokenProjects(),
+      allowedCidrs: list(tokenAllowedCidrs()),
+      expiryDays: Number(tokenExpiryDays()),
+    },
   })
-  const body = await res.json()
-  if (body.ok) {
-    newTokenPlain.set(body.token)
-    tokenLabel.set('')
-    notice.set(`Issued 90-day SHA-256 hashed token (${body.id}). Copy it now; it is shown only once.`)
-    await loadData()
+  busy.set(false)
+  if (!res.ok) {
+    errorMsg.set(res.error)
+    return
   }
+  newTokenPlain.set(res.body.token)
+  tokenLabel.set('')
+  await loadData()
 }
 
-async function revokeToken(id: string) {
-  await apiFetch(`/api/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' })
-  notice.set(`Revoked token ${id}`)
-  await loadData()
+async function revokeToken(token: { id: string, label: string }) {
+  if (!await stxConfirm(`Revoke "${token.label}"? Anything using it stops working right away, and it cannot be restored.`))
+    return
+  const res = await apiAction(`/api/tokens/${encodeURIComponent(token.id)}`, { method: 'DELETE' })
+  showToast(res.ok ? `Revoked ${token.label}` : res.error, res.ok ? 'success' : 'error')
+  if (res.ok)
+    await loadData()
+}
+
+function describeToken(token: any): string {
+  if (token.revokedAt)
+    return `${token.role}, revoked`
+  const count = token.allowedProjects?.length || 0
+  return [
+    token.role,
+    count ? `${count} ${count === 1 ? 'project' : 'projects'}` : 'every project',
+    token.allowedCidrs?.length ? `only from ${token.allowedCidrs.join(', ')}` : '',
+    token.expiresAt ? `until ${String(token.expiresAt).slice(0, 10)}` : 'never expires',
+  ].filter(Boolean).join(', ')
 }
 
 onMount(() => {
@@ -77,6 +106,7 @@ onMount(() => {
     if (raw) {
       const seed = JSON.parse(raw)
       tokens.set(seed.tokens || [])
+      projects.set(seed.projects || [])
       auditLogs.set(seed.auditLogs || [])
       auditChain.set(seed.auditChain || null)
       return
@@ -92,48 +122,79 @@ onMount(() => {
 <div class="flex flex-col gap-8">
   <div class="flex flex-wrap gap-4 items-end justify-between">
     <div class="flex flex-wrap gap-2 items-center">
-      <span :show="auditChain() !== null" class="px-2.5 py-1.5 font-mono text-xs border rounded-control" :class="auditChain()?.valid ? 'bg-success/10 text-success border-success/30' : 'bg-danger/10 text-danger border-danger/30'" :text="auditChain()?.valid ? `SHA-256 Chain Verified (${auditChain()?.checked} rows)` : 'Audit Chain Mismatch'"></span>
-      <a href="/api/export/compliance.json" download="infrahq-soc2-evidence-bundle.json" class="px-3.5 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Download SOC 2 Evidence JSON</a>
+      <span :show="auditChain() !== null" class="px-2.5 py-1.5 font-mono text-xs border rounded-control" :class="auditChain()?.valid ? 'bg-success/10 text-success border-success/30' : 'bg-danger/10 text-danger border-danger/30'" :text="auditChain()?.valid ? `Unaltered: ${auditChain()?.checked} entries checked` : 'Some entries were altered'"></span>
+      <a href="/api/export/compliance.json" download="infrahq-soc2-evidence-bundle.json" class="px-3.5 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Download Evidence for Auditors</a>
     </div>
   </div>
 
-  <div :show="notice() !== ''" class="px-4 py-2.5 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
-
   <div :show="newTokenPlain() !== ''" class="p-4 bg-accent-soft/40 border border-accent/40 rounded-panel">
-    <p class="font-semibold text-fg-strong text-xs">New Personal / MCP Token (copy once):</p>
+    <p class="font-semibold text-fg-strong text-xs">Copy this key now. It is not shown again.</p>
     <code class="block mt-1.5 p-2.5 font-mono text-fg-strong text-xs bg-panel border border-line rounded select-all" :text="newTokenPlain()"></code>
   </div>
 
   <div class="grid gap-6 grid-cols-1 lg:grid-cols-12">
     <div class="lg:col-span-5 p-5 bg-panel border border-line rounded-panel">
-      <h2 class="mb-3 font-semibold text-fg-strong text-sm">Create Scoped CLI / MCP Token</h2>
-      <div class="flex flex-col gap-3">
-        <input type="text" placeholder="Token label (e.g. Claude Code MCP)" :value="tokenLabel()" @input="tokenLabel.set($event.target.value)" class="px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control" />
-        <select :value="tokenRole()" @change="tokenRole.set($event.target.value)" class="px-3 py-2 text-fg-strong text-xs bg-surface border border-line rounded-control">
-          <option value="viewer">Viewer (read-only fleet, spend, posture)</option>
-          <option value="operator">Operator (deploy, rollback, probe, remote CLI)</option>
-          <option value="admin">Admin (provision servers, manage secrets &amp; freezes)</option>
-        </select>
-        <input type="text" placeholder="Scopes (e.g. vapor:deploy,cloud:write,forge:write or *)" :value="tokenScopePreset()" @input="tokenScopePreset.set($event.target.value)" class="px-3 py-2 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
-        <input type="text" placeholder="Optional allowed IP CIDRs (e.g. 10.0.0.0/8)" :value="tokenAllowedCidrs()" @input="tokenAllowedCidrs.set($event.target.value)" class="px-3 py-2 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
-        <button type="button" @click="createToken()" class="px-4 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control">Issue 90-Day Scoped Token</button>
-      </div>
+      <h2 class="mb-3 font-semibold text-fg-strong text-sm">New API key</h2>
+      <p :show="errorMsg() !== ''" role="alert" class="mb-3 px-3 py-2 text-danger text-xs bg-danger/10 border border-danger/30 rounded-control" :text="errorMsg()"></p>
+      <form class="flex flex-col gap-3" @submit.prevent="createToken()">
+        <div>
+          <label for="key-label" class="block mb-1 font-medium text-fg-strong text-xs">Name</label>
+          <input id="key-label" type="text" required placeholder="Claude Code" :value="tokenLabel()" @input="tokenLabel.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        </div>
+        <div>
+          <label for="key-role" class="block mb-1 font-medium text-fg-strong text-xs">What it may do</label>
+          <select id="key-role" :value="tokenRole()" @change="tokenRole.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-xs bg-surface border border-line rounded-control">
+            <option value="viewer">Viewer: read servers, spend and security</option>
+            <option value="operator">Operator: also deploy, roll back and run commands</option>
+            <option value="admin">Admin: also manage servers, secrets and freezes</option>
+          </select>
+        </div>
+        <fieldset :show="projects().length > 0">
+          <legend class="block mb-1 font-medium text-fg-strong text-xs">Projects (none checked means every project)</legend>
+          <div class="flex flex-wrap gap-3">
+            <template :for="project in projects()" :key="project.id">
+              <label class="flex gap-1.5 items-center text-fg-strong text-xs">
+                <input type="checkbox" :checked="tokenProjects().includes(project.id)" @change="toggleProject(project.id)" />
+                <span :text="project.name"></span>
+              </label>
+            </template>
+          </div>
+        </fieldset>
+        <div>
+          <label for="key-scopes" class="block mb-1 font-medium text-fg-strong text-xs">Scopes, separated by commas (* for all)</label>
+          <input id="key-scopes" type="text" placeholder="vapor:deploy, forge:write" :value="tokenScopes()" @input="tokenScopes.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        </div>
+        <div>
+          <label for="key-cidrs" class="block mb-1 font-medium text-fg-strong text-xs">Only from these addresses (optional)</label>
+          <input id="key-cidrs" type="text" placeholder="10.0.0.0/8" :value="tokenAllowedCidrs()" @input="tokenAllowedCidrs.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        </div>
+        <div>
+          <label for="key-expiry" class="block mb-1 font-medium text-fg-strong text-xs">Expires after</label>
+          <select id="key-expiry" :value="tokenExpiryDays()" @change="tokenExpiryDays.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-xs bg-surface border border-line rounded-control">
+            <option value="7">7 days</option>
+            <option value="30">30 days</option>
+            <option value="90">90 days</option>
+            <option value="365">1 year</option>
+          </select>
+        </div>
+        <button type="submit" :disabled="busy()" class="px-4 py-2 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control disabled:opacity-60">Create Key</button>
+      </form>
 
       <div class="flex flex-col gap-2 mt-5 pt-4 border-line border-t">
         <template :for="t in tokens()" :key="t.id">
           <div class="flex items-center justify-between p-3 bg-surface/70 border border-line rounded-control">
             <div>
               <p class="font-semibold text-fg-strong text-xs" :text="t.label"></p>
-              <p class="font-mono text-[11px] text-fg-muted" :text="`${t.role} · ${t.revokedAt ? 'REVOKED' : 'Active'}`"></p>
+              <p class="font-mono text-[11px] text-fg-muted" :text="describeToken(t)"></p>
             </div>
-            <button type="button" :show="!t.revokedAt" @click="revokeToken(t.id)" class="px-2 py-1 text-danger text-xs bg-panel border border-line rounded">Revoke</button>
+            <button type="button" :show="!t.revokedAt" @click="revokeToken(t)" class="px-2 py-1 text-danger text-xs bg-panel border border-line rounded">Revoke</button>
           </div>
         </template>
       </div>
     </div>
 
     <div class="lg:col-span-7 p-5 bg-panel border border-line rounded-panel">
-      <h2 class="mb-3 font-semibold text-fg-strong text-sm">Immutable Team Audit Trail</h2>
+      <h2 class="mb-3 font-semibold text-fg-strong text-sm">Audit trail</h2>
       <div class="flex overflow-y-auto flex-col gap-2 max-h-[520px]">
         <template :for="ev in auditLogs()" :key="ev.id">
           <div class="p-3 bg-surface/70 border border-line rounded-control">
