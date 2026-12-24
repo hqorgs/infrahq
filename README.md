@@ -1,6 +1,8 @@
 # InfraHQ
 
-A [Stacks](https://stacksjs.com) application.
+A control plane for the servers and clouds you own: AWS, Google Cloud, Hetzner and any machine you can reach over SSH. Built with [Stacks](https://stacksjs.com).
+
+To run it yourself, see [docs/self-hosting.md](docs/self-hosting.md).
 
 ## Public preview
 

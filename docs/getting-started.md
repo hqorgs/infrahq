@@ -6,9 +6,10 @@ InfraHQ is a multi-cloud PaaS control plane built on Stacks, Bun, STX, and Craft
 
 ```bash
 bun install
-bun scripts/generate-model-migrations.ts
 ./buddy dev
 ```
+
+To run it for real, see [Self-hosting](self-hosting.md).
 
 ## 2. Connect Your Own HQ Services (Self-Dogfooding)
 

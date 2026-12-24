@@ -13,7 +13,7 @@ appUrl: ""
 #   kubectl create secret generic infrahq --from-literal=APP_KEY=$(openssl rand -hex 32)
 existingSecret: infrahq
 
-# More settings, such as INFRAHQ_BACKUP_KEY.
+# More settings, such as INFRAHQ_SCHEDULER.
 env: {}
 
 persistence:

@@ -8,6 +8,19 @@ const navActive = '/changelog'
 
 const releases = [
   {
+    version: 'Unreleased',
+    date: 'December 2026',
+    title: 'Real deployments, real sign-in and strict workspace boundaries',
+    highlights: [
+      'Every query, webhook, export and compatibility API stays inside the workspace that asks',
+      'Two-factor codes, passkeys and invitations work end to end, and API keys can be limited by project, address and role',
+      'Deployments, commands and backups run over SSH on connected servers. Anything only simulated says so',
+      'The scheduler now polls your clouds every five minutes, announces an alert once, and prunes old records',
+      'Self-hosting runs the production server: container image, Helm chart and Linux installer',
+      'A VS Code extension, and the Forge command line as a single file for macOS and Linux',
+    ],
+  },
+  {
     version: 'v1.5.0',
     date: '2026-12-19',
     title: 'Drop-In Laravel Cloud, Vapor, Forge, Vercel & Netlify APIs, 12 Pantry Runtimes & 20/20 Zero-CLS',

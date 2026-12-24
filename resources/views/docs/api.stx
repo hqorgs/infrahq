@@ -82,7 +82,7 @@ onMount(() => {
     <div>
       <p class="font-mono text-accent text-xs tracking-wider uppercase">OpenAPI 3.1 + JSON:API 1.0 + MCP 2025-03-26</p>
       <h1 class="mt-1 font-bold text-3xl text-fg-strong tracking-tight">InfraHQ Multi-Spec API Playground</h1>
-      <p class="mt-1 text-fg-muted text-sm">Browse and live-test the Core InfraHQ API alongside drop-in Laravel Cloud, Laravel Vapor, Laravel Forge, and Laravel Envoyer compatibility APIs.</p>
+      <p class="mt-1 text-fg-muted text-sm">Browse and live-test the Core InfraHQ API alongside the APIs that follow Laravel Cloud, Laravel Vapor, Laravel Forge, and Laravel Envoyer. Envoyer releases are recorded as plans and do not touch a server.</p>
     </div>
     <div class="flex flex-wrap gap-2">
       <a href="/api/openapi.json" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Core openapi.json</a>
