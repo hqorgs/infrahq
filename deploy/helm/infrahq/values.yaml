@@ -1,24 +1,35 @@
-replicaCount: 2
+# InfraHQ keeps its state in one SQLite file, so the chart always runs one pod.
 image:
   repository: ghcr.io/hqorgs/infrahq
-  tag: "1.4.0"
+  # The chart's appVersion when empty.
+  tag: ""
   pullPolicy: IfNotPresent
+
+# The address people open. Sign-in links, passkeys and webhooks depend on it.
+appUrl: ""
+
+# A secret with an APP_KEY entry of 32 characters or more. Keep a copy of it:
+# the stored cloud credentials cannot be read without it.
+#   kubectl create secret generic infrahq --from-literal=APP_KEY=$(openssl rand -hex 32)
+existingSecret: infrahq
+
+# More settings, such as INFRAHQ_BACKUP_KEY.
+env: {}
+
+persistence:
+  size: 5Gi
+  # The cluster's default when empty.
+  storageClass: ""
+  # Use a claim you made yourself.
+  existingClaim: ""
+
 service:
   type: ClusterIP
   port: 3000
-autoscaling:
-  enabled: true
-  minReplicas: 2
-  maxReplicas: 8
-  targetCPUUtilizationPercentage: 70
+
 resources:
   requests:
     cpu: 100m
-    memory: 180Mi
-  limits:
-    cpu: 1000m
     memory: 512Mi
-env:
-  APP_ENV: production
-  DB_CONNECTION: postgres
-  INFRAHQ_SELF_MONITORING: "true"
+  limits:
+    memory: 1536Mi
