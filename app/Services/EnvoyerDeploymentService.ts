@@ -1,28 +1,19 @@
 /**
- * Laravel Envoyer-Grade Zero-Downtime Atomic Deployment Engine.
+ * Laravel Envoyer-compatible projects: servers, linked folders, deployment
+ * hooks, heartbeats, a sealed `.env` and releases.
  *
- * Implements full Envoyer parity backed by InfraHQ's persistent SQLite transactional
- * store, Pantry runtimes, and multi-cloud BYOC fleet (AWS, GCP, Hetzner, SSH):
- *   - Multi-server zero-downtime atomic symlink releases (`releases/<ts>` -> `current`)
- *   - Per-server `receivesCodeDeployments`, `restartFpm`, `phpVersion`, `pantryManaged`
- *   - Linked folders & linked files (`storage`, `.env`, `public/uploads`)
- *   - Authentic 4-stage pipeline: `clone` -> `install` -> `activate` -> `purge`
- *   - Custom Deployment Hooks (`before` / `after` any stage) with Envoyer variable
- *     interpolation (`{{ release }}`, `{{ project }}`, `{{ branch }}`, `{{ sha }}`, `{{ time }}`)
- *     and single-server or multi-server targeting (e.g. run migrations on `web-01` only)
- *   - Instant zero-downtime symlink rollback (`< 1s`, no rebuild)
- *   - 3-region HTTP Health Check monitors (US East, EU Central, AP Southeast)
- *   - Unauthenticated Cron Heartbeat dead-man's-switch URLs (`/api/envoyer/heartbeats/{token}`)
- *   - Encrypted `.env` multi-server sync (AES-256-GCM via `crypto.ts`)
- *   - Secret Push-to-Deploy trigger webhooks (`/api/envoyer/deploy/{token}`)
- *   - Notification channels (Slack, Discord, Teams, Webhook) & live SSE step streaming
+ * InfraHQ has no connection to the servers listed here, so a deployment is a
+ * plan: every step is written down with the exact command it takes, marked
+ * `simulated`, and nothing is reported as having run. Heartbeats and health
+ * checks are real. To deploy to a machine, connect it as a server instead.
  */
 import type { AuthContext } from '../Support/team-permissions'
-import { emitInfraEvent } from '../Listeners/InfraEventListener'
-import { decryptString, encryptString, generateId, generateOpaqueToken, generateShortSha } from '../Support/crypto'
-import { publishRealtimeEvent } from '../Support/realtime-bus'
+import type { FetchLike } from '../Support/crypto'
+import { decryptString, encryptString, generateId, generateOpaqueToken, safeExternalFetch } from '../Support/crypto'
+import { isDemoDataEnabled } from '../Support/demo-mode'
 import { recordAuditLog } from '../Support/state-store'
 import { PersistentCompatStore } from './Compat/CompatStore'
+import { q } from './Compat/Forge/remote-scripts'
 
 export type EnvoyerStage = 'clone' | 'install' | 'activate' | 'purge'
 export type EnvoyerHookTiming = 'before' | 'after'
@@ -89,7 +80,7 @@ export interface EnvoyerNotificationChannel {
 }
 
 export interface EnvoyerHealthCheckRegion {
-  region: 'us-east' | 'eu-central' | 'ap-southeast'
+  region: string
   label: string
   status: 'healthy' | 'unhealthy' | 'pending'
   statusCode: number
@@ -111,7 +102,7 @@ export interface EnvoyerProjectRecord {
   installDevDependencies: boolean
   installComposerDependencies: boolean
   healthCheckUrl: string
-  healthCheckStatus: 'healthy' | 'unhealthy' | 'unconfigured'
+  healthCheckStatus: 'healthy' | 'unhealthy' | 'pending' | 'unconfigured'
   healthCheckRegions: EnvoyerHealthCheckRegion[]
   deploymentStrategy: 'parallel' | 'rolling'
   servers: EnvoyerServerConfig[]
@@ -156,7 +147,10 @@ export interface EnvoyerDeploymentRecord {
   kind: 'deploy' | 'rollback'
   rollbackFromReleaseId?: string
   status: 'queued' | 'running' | 'finished' | 'failed' | 'rolled_back'
-  healthCheckPassed: boolean
+  /** Null when nothing was put live, so there was nothing to check. */
+  healthCheckPassed: boolean | null
+  /** Nothing ran on a server: the steps say what would have. */
+  simulated: boolean
   activeSymlinkPath: string
   steps: EnvoyerStepExecution[]
   durationMs: number
@@ -181,12 +175,18 @@ export function interpolateEnvoyerVariables(
     .replace(/\{\{\s*time\s*\}\}/g, vars.time)
 }
 
-function ensureDefaultEnvoyerProject(teamId: string): EnvoyerProjectRecord {
+/** The sample project of the demo workspace. Every other team starts empty. */
+function ensureDemoEnvoyerProject(teamId: string): void {
+  if (teamId === 'team-default' && isDemoDataEnabled())
+    seedDemoEnvoyerProject(teamId)
+}
+
+function seedDemoEnvoyerProject(teamId: string): EnvoyerProjectRecord {
   const existing = envoyerProjectsStore.values().find(p => p.teamId === teamId)
   if (existing)
     return existing
 
-  const id = `envproj-${teamId === 'team-default' ? 'infrahq' : generateId('ep')}`
+  const id = 'envproj-infrahq'
   const deployToken = generateOpaqueToken('envdep')
   const hbToken = generateOpaqueToken('hb')
   const now = new Date().toISOString()
@@ -205,18 +205,14 @@ function ensureDefaultEnvoyerProject(teamId: string): EnvoyerProjectRecord {
     installDevDependencies: false,
     installComposerDependencies: true,
     healthCheckUrl: 'https://infrahq.org/healthz',
-    healthCheckStatus: 'healthy',
-    healthCheckRegions: [
-      { region: 'us-east', label: 'US East (Virginia)', status: 'healthy', statusCode: 200, latencyMs: 28, checkedAt: now },
-      { region: 'eu-central', label: 'EU Central (Frankfurt)', status: 'healthy', statusCode: 200, latencyMs: 19, checkedAt: now },
-      { region: 'ap-southeast', label: 'AP Southeast (Singapore)', status: 'healthy', statusCode: 200, latencyMs: 64, checkedAt: now },
-    ],
+    healthCheckStatus: 'pending',
+    healthCheckRegions: [],
     deploymentStrategy: 'parallel',
     servers: [
       {
         id: 'esrv-eu-1',
         name: 'stacks-production-app',
-        host: '178.105.248.188',
+        host: '198.51.100.10',
         port: 22,
         user: 'infrahq',
         provider: 'hetzner',
@@ -226,13 +222,12 @@ function ensureDefaultEnvoyerProject(teamId: string): EnvoyerProjectRecord {
         receivesCodeDeployments: true,
         restartFpm: true,
         pantryManaged: true,
-        connectionStatus: 'connected',
-        lastCheckedAt: now,
+        connectionStatus: 'pending',
       },
       {
         id: 'esrv-us-1',
         name: 'hq-production-app',
-        host: '184.197.11.148',
+        host: '198.51.100.11',
         port: 22,
         user: 'infrahq',
         provider: 'aws',
@@ -242,8 +237,7 @@ function ensureDefaultEnvoyerProject(teamId: string): EnvoyerProjectRecord {
         receivesCodeDeployments: true,
         restartFpm: true,
         pantryManaged: true,
-        connectionStatus: 'connected',
-        lastCheckedAt: now,
+        connectionStatus: 'pending',
       },
     ],
     linkedFolders: [
@@ -284,9 +278,8 @@ function ensureDefaultEnvoyerProject(teamId: string): EnvoyerProjectRecord {
         token: hbToken,
         intervalMinutes: 10,
         graceMinutes: 5,
-        status: 'healthy',
-        lastCheckInAt: now,
-        totalPings: 142,
+        status: 'never-checked-in',
+        totalPings: 0,
         createdAt: now,
       },
     ],
@@ -302,9 +295,7 @@ function ensureDefaultEnvoyerProject(teamId: string): EnvoyerProjectRecord {
         createdAt: now,
       },
     ],
-    envSyncedServerIds: ['esrv-eu-1', 'esrv-us-1'],
-    currentReleaseId: '20261219180000',
-    previousReleaseId: '20261219120000',
+    envSyncedServerIds: [],
     createdAt: now,
     updatedAt: now,
   }
@@ -316,14 +307,14 @@ function ensureDefaultEnvoyerProject(teamId: string): EnvoyerProjectRecord {
 }
 
 export function listEnvoyerProjects(teamId: string): EnvoyerProjectRecord[] {
-  ensureDefaultEnvoyerProject(teamId)
+  ensureDemoEnvoyerProject(teamId)
   return envoyerProjectsStore.values()
     .filter(p => p.teamId === teamId)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 }
 
 export function getEnvoyerProject(projectId: string, teamId: string): EnvoyerProjectRecord | null {
-  ensureDefaultEnvoyerProject(teamId)
+  ensureDemoEnvoyerProject(teamId)
   const p = envoyerProjectsStore.get(projectId)
     || envoyerProjectsStore.values().find(item => item.teamId === teamId && (item.slug === projectId || item.name.toLowerCase() === projectId.toLowerCase()))
   return p && p.teamId === teamId ? p : null
@@ -350,7 +341,7 @@ export function createEnvoyerProject(
     teamId: ctx.teamId,
     name: cleanName,
     slug,
-    repository: input.repository.trim() || `org/${slug}`,
+    repository: input.repository.trim(),
     branch: (input.branch || 'main').trim(),
     pushToDeploy: true,
     deployToken,
@@ -359,7 +350,7 @@ export function createEnvoyerProject(
     installDevDependencies: false,
     installComposerDependencies: (input.framework || 'laravel') === 'laravel' || input.framework === 'wordpress',
     healthCheckUrl: (input.healthCheckUrl || '').trim(),
-    healthCheckStatus: input.healthCheckUrl ? 'healthy' : 'unconfigured',
+    healthCheckStatus: input.healthCheckUrl ? 'pending' : 'unconfigured',
     healthCheckRegions: [],
     deploymentStrategy: input.deploymentStrategy === 'rolling' ? 'rolling' : 'parallel',
     servers: [],
@@ -409,8 +400,7 @@ export function addEnvoyerServer(
     receivesCodeDeployments: input.receivesCodeDeployments !== false,
     restartFpm: input.restartFpm !== false,
     pantryManaged: input.pantryManaged !== false,
-    connectionStatus: 'connected',
-    lastCheckedAt: new Date().toISOString(),
+    connectionStatus: 'pending',
   }
   proj.servers.push(srv)
   proj.updatedAt = new Date().toISOString()
@@ -593,12 +583,14 @@ export function updateEnvoyerEncryptedEnv(
   dotenvContent: string,
   syncServerIds: string[],
   ctx: AuthContext,
-): { ok: true, syncedCount: number, updatedAt: string } | { ok: false, error: string } {
+): { ok: true, syncedCount: number, savedFor: number, updatedAt: string } | { ok: false, error: string } {
   const proj = getEnvoyerProject(projectId, ctx.teamId)
   if (!proj)
     return { ok: false, error: 'Project not found' }
   proj.encryptedEnv = encryptString(dotenvContent)
-  proj.envSyncedServerIds = syncServerIds.length ? syncServerIds : proj.servers.filter(s => s.receivesCodeDeployments).map(s => s.id)
+  const targets = proj.servers.filter(s => syncServerIds.length ? syncServerIds.includes(s.id) : s.receivesCodeDeployments)
+  // Saved here, and on no server yet.
+  proj.envSyncedServerIds = []
   proj.envUpdatedAt = new Date().toISOString()
   proj.updatedAt = proj.envUpdatedAt
   envoyerProjectsStore.set(proj.id, proj)
@@ -606,71 +598,50 @@ export function updateEnvoyerEncryptedEnv(
     teamId: ctx.teamId,
     actor: ctx.actorEmail,
     role: ctx.role,
-    action: 'envoyer.env_synced',
+    action: 'envoyer.env_saved',
     targetType: 'envoyer_project',
     targetId: proj.id,
-    metadata: { syncedServers: proj.envSyncedServerIds.length },
+    metadata: { servers: targets.length },
   })
-  return { ok: true, syncedCount: proj.envSyncedServerIds.length, updatedAt: proj.envUpdatedAt }
+  return { ok: true, syncedCount: 0, savedFor: targets.length, updatedAt: proj.envUpdatedAt }
 }
 
 export function readEnvoyerDecryptedEnv(projectId: string, teamId: string): string | null {
   const proj = getEnvoyerProject(projectId, teamId)
   if (!proj)
     return null
-  if (!proj.encryptedEnv)
-    return 'APP_ENV=production\nAPP_DEBUG=false\n'
-  return decryptString(proj.encryptedEnv)
+  return proj.encryptedEnv ? decryptString(proj.encryptedEnv) : ''
 }
 
-export async function runEnvoyerMultiRegionHealthCheck(
+/** Requests the project's health address from here, the one place InfraHQ can look from. */
+export async function runEnvoyerHealthCheck(
   projectId: string,
   teamId: string,
-  probeFn?: (url: string, region: string) => Promise<{ statusCode: number, latencyMs: number }>,
-): Promise<{ ok: boolean, status: 'healthy' | 'unhealthy' | 'unconfigured', regions: EnvoyerHealthCheckRegion[] }> {
+  fetchImpl?: FetchLike,
+): Promise<{ ok: boolean, status: 'healthy' | 'unhealthy' | 'unconfigured', regions: EnvoyerHealthCheckRegion[], error?: string }> {
   const proj = getEnvoyerProject(projectId, teamId)
   if (!proj || !proj.healthCheckUrl)
-    return { ok: true, status: 'unconfigured', regions: [] }
+    return { ok: false, status: 'unconfigured', regions: [] }
 
-  const regionDefs: Array<{ region: EnvoyerHealthCheckRegion['region'], label: string, baseLatency: number }> = [
-    { region: 'us-east', label: 'US East (Virginia)', baseLatency: 26 },
-    { region: 'eu-central', label: 'EU Central (Frankfurt)', baseLatency: 18 },
-    { region: 'ap-southeast', label: 'AP Southeast (Singapore)', baseLatency: 62 },
-  ]
-  const now = new Date().toISOString()
-  const results: EnvoyerHealthCheckRegion[] = []
-
-  for (const rd of regionDefs) {
-    if (probeFn) {
-      const r = await probeFn(proj.healthCheckUrl, rd.region)
-      const healthy = r.statusCode >= 200 && r.statusCode < 400
-      results.push({
-        region: rd.region,
-        label: rd.label,
-        status: healthy ? 'healthy' : 'unhealthy',
-        statusCode: r.statusCode,
-        latencyMs: r.latencyMs,
-        checkedAt: now,
-      })
-    }
-    else {
-      results.push({
-        region: rd.region,
-        label: rd.label,
-        status: 'healthy',
-        statusCode: 200,
-        latencyMs: rd.baseLatency,
-        checkedAt: now,
-      })
-    }
+  const started = performance.now()
+  let statusCode = 0
+  let error: string | undefined
+  try {
+    const res = await safeExternalFetch(proj.healthCheckUrl, {}, fetchImpl ? { fetchImpl, skipDnsInCustomFetch: true } : {})
+    statusCode = res.status
+    await res.body?.cancel()
   }
-
-  const allHealthy = results.every(r => r.status === 'healthy')
-  proj.healthCheckRegions = results
-  proj.healthCheckStatus = allHealthy ? 'healthy' : 'unhealthy'
-  proj.updatedAt = now
-  envoyerProjectsStore.set(proj.id, proj)
-  return { ok: allHealthy, status: proj.healthCheckStatus, regions: results }
+  catch (err) {
+    error = err instanceof Error ? err.message : 'No answer'
+  }
+  const status = statusCode >= 200 && statusCode < 400 ? 'healthy' : 'unhealthy'
+  const checkedAt = new Date().toISOString()
+  // Read again: someone may have changed the project while the answer was awaited.
+  const current = getEnvoyerProject(proj.id, teamId)
+  const regions = [{ region: 'infrahq', label: 'This InfraHQ server', status, statusCode, latencyMs: Math.round(performance.now() - started), checkedAt } as const]
+  if (current)
+    envoyerProjectsStore.set(current.id, { ...current, healthCheckRegions: [...regions], healthCheckStatus: status, updatedAt: checkedAt })
+  return { ok: status === 'healthy', status, regions: [...regions], error }
 }
 
 /**
@@ -680,326 +651,203 @@ export function buildEnvoyerReleasePlanScript(proj: EnvoyerProjectRecord, server
   const base = server.projectPath
   const rel = `${base}/releases/${releaseId}`
   const linkLines = proj.linkedFolders.map((l) => {
-    const target = `${base}/shared/${l.to}`
-    const linkPath = `${rel}/${l.from}`
+    const target = q(`${base}/shared/${l.to}`)
+    const linkPath = q(`${rel}/${l.from}`)
     return l.kind === 'folder'
-      ? `mkdir -p "${target}" && rm -rf "${linkPath}" && ln -sfn "${target}" "${linkPath}"`
-      : `touch "${target}" && ln -sfn "${target}" "${linkPath}"`
+      ? `mkdir -p ${target} "$(dirname ${linkPath})" && rm -rf ${linkPath} && ln -sfn ${target} ${linkPath}`
+      : `mkdir -p "$(dirname ${linkPath})" && touch ${target} && ln -sfn ${target} ${linkPath}`
   })
-  const installStep = proj.framework === 'laravel' || proj.framework === 'wordpress'
-    ? 'pantry install && composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction'
-    : proj.framework === 'rails'
-      ? 'pantry install && bundle install --jobs 4 --retry 3 && bin/rails assets:precompile'
-      : 'pantry install && bun install --frozen-lockfile && bun run build'
 
   return [
     '#!/usr/bin/env bash',
-    `# InfraHQ Envoyer Zero-Downtime Atomic Release (${proj.name} -> ${server.name})`,
+    `# InfraHQ zero-downtime release (${oneLine(proj.name)} -> ${oneLine(server.name)})`,
     'set -euo pipefail',
-    `mkdir -p "${base}/releases" "${base}/shared"`,
-    `git clone --depth 1 --branch "${proj.branch}" "https://github.com/${proj.repository}.git" "${rel}"`,
-    `cd "${rel}" && git checkout "${commitSha}" || true`,
+    `mkdir -p ${q(`${base}/releases`)} ${q(`${base}/shared`)}`,
+    `git clone --branch ${q(proj.branch)} ${q(`https://github.com/${proj.repository}.git`)} ${q(rel)}`,
+    `cd ${q(rel)}`,
+    // Stopping here beats putting a different commit live than the one asked for.
+    `git checkout ${q(commitSha)}`,
     ...linkLines,
-    installStep,
-    `ln -sfn "${rel}" "${base}/current"`,
+    installCommand(proj),
+    `ln -sfn ${q(rel)} ${q(`${base}/current.next`)} && mv -Tf ${q(`${base}/current.next`)} ${q(`${base}/current`)}`,
     server.restartFpm ? 'pantry restart php-fpm || true' : '# FPM restart skipped',
-    `ls -1dt "${base}"/releases/* | tail -n +${proj.retainReleases + 1} | xargs -r rm -rf`,
+    `ls -1dt ${q(`${base}/releases`)}/* | tail -n +${proj.retainReleases + 1} | xargs -r rm -rf`,
   ].join('\n')
 }
 
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, ' ')
+}
+
+function installCommand(proj: EnvoyerProjectRecord): string {
+  if (proj.framework === 'laravel' || proj.framework === 'wordpress')
+    return 'pantry install && composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction'
+  if (proj.framework === 'rails')
+    return 'pantry install && bundle install --jobs 4 --retry 3 && bin/rails assets:precompile'
+  return 'pantry install && bun install --frozen-lockfile && bun run build'
+}
+
+type EnvoyerDeployResult = { ok: true, deployment: EnvoyerDeploymentRecord } | { ok: false, status: number, error: string }
+
+/** One step of a plan. InfraHQ has no connection to these servers, so it is written down and not run. */
+function plannedStep(server: EnvoyerServerConfig, step: Pick<EnvoyerStepExecution, 'name' | 'stage' | 'timing' | 'command'>, at: string): EnvoyerStepExecution {
+  return {
+    ...step,
+    id: generateId('estep'),
+    serverId: server.id,
+    serverName: server.name,
+    status: 'skipped',
+    exitCode: 0,
+    output: `[${server.name}] Would run: ${step.command}`,
+    durationMs: 0,
+    startedAt: at,
+    finishedAt: at,
+  }
+}
+
 /**
- * Executes a complete 4-stage zero-downtime atomic deployment across all code-receiving
- * servers with before/after custom hooks, multi-region health check gate, and automatic
- * rollback if pre-cutover health checks fail.
+ * Records a release and the exact steps it takes on every server that receives
+ * code: the hooks around each stage, in order, on the servers each hook names.
  */
 export async function triggerEnvoyerZeroDowntimeDeploy(
   projectId: string,
-  input: {
-    branch?: string
-    commitSha?: string
-    commitMessage?: string
-    simulateHealthFailure?: boolean
-  },
+  input: { branch?: string, commitSha?: string, commitMessage?: string },
   ctx: AuthContext,
-): Promise<{ ok: true, deployment: EnvoyerDeploymentRecord } | { ok: false, status: number, error: string }> {
+): Promise<EnvoyerDeployResult> {
   const proj = getEnvoyerProject(projectId, ctx.teamId)
   if (!proj)
     return { ok: false, status: 404, error: `Envoyer project not found: ${projectId}` }
+  const servers = proj.servers.filter(s => s.receivesCodeDeployments)
+  if (servers.length === 0)
+    return { ok: false, status: 422, error: 'Add a server that receives code before deploying.' }
 
-  const targetServers = proj.servers.filter(s => s.receivesCodeDeployments)
-  const serversToRun: EnvoyerServerConfig[] = targetServers.length
-    ? targetServers
-    : [{
-        id: 'esrv-local-default',
-        name: 'primary-node',
-        host: '127.0.0.1',
-        port: 22,
-        user: 'infrahq',
-        provider: 'hetzner',
-        region: 'fsn1',
-        projectPath: `/srv/${proj.slug}`,
-        phpVersion: '8.4',
-        receivesCodeDeployments: true,
-        restartFpm: true,
-        pantryManaged: true,
-        connectionStatus: 'connected',
-      }]
-
-  const now = new Date()
-  const releaseId = now.toISOString().replace(/[-:TZ.]/g, '').slice(0, 14)
+  const at = new Date().toISOString()
+  const releaseId = nextReleaseId(proj.id, ctx.teamId)
   const branch = (input.branch || proj.branch || 'main').trim()
-  const commitSha = (input.commitSha || generateShortSha()).trim()
-  const commitMessage = (input.commitMessage || `Zero-downtime release ${releaseId}`).trim()
-  const depId = generateId('edep')
+  const commitSha = (input.commitSha || '').trim()
   const steps: EnvoyerStepExecution[] = []
-  const startedAt = now.toISOString()
 
-  const runStageHooks = (stage: EnvoyerStage, timing: EnvoyerHookTiming) => {
-    const matched = proj.hooks
-      .filter(h => h.stage === stage && h.timing === timing)
-      .sort((a, b) => a.order - b.order)
-
+  const hooks = (stage: EnvoyerStage, timing: EnvoyerHookTiming) => {
+    const matched = proj.hooks.filter(h => h.stage === stage && h.timing === timing).sort((a, b) => a.order - b.order)
     for (const hook of matched) {
-      const hookServers = hook.serverIds.length > 0
-        ? serversToRun.filter(s => hook.serverIds.includes(s.id))
-        : serversToRun
-      for (const srv of hookServers) {
-        const releasePath = `${srv.projectPath}/releases/${releaseId}`
-        const cmd = interpolateEnvoyerVariables(hook.script, {
-          release: releasePath,
-          project: srv.projectPath,
+      for (const server of servers.filter(s => !hook.serverIds.length || hook.serverIds.includes(s.id))) {
+        const command = interpolateEnvoyerVariables(hook.script, {
+          release: `${server.projectPath}/releases/${releaseId}`,
+          project: server.projectPath,
           branch,
           sha: commitSha,
           time: releaseId,
         })
-        const step: EnvoyerStepExecution = {
-          id: generateId('estep'),
-          name: `${timing === 'before' ? 'Before' : 'After'} ${stage}: ${hook.name}`,
-          stage,
-          timing,
-          serverId: srv.id,
-          serverName: srv.name,
-          status: 'finished',
-          exitCode: 0,
-          command: cmd,
-          output: `[${srv.name}] (${hook.runAs}) $ ${cmd}\nOK (exit 0)`,
-          durationMs: 42,
-          startedAt,
-          finishedAt: new Date().toISOString(),
-        }
-        steps.push(step)
-        publishRealtimeEvent(`private-team.${ctx.teamId}.events`, 'envoyer.step', { deploymentId: depId, step: step.name, server: srv.name, status: step.status })
+        steps.push(plannedStep(server, { name: `${timing === 'before' ? 'Before' : 'After'} ${stage}: ${hook.name}`, stage, timing, command }, at))
       }
     }
   }
 
-  const stages: Array<{ stage: EnvoyerStage, label: string, cmd: (s: EnvoyerServerConfig) => string, out: (s: EnvoyerServerConfig) => string }> = [
-    {
-      stage: 'clone',
-      label: 'Clone New Release & Link Shared Folders',
-      cmd: s => `git clone --depth 1 -b ${branch} ${proj.repository} ${s.projectPath}/releases/${releaseId} && ln -sfn ${s.projectPath}/shared/storage ...`,
-      out: s => `[${s.name}] Cloned ${proj.repository}@${commitSha} into ${s.projectPath}/releases/${releaseId} & linked ${proj.linkedFolders.length} shared path(s).`,
-    },
-    {
-      stage: 'install',
-      label: 'Install Pantry & Application Dependencies',
-      cmd: () => proj.installComposerDependencies ? 'pantry install && composer install --no-dev --optimize-autoloader' : 'pantry install && bun install --frozen-lockfile && bun run build',
-      out: s => `[${s.name}] Pantry runtime (${proj.framework}) & dependencies installed cleanly (content-addressed cache hit).`,
-    },
-    {
-      stage: 'activate',
-      label: 'Activate New Release (Atomic Symlink Swap)',
-      cmd: s => `ln -sfn ${s.projectPath}/releases/${releaseId} ${s.projectPath}/current${s.restartFpm ? ' && pantry restart php-fpm' : ''}`,
-      out: s => `[${s.name}] Atomic symlink switched: ${s.projectPath}/current -> releases/${releaseId}${s.restartFpm ? ' (PHP-FPM reloaded zero-downtime)' : ''}.`,
-    },
-    {
-      stage: 'purge',
-      label: `Purge Old Releases (Retain Last ${proj.retainReleases})`,
-      cmd: s => `ls -1dt ${s.projectPath}/releases/* | tail -n +${proj.retainReleases + 1} | xargs -r rm -rf`,
-      out: s => `[${s.name}] Retained latest ${proj.retainReleases} releases; pruned stale release directories.`,
-    },
+  const stages: Array<{ stage: EnvoyerStage, name: string, command: (s: EnvoyerServerConfig) => string }> = [
+    { stage: 'clone', name: 'Clone New Release & Link Shared Folders', command: s => `git clone -b ${branch} ${proj.repository} ${s.projectPath}/releases/${releaseId}` },
+    { stage: 'install', name: 'Install Dependencies', command: () => installCommand(proj) },
+    { stage: 'activate', name: 'Activate New Release (Atomic Symlink Swap)', command: s => `ln -sfn ${s.projectPath}/releases/${releaseId} ${s.projectPath}/current${s.restartFpm ? ' && pantry restart php-fpm' : ''}` },
+    { stage: 'purge', name: `Purge Old Releases (Retain Last ${proj.retainReleases})`, command: s => `ls -1dt ${s.projectPath}/releases/* | tail -n +${proj.retainReleases + 1} | xargs -r rm -rf` },
   ]
-
-  let healthPassed = true
-  let finalStatus: EnvoyerDeploymentRecord['status'] = 'finished'
-
-  for (const st of stages) {
-    runStageHooks(st.stage, 'before')
-    for (const srv of serversToRun) {
-      const step: EnvoyerStepExecution = {
-        id: generateId('estep'),
-        name: st.label,
-        stage: st.stage,
-        timing: 'core',
-        serverId: srv.id,
-        serverName: srv.name,
-        status: 'finished',
-        exitCode: 0,
-        command: st.cmd(srv),
-        output: st.out(srv),
-        durationMs: st.stage === 'install' ? 320 : 65,
-        startedAt,
-        finishedAt: new Date().toISOString(),
-      }
-      steps.push(step)
-    }
-
-    if (st.stage === 'activate' && proj.healthCheckUrl) {
-      const hc = await runEnvoyerMultiRegionHealthCheck(
-        proj.id,
-        ctx.teamId,
-        input.simulateHealthFailure
-          ? async () => ({ statusCode: 502, latencyMs: 18 })
-          : undefined,
-      )
-      healthPassed = hc.ok
-      if (!hc.ok) {
-        finalStatus = 'rolled_back'
-        steps.push({
-          id: generateId('estep'),
-          name: 'Multi-Region Health Check Gate -> Auto-Rollback',
-          stage: 'activate',
-          timing: 'after',
-          serverId: serversToRun[0]!.id,
-          serverName: 'all-servers',
-          status: 'failed',
-          exitCode: 1,
-          command: `probe ${proj.healthCheckUrl} (us-east, eu-central, ap-southeast)`,
-          output: `Health check returned HTTP 502! Atomically reverted symlink to previous release ${proj.currentReleaseId || 'baseline'}.`,
-          durationMs: 24,
-          startedAt,
-          finishedAt: new Date().toISOString(),
-        })
-        break
-      }
-    }
-
-    runStageHooks(st.stage, 'after')
+  for (const { stage, name, command } of stages) {
+    hooks(stage, 'before')
+    for (const server of servers)
+      steps.push(plannedStep(server, { name, stage, timing: 'core', command: command(server) }, at))
+    hooks(stage, 'after')
   }
 
-  const finishedAt = new Date().toISOString()
-  const activeRelease = finalStatus === 'finished' ? releaseId : (proj.currentReleaseId || releaseId)
-  if (finalStatus === 'finished') {
-    proj.previousReleaseId = proj.currentReleaseId
-    proj.currentReleaseId = releaseId
-    proj.updatedAt = finishedAt
-    envoyerProjectsStore.set(proj.id, proj)
-  }
-
-  const deployment: EnvoyerDeploymentRecord = {
-    id: depId,
-    teamId: ctx.teamId,
+  envoyerProjectsStore.set(proj.id, { ...proj, previousReleaseId: proj.currentReleaseId, currentReleaseId: releaseId, updatedAt: at })
+  return record(ctx, 'envoyer.deploy_recorded', {
     projectId: proj.id,
     releaseId,
     branch,
     commitSha,
-    commitMessage,
-    triggeredBy: ctx.actorEmail,
+    commitMessage: (input.commitMessage || `Release ${releaseId}`).trim(),
     kind: 'deploy',
-    status: finalStatus,
-    healthCheckPassed: healthPassed,
-    activeSymlinkPath: `${serversToRun[0]!.projectPath}/releases/${activeRelease}`,
+    activeSymlinkPath: `${servers[0]!.projectPath}/releases/${releaseId}`,
     steps,
-    durationMs: steps.reduce((acc, s) => acc + s.durationMs, 0),
-    startedAt,
-    finishedAt,
-  }
-  envoyerDeploymentsStore.set(depId, deployment)
+  }, at)
+}
 
+/** Releases are named after the second they were made, so two in one second must not share a name. */
+function nextReleaseId(projectId: string, teamId: string): string {
+  const taken = new Set(listEnvoyerDeployments(projectId, teamId).map(d => d.releaseId))
+  for (let at = Date.now(); ; at += 1000) {
+    const id = new Date(at).toISOString().replace(/\D/g, '').slice(0, 14)
+    if (!taken.has(id))
+      return id
+  }
+}
+
+function record(
+  ctx: AuthContext,
+  action: string,
+  fields: Omit<EnvoyerDeploymentRecord, 'id' | 'teamId' | 'triggeredBy' | 'status' | 'healthCheckPassed' | 'simulated' | 'durationMs' | 'startedAt' | 'finishedAt'>,
+  at: string,
+): EnvoyerDeployResult {
+  const deployment: EnvoyerDeploymentRecord = {
+    ...fields,
+    id: generateId(fields.kind === 'rollback' ? 'erlb' : 'edep'),
+    teamId: ctx.teamId,
+    triggeredBy: ctx.actorEmail,
+    status: 'finished',
+    healthCheckPassed: null,
+    simulated: true,
+    durationMs: 0,
+    startedAt: at,
+    finishedAt: at,
+  }
+  envoyerDeploymentsStore.set(deployment.id, deployment)
   recordAuditLog({
     teamId: ctx.teamId,
     actor: ctx.actorEmail,
     role: ctx.role,
-    action: finalStatus === 'finished' ? 'envoyer.deploy_finished' : 'envoyer.deploy_rolled_back',
+    action,
     targetType: 'envoyer_deployment',
-    targetId: depId,
-    metadata: { projectId: proj.id, releaseId, servers: serversToRun.length, status: finalStatus },
+    targetId: deployment.id,
+    metadata: { projectId: fields.projectId, releaseId: fields.releaseId, simulated: true },
   })
-  await emitInfraEvent(finalStatus === 'finished' ? 'deployment:live' : 'deployment:rolled_back', ctx.teamId, {
-    id: depId,
-    projectId: proj.id,
-    releaseId,
-    status: finalStatus,
-  })
-
   return { ok: true, deployment }
 }
 
-/**
- * Instant zero-downtime symlink rollback to a prior retained release (< 1s, no rebuild).
- */
+/** Points the project back at a release it has made, by deployment or release id. */
 export async function rollbackEnvoyerToRelease(
   projectId: string,
   targetReleaseOrDeploymentId: string,
   ctx: AuthContext,
-): Promise<{ ok: true, deployment: EnvoyerDeploymentRecord } | { ok: false, status: number, error: string }> {
+): Promise<EnvoyerDeployResult> {
   const proj = getEnvoyerProject(projectId, ctx.teamId)
   if (!proj)
     return { ok: false, status: 404, error: 'Project not found' }
-
-  const priorDeploy = envoyerDeploymentsStore.get(targetReleaseOrDeploymentId)
-    || listEnvoyerDeployments(projectId, ctx.teamId).find(d => d.releaseId === targetReleaseOrDeploymentId)
-  const targetReleaseId = priorDeploy?.releaseId || proj.previousReleaseId || targetReleaseOrDeploymentId
-  if (!targetReleaseId)
-    return { ok: false, status: 400, error: 'No previous release available to roll back to' }
-
-  const now = new Date().toISOString()
+  const target = listEnvoyerDeployments(proj.id, ctx.teamId)
+    .find(d => d.id === targetReleaseOrDeploymentId || d.releaseId === targetReleaseOrDeploymentId)
+  if (!target)
+    return { ok: false, status: 404, error: 'That release is not one of this project\'s.' }
+  if (target.releaseId === proj.currentReleaseId)
+    return { ok: false, status: 409, error: 'That release is already the current one.' }
   const servers = proj.servers.filter(s => s.receivesCodeDeployments)
-  const steps: EnvoyerStepExecution[] = (servers.length ? servers : [{ id: 'primary', name: 'primary', projectPath: `/srv/${proj.slug}`, restartFpm: true } as EnvoyerServerConfig]).map(srv => ({
-    id: generateId('estep'),
-    name: `Atomic Symlink Rollback -> releases/${targetReleaseId}`,
+  if (servers.length === 0)
+    return { ok: false, status: 422, error: 'Add a server that receives code before rolling back.' }
+
+  const at = new Date().toISOString()
+  const steps = servers.map(server => plannedStep(server, {
+    name: `Atomic Symlink Rollback -> releases/${target.releaseId}`,
     stage: 'activate',
     timing: 'core',
-    serverId: srv.id,
-    serverName: srv.name,
-    status: 'finished',
-    exitCode: 0,
-    command: `ln -sfn ${srv.projectPath}/releases/${targetReleaseId} ${srv.projectPath}/current && pantry restart php-fpm || true`,
-    output: `[${srv.name}] Switched current -> releases/${targetReleaseId} in 14ms (zero downtime).`,
-    durationMs: 14,
-    startedAt: now,
-    finishedAt: now,
-  }))
-
-  const rollbackFrom = proj.currentReleaseId
-  proj.previousReleaseId = rollbackFrom
-  proj.currentReleaseId = targetReleaseId
-  proj.updatedAt = now
-  envoyerProjectsStore.set(proj.id, proj)
-
-  const deployment: EnvoyerDeploymentRecord = {
-    id: generateId('erlb'),
-    teamId: ctx.teamId,
+    command: `ln -sfn ${server.projectPath}/releases/${target.releaseId} ${server.projectPath}/current${server.restartFpm ? ' && pantry restart php-fpm' : ''}`,
+  }, at))
+  envoyerProjectsStore.set(proj.id, { ...proj, previousReleaseId: proj.currentReleaseId, currentReleaseId: target.releaseId, updatedAt: at })
+  return record(ctx, 'envoyer.rollback_recorded', {
     projectId: proj.id,
-    releaseId: targetReleaseId,
-    branch: priorDeploy?.branch || proj.branch,
-    commitSha: priorDeploy?.commitSha || generateShortSha(),
-    commitMessage: `Zero-downtime rollback to release ${targetReleaseId}`,
-    triggeredBy: ctx.actorEmail,
+    releaseId: target.releaseId,
+    branch: target.branch,
+    commitSha: target.commitSha,
+    commitMessage: `Rollback to release ${target.releaseId}`,
     kind: 'rollback',
-    rollbackFromReleaseId: rollbackFrom,
-    status: 'finished',
-    healthCheckPassed: true,
-    activeSymlinkPath: `${(servers[0]?.projectPath || `/srv/${proj.slug}`)}/releases/${targetReleaseId}`,
+    rollbackFromReleaseId: proj.currentReleaseId,
+    activeSymlinkPath: `${servers[0]!.projectPath}/releases/${target.releaseId}`,
     steps,
-    durationMs: steps.reduce((acc, s) => acc + s.durationMs, 0),
-    startedAt: now,
-    finishedAt: now,
-  }
-  envoyerDeploymentsStore.set(deployment.id, deployment)
-
-  recordAuditLog({
-    teamId: ctx.teamId,
-    actor: ctx.actorEmail,
-    role: ctx.role,
-    action: 'envoyer.rollback_finished',
-    targetType: 'envoyer_deployment',
-    targetId: deployment.id,
-    metadata: { projectId: proj.id, targetReleaseId, rollbackFrom },
-  })
-  await emitInfraEvent('deployment:rolled_back', ctx.teamId, { id: deployment.id, projectId: proj.id, releaseId: targetReleaseId })
-
-  return { ok: true, deployment }
+  }, at)
 }
 
 export function listEnvoyerDeployments(projectId: string, teamId: string): EnvoyerDeploymentRecord[] {
@@ -1023,6 +871,8 @@ export async function triggerEnvoyerDeployByWebhookToken(
   const proj = envoyerProjectsStore.get(ref.projectId)
   if (!proj || !proj.pushToDeploy)
     return { ok: false as const, status: 403, error: 'Push-to-deploy is disabled for this project' }
+  if (payload.branch && payload.branch !== proj.branch)
+    return { ok: false as const, status: 409, error: `This project deploys ${proj.branch}, not ${payload.branch}.` }
 
   return await triggerEnvoyerZeroDowntimeDeploy(proj.id, payload, {
     authenticated: true,

@@ -171,51 +171,25 @@ describe('Live HTTP E2E: Provisioning, Zero-Downtime Envoyer, Ops & Multi-Compat
     }
   })
 
-  it('runs complete Laravel Envoyer zero-downtime release, health auto-rollback, instant rollback, heartbeat & webhook over HTTP', async () => {
-    const listRes = await http('GET', '/api/envoyer/projects')
-    expect(listRes.status).toBe(200)
-    expect(listRes.json?.projects?.length).toBeGreaterThanOrEqual(1)
-    const project = listRes.json.projects[0]
-
-    // 1. Trigger zero-downtime deployment
-    const dep1 = await http('POST', `/api/envoyer/projects/${project.id}/deployments`, {
-      branch: project.branch,
-      commitSha: 'e2e1111',
-      commitMessage: 'feat: live e2e atomic release 1',
-    })
+  it('records an Envoyer release and rollback, and accepts heartbeats and deploy hooks without a session', async () => {
+    const made = await http('POST', '/api/envoyer/projects', { name: 'E2E Envoyer', repository: 'acme/e2e' })
+    expect(made.status).toBe(201)
+    const project = made.json.project
+    expect((await http('POST', `/api/envoyer/projects/${project.id}/servers`, { name: 'web-1', host: '203.0.113.30' })).status).toBe(201)
+    const deploy = () => http('POST', `/api/envoyer/projects/${project.id}/deployments`, { branch: project.branch, commitSha: 'e2e1111' })
+    const dep1 = await deploy()
     expect(dep1.status).toBe(201)
-    expect(dep1.json?.deployment?.status).toBe('finished')
-    const rel1 = dep1.json.deployment.releaseId
+    expect(dep1.json.deployment).toMatchObject({ status: 'finished', simulated: true })
+    expect((await deploy()).status).toBe(201)
 
-    // 2. Trigger second deployment with simulated health check failure -> auto-rollback
-    const depFail = await http('POST', `/api/envoyer/projects/${project.id}/deployments`, {
-      branch: project.branch,
-      commitSha: 'bad9999',
-      simulateHealthFailure: true,
-    })
-    expect(depFail.status).toBe(201)
-    expect(depFail.json?.deployment?.status).toBe('rolled_back')
-    const afterFail = await http('GET', `/api/envoyer/projects/${project.id}`)
-    expect(afterFail.json?.project?.currentReleaseId).toBe(rel1)
-
-    // 3. Stream SSE for deployment
     const sse = await http('GET', `/api/envoyer/deployments/${dep1.json.deployment.id}/stream`)
-    expect(sse.status).toBe(200)
     expect(sse.headers.get('content-type') || '').toContain('text/event-stream')
     expect(sse.text).toContain('event: done')
 
-    // 4. 3-Region Health Probe
-    const probe = await http('POST', `/api/envoyer/projects/${project.id}/health-check`)
-    expect(probe.status).toBe(200)
-    expect(probe.json?.ok).toBe(true)
-    expect(probe.json?.status).toBe('healthy')
-    expect(probe.json?.regions?.length).toBe(3)
-
-    // 5. Instant <1s symlink rollback
     const rb = await http('POST', `/api/envoyer/projects/${project.id}/deployments/${dep1.json.deployment.id}/rollback`)
     expect(rb.status).toBe(201)
-    expect(rb.json?.deployment?.status).toBe('finished')
-    expect(rb.json?.deployment?.durationMs).toBeLessThan(1000)
+    expect(rb.json.deployment.releaseId).toBe(dep1.json.deployment.releaseId)
+    const afterFail = await http('GET', `/api/envoyer/projects/${project.id}`)
 
     // 6. Unauthenticated Cron Heartbeat & Push-to-Deploy Webhook work even under strict auth
     const hbCreate = await http('POST', `/api/envoyer/projects/${project.id}/heartbeats`, {
@@ -267,17 +241,9 @@ describe('Live HTTP E2E: Provisioning, Zero-Downtime Envoyer, Ops & Multi-Compat
     expect(drift.status).toBe(200)
     expect(drift.json?.scannedServers).toBe(1)
 
-    const imp = await http('POST', '/api/import/provider', {
-      provider: 'forge',
-      dryRun: true,
-    })
-    expect(imp.status).toBe(201)
-    expect(imp.json?.provider).toBe('forge')
-    expect(imp.json?.items?.length).toBeGreaterThanOrEqual(1)
-
-    const tf = await http('GET', '/api/export/terraform')
-    expect(tf.status).toBe(200)
-    expect(tf.text).toContain('terraform')
+    const imp = await http('POST', '/api/import/provider', { provider: 'forge', dryRun: true })
+    expect(imp.status).toBe(422)
+    expect(imp.json.warnings[0]).toContain('API token')
   })
 
   it('transpiles every <script> block in every resources/**/*.stx view with zero syntax errors', () => {

@@ -1,11 +1,7 @@
 /**
- * Laravel Envoyer-Compatible Zero-Downtime Atomic Deployment API.
+ * Laravel Envoyer-compatible API, mounted at `/api/envoyer` in `app/Routes.ts`.
  *
- * Mounted at `/api/envoyer` via `app/Routes.ts`.
- * Provides multi-server atomic symlink deployments, before/after deployment hooks,
- * linked folders/files, 3-region health checks, unauthenticated cron heartbeats,
- * encrypted `.env` multi-server sync, instant `<1s` symlink rollback, push-to-deploy
- * webhooks, and live SSE deployment step streaming.
+ * Deployments here are plans and say so (`simulated`); see EnvoyerDeploymentService.
  */
 import { route } from '@stacksjs/router'
 import {
@@ -18,6 +14,8 @@ import {
   readCompatParam,
   readCompatQuery,
 } from '../app/Services/Compat/CompatHttp'
+import type { EnvoyerHeartbeat, EnvoyerProjectRecord } from '../app/Services/EnvoyerDeploymentService'
+import { roleCan } from '../app/Support/team-permissions'
 import {
   addEnvoyerDeploymentHook,
   addEnvoyerLinkedFolder,
@@ -36,7 +34,7 @@ import {
   removeEnvoyerLinkedFolder,
   removeEnvoyerServer,
   rollbackEnvoyerToRelease,
-  runEnvoyerMultiRegionHealthCheck,
+  runEnvoyerHealthCheck,
   triggerEnvoyerDeployByWebhookToken,
   triggerEnvoyerZeroDowntimeDeploy,
   updateEnvoyerEncryptedEnv,
@@ -84,10 +82,10 @@ route.get('/openapi.json', (request: any) => {
       '/projects/{project}/hooks': { post: { summary: 'Add before/after stage deployment hook' } },
       '/projects/{project}/heartbeats': { get: { summary: 'Evaluate cron heartbeat statuses' }, post: { summary: 'Create cron heartbeat monitor' } },
       '/heartbeats/{token}': { get: { summary: 'Ping dead-man switch cron heartbeat (unauthenticated)' }, post: { summary: 'Ping cron heartbeat' } },
-      '/projects/{project}/env': { get: { summary: 'Read decrypted project .env' }, put: { summary: 'Encrypt and sync .env to selected servers' } },
-      '/projects/{project}/health-check': { post: { summary: 'Run 3-region HTTP health check probe' } },
-      '/projects/{project}/deployments': { get: { summary: 'List zero-downtime releases' }, post: { summary: 'Execute 4-stage atomic deployment' } },
-      '/projects/{project}/deployments/{deployment}/rollback': { post: { summary: 'Instant <1s atomic symlink rollback' } },
+      '/projects/{project}/env': { get: { summary: 'Read decrypted project .env' }, put: { summary: 'Encrypt and save the .env' } },
+      '/projects/{project}/health-check': { post: { summary: 'Request the health check address now' } },
+      '/projects/{project}/deployments': { get: { summary: 'List zero-downtime releases' }, post: { summary: 'Record a release and the steps it takes (simulated)' } },
+      '/projects/{project}/deployments/{deployment}/rollback': { post: { summary: 'Record a rollback to an earlier release (simulated)' } },
       '/deployments/{deployment}/stream': { get: { summary: 'Live SSE step output stream' } },
       '/deploy/{token}': { post: { summary: 'Trigger push-to-deploy via secret webhook token' } },
     },
@@ -95,19 +93,32 @@ route.get('/openapi.json', (request: any) => {
 })
 
 // --- Projects ---
+
+/**
+ * A project as its reader may see it. The deploy and ping addresses are
+ * secrets that act on their own, so only those who may deploy are given them.
+ */
+function presentProject(project: EnvoyerProjectRecord, role: string, host: string) {
+  const { encryptedEnv, deployToken, heartbeats, ...rest } = project
+  const mayDeploy = roleCan(role, 'deployments.create')
+  return {
+    ...rest,
+    hasEnv: Boolean(encryptedEnv),
+    ...(mayDeploy ? { deployToken, deployWebhookUrl: `${host}/api/envoyer/deploy/${deployToken}` } : {}),
+    heartbeats: heartbeats.map(h => presentHeartbeat(h, mayDeploy, host)),
+  }
+}
+
+function presentHeartbeat({ token, ...heartbeat }: EnvoyerHeartbeat, mayDeploy: boolean, host: string) {
+  return mayDeploy ? { ...heartbeat, token, pingUrl: `${host}/api/envoyer/heartbeats/${token}` } : heartbeat
+}
+
 route.get('/projects', (request: any) => {
   const g = guardCompat(request, 'inventory.view')
   if (g.denied)
     return g.denied
   const host = normalizeBaseHost(request)
-  const projects = listEnvoyerProjects(g.ctx.teamId).map(p => ({
-    ...p,
-    encryptedEnv: undefined,
-    hasEnv: Boolean(p.encryptedEnv),
-    deployWebhookUrl: `${host}/api/envoyer/deploy/${p.deployToken}`,
-    heartbeats: p.heartbeats.map(h => ({ ...h, pingUrl: `${host}/api/envoyer/heartbeats/${h.token}` })),
-  }))
-  return compatJson({ projects })
+  return compatJson({ projects: listEnvoyerProjects(g.ctx.teamId).map(p => presentProject(p, g.ctx.role, host)) })
 })
 
 route.post('/projects', (request: any) => {
@@ -126,7 +137,7 @@ route.post('/projects', (request: any) => {
     retainReleases: body.retainReleases ? Number(body.retainReleases) : 5,
     deploymentStrategy: body.deploymentStrategy === 'rolling' ? 'rolling' : 'parallel',
   }, g.ctx)
-  return compatJson({ project: created }, 201)
+  return compatJson({ project: presentProject(created, g.ctx.role, normalizeBaseHost(request)) }, 201)
 })
 
 route.get('/projects/{project}', (request: any) => {
@@ -142,11 +153,7 @@ route.get('/projects/{project}', (request: any) => {
     : ''
   return compatJson({
     project: {
-      ...proj,
-      encryptedEnv: undefined,
-      hasEnv: Boolean(proj.encryptedEnv),
-      deployWebhookUrl: `${host}/api/envoyer/deploy/${proj.deployToken}`,
-      heartbeats: proj.heartbeats.map(h => ({ ...h, pingUrl: `${host}/api/envoyer/heartbeats/${h.token}` })),
+      ...presentProject(proj, g.ctx.role, host),
       sampleReleaseScript: sampleScript,
     },
     deployments: listEnvoyerDeployments(proj.id, g.ctx.teamId).slice(0, 20),
@@ -203,6 +210,10 @@ route.post('/projects/{project}/hooks', (request: any) => {
   const body = readCompatBody(request)
   if (!body.script || !body.stage || !body.timing)
     return compatValidationError('script', 'Hook stage, timing (before|after), and script are required.')
+  if (!['clone', 'install', 'activate', 'purge'].includes(body.stage))
+    return compatValidationError('stage', 'The stage must be clone, install, activate or purge.')
+  if (!['before', 'after'].includes(body.timing))
+    return compatValidationError('timing', 'The timing must be before or after.')
   const hook = addEnvoyerDeploymentHook(readCompatParam(request, 'project'), {
     name: String(body.name || `${body.timing} ${body.stage}`),
     stage: body.stage,
@@ -231,7 +242,7 @@ route.get('/projects/{project}/heartbeats', (request: any) => {
     return g.denied
   const host = normalizeBaseHost(request)
   const list = evaluateEnvoyerHeartbeats(readCompatParam(request, 'project'), g.ctx.teamId)
-  return compatJson({ heartbeats: list.map(h => ({ ...h, pingUrl: `${host}/api/envoyer/heartbeats/${h.token}` })) })
+  return compatJson({ heartbeats: list.map(h => presentHeartbeat(h, roleCan(g.ctx.role, 'deployments.create'), host)) })
 })
 
 route.post('/projects/{project}/heartbeats', (request: any) => {
@@ -260,7 +271,7 @@ function handleHeartbeatPing(request: any) {
 route.get('/heartbeats/{token}', handleHeartbeatPing).rateLimit(120, 'minute')
 route.post('/heartbeats/{token}', handleHeartbeatPing).skipCsrf().rateLimit(120, 'minute')
 
-// --- Encrypted `.env` Multi-Server Sync ---
+// --- Encrypted `.env` ---
 route.get('/projects/{project}/env', (request: any) => {
   const g = guardCompat(request, 'secrets.manage')
   if (g.denied)
@@ -285,12 +296,12 @@ route.put('/projects/{project}/env', (request: any) => {
   return res.ok ? compatJson(res) : compatJson({ message: res.error }, 404)
 })
 
-// --- 3-Region Health Checks ---
+// --- Health Checks ---
 route.post('/projects/{project}/health-check', async (request: any) => {
   const g = guardCompat(request, 'inventory.view')
   if (g.denied)
     return g.denied
-  const res = await runEnvoyerMultiRegionHealthCheck(readCompatParam(request, 'project'), g.ctx.teamId)
+  const res = await runEnvoyerHealthCheck(readCompatParam(request, 'project'), g.ctx.teamId)
   return compatJson(res)
 })
 
@@ -311,7 +322,6 @@ route.post('/projects/{project}/deployments', async (request: any) => {
     branch: body.branch ? String(body.branch) : undefined,
     commitSha: body.commitSha ? String(body.commitSha) : undefined,
     commitMessage: body.commitMessage ? String(body.commitMessage) : undefined,
-    simulateHealthFailure: Boolean(body.simulateHealthFailure),
   }, g.ctx)
   return res.ok ? compatJson({ deployment: res.deployment }, 201) : compatJson({ message: res.error }, res.status)
 })
@@ -366,4 +376,4 @@ route.post('/deploy/{token}', async (request: any) => {
     commitMessage: body.commitMessage ? String(body.commitMessage) : 'Triggered via Envoyer Push-to-Deploy webhook',
   })
   return res.ok ? compatJson({ deployment: res.deployment }, 201) : compatJson({ message: res.error }, res.status)
-}).skipCsrf()
+}).skipCsrf().rateLimit(30, 'minute')

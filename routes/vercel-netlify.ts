@@ -209,5 +209,6 @@ route.post('/import/provider', async (request: any) => {
     apiUrl: body.apiUrl ? String(body.apiUrl) : undefined,
     dryRun: Boolean(body.dryRun),
   }, g.ctx)
-  return compatJson(res, res.ok ? 201 : 502)
+  // Without a token there was nothing to ask; otherwise it is their API that failed.
+  return compatJson(res, res.ok ? 201 : body.apiToken ? 502 : 422)
 })
