@@ -23,6 +23,7 @@ const plans = state<any[]>([])
 const currency = state('USD')
 const notice = state('')
 const busyPlan = state('')
+const searchParams = useSearchParams()
 
 async function loadBilling() {
   try {
@@ -40,22 +41,34 @@ async function loadBilling() {
   }
 }
 
-async function upgradePlan(planId: string) {
-  busyPlan.set(planId)
+async function upgradePlan(plan: any) {
+  const sub = billing()?.subscription
+  const paying = Boolean(sub?.stripeSubscriptionId) && sub?.status !== 'canceled'
+  if (paying && plan.monthlyCents > 0 && !(await stxConfirm(`Change to ${plan.name} now? Your card is charged or credited for the rest of this month.`)))
+    return
+  busyPlan.set(plan.slug)
   notice.set('')
   try {
     const res = await apiFetch('/api/billing/checkout', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ plan: planId, currency: currency() }),
+      body: JSON.stringify({ plan: plan.slug, currency: currency() }),
     })
     const body = await res.json()
     if (!res.ok || !body.ok) {
       notice.set(body.error || 'Could not start Stripe checkout')
       return
     }
-    notice.set(`Activated ${body.plan.toUpperCase()} (${body.priceLabel}) via ${body.mode}.`)
+    if (body.url) {
+      // Paying and leaving both happen on Stripe's own pages.
+      navigate(body.url)
+      return
+    }
+    notice.set(body.mode === 'instant-dev' ? `Switched to ${body.plan} without payment, because this is a development machine.` : `You are now on ${body.plan} (${body.priceLabel} a month).`)
     await loadBilling()
+  }
+  catch {
+    notice.set('Could not reach InfraHQ. Try again.')
   }
   finally {
     busyPlan.set('')
@@ -71,6 +84,9 @@ onMount(() => {
       plans.set(seed.plans || [])
       if (seed.billing?.subscription?.currency)
         currency.set(seed.billing.subscription.currency)
+      const outcome = searchParams.get?.('checkout') ?? searchParams.checkout
+      if (outcome === 'done')
+        notice.set('Payment received. The new plan shows here as soon as Stripe confirms it.')
       return
     }
   }
@@ -83,7 +99,7 @@ onMount(() => {
 <div id="ihq-billing-seed" hidden style="display:none" data-seed="{{ billingSeedJson }}"></div>
 <div class="flex flex-col gap-6">
   <div class="flex flex-wrap gap-4 items-end justify-between">
-    <select :value="currency()" @change="currency.set($event.target.value)" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control">
+    <select aria-label="Currency" :value="currency()" @change="currency.set($event.target.value)" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control">
       <option value="USD">USD ($)</option>
       <option value="EUR">EUR (€)</option>
       <option value="GBP">GBP (£)</option>
@@ -129,7 +145,7 @@ onMount(() => {
         </div>
         <button
           type="button"
-          @click="upgradePlan(p.slug)"
+          @click="upgradePlan(p)"
           :disabled="busyPlan() === p.slug || billing()?.subscription?.plan === p.slug"
           class="px-3 py-2 font-semibold text-xs rounded-control"
           :class="billing()?.subscription?.plan === p.slug ? 'bg-surface text-fg-muted border border-line' : 'bg-accent-solid text-accent-ink hover:bg-accent-solid-hover'"

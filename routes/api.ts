@@ -17,11 +17,11 @@ import { issueApiToken, revokeToken } from '../app/Services/ApiTokenService'
 import { provisionSingleHqService } from '../app/Services/HqProvisioningService'
 import { trackOwnUsageEvent } from '../app/Services/SelfTelemetryService'
 import {
-  createStripeCheckoutIntent,
   enforceWorkspaceQuota,
   getWorkspaceBillingSnapshot,
   handleStripeWebhookEvent,
 } from '../app/Services/BillingService'
+  startPlanChange,
 import {
   compareLaravelCloudMonthlyBill,
   compareVercelMonthlyBill,
@@ -1803,18 +1803,16 @@ route.get('/billing', (request: any) => {
   return response.json({ ok: true, data: getWorkspaceBillingSnapshot(g.ctx.teamId), plans: INFRA_PLAN_LIST })
 })
 
-route.post('/billing/checkout', (request: any) => {
+route.post('/billing/checkout', async (request: any) => {
   const g = guard(request, 'billing.manage')
   if (g.denied)
     return g.denied
   const body = readBody(request)
   const plan = String(body.plan || 'starter')
-  const currency = (body.currency || 'USD') as SupportedCurrency
-  const res = createStripeCheckoutIntent(plan, currency, g.ctx)
-  if (!res.ok)
-    return response.json(res, 400)
-  return response.json(res, 201)
-})
+  const currency = (['EUR', 'GBP'].includes(body.currency) ? body.currency : 'USD') as SupportedCurrency
+  const res = await startPlanChange(plan, currency, g.ctx)
+  return jsonStatus(res, res.ok ? 201 : res.status)
+}).rateLimit(10, 'minute')
 
 route.post('/webhooks/stripe', async (request: any) => {
   const raw = await readRawBody(request)

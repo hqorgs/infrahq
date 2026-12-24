@@ -4,17 +4,24 @@
  */
 import type { InfraPlanSlug, InfraPlanSpec, SupportedCurrency } from '../Billing/limits'
 import type { TeamSubscriptionRecord } from '../Support/state-store'
+import type { FetchLike } from '../Support/crypto'
 import type { AuthContext } from '../Support/team-permissions'
-import { checkPlanQuota, formatCurrencyCents, INFRA_PLANS } from '../Billing/limits'
+import { checkPlanQuota, CURRENCY_RATES_FROM_USD, formatCurrencyCents, INFRA_PLANS } from '../Billing/limits'
 import { verifyStripeSignature } from '../Support/crypto'
+import { isLocalEnvironment } from '../Support/environment'
 import {
+  findTeamByStripeCustomer,
+  getOverrideValue,
+  getTeam,
   getTeamSubscription,
   listProjects,
   listServers,
   listStoredAccounts,
   listTeamMembers,
   recordAuditLog,
+  setOverride,
   upsertTeamSubscription,
+  withStateTransaction,
 } from '../Support/state-store'
 
 export type MeteredQuotaKind = 'cloudAccounts' | 'servers' | 'projects' | 'seats'
@@ -112,55 +119,172 @@ export function enforceWorkspaceQuota(
   return { allowed: true }
 }
 
-export function createStripeCheckoutIntent(
-  rawPlan: string,
-  currency: SupportedCurrency,
-  ctx: AuthContext,
-): { ok: true, checkoutUrl: string, plan: InfraPlanSlug, priceLabel: string, mode: 'stripe' | 'instant-dev' } | { ok: false, error: string } {
-  const slug = normalizePlanSlug(rawPlan)
-  const target = INFRA_PLANS[slug]
-  if (!target)
-    return { ok: false, error: `Unknown plan "${rawPlan}"` }
+/** Stripe's own words for how a subscription stands, in ours. Null means it never started. */
+const STRIPE_STATUS: Record<string, TeamSubscriptionRecord['status'] | null> = {
+  active: 'active',
+  trialing: 'trialing',
+  past_due: 'past_due',
+  unpaid: 'past_due',
+  paused: 'past_due',
+  canceled: 'canceled',
+  incomplete: null,
+  incomplete_expired: null,
+}
 
-  const baseUrl = (process.env.APP_URL || 'https://infrahq.org').replace(/\/+$/, '')
+function paysThroughStripe(sub: TeamSubscriptionRecord): boolean {
+  return Boolean(sub.stripeCustomerId && sub.stripeSubscriptionId && sub.status !== 'canceled')
+}
+
+async function stripe(method: 'GET' | 'POST', path: string, form: Record<string, string>, fetchImpl: FetchLike): Promise<{ ok: true, data: any } | { ok: false, error: string }> {
+  const res = await fetchImpl(`https://api.stripe.com/v1/${path}`, {
+    method,
+    headers: { authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}`, ...(method === 'POST' ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) },
+    body: method === 'POST' ? new URLSearchParams(form).toString() : undefined,
+    signal: AbortSignal.timeout(15_000),
+  }).catch(() => null)
+  if (!res)
+    return { ok: false, error: 'Stripe did not answer. Try again.' }
+  const data = await res.json().catch(() => null) as any
+  return res.ok && data ? { ok: true, data } : { ok: false, error: `Stripe refused: ${data?.error?.message ?? `HTTP ${res.status}`}` }
+}
+
+export type CheckoutResult =
+  | { ok: true, mode: 'checkout' | 'portal', url: string, plan: InfraPlanSlug, priceLabel: string }
+  | { ok: true, mode: 'changed' | 'instant-dev', plan: InfraPlanSlug, priceLabel: string }
+  | { ok: false, status: number, error: string }
+
+/**
+ * Starts paying for a plan, or changes the one being paid for.
+ *
+ * A first payment goes through Stripe's checkout page and nothing changes here
+ * until Stripe says it was paid. Only a development machine gets the plan at once.
+ */
+export async function startPlanChange(rawPlan: string, currency: SupportedCurrency, ctx: AuthContext, fetchImpl: FetchLike = fetch): Promise<CheckoutResult> {
+  const plan = PLAN_ALIASES[rawPlan.toLowerCase()]
+  if (!plan)
+    return { ok: false, status: 422, error: `Unknown plan "${rawPlan}"` }
+  const current = getTeamSubscription(ctx.teamId)
+  if (paysThroughStripe(current))
+    currency = current.currency
+  const target = INFRA_PLANS[plan]
   const priceLabel = formatCurrencyCents(target.monthlyCents, currency)
-  const hasStripe = Boolean(process.env.STRIPE_SECRET_KEY && !['local', 'test'].includes((process.env.APP_ENV || '').toLowerCase()))
-
-  if (!hasStripe) {
-    upsertTeamSubscription({
-      teamId: ctx.teamId,
-      plan: slug,
-      status: 'active',
-      currency,
-      seatsLimit: target.maxTeamMembers,
-      currentPeriodEnd: new Date(Date.now() + 30 * 86_400_000).toISOString(),
-    })
-  }
-
-  recordAuditLog({
+  const audit = (mode: string) => recordAuditLog({
     teamId: ctx.teamId,
     actor: ctx.actorEmail,
     role: ctx.role,
     action: 'billing.checkout.started',
     targetType: 'subscription',
     targetId: ctx.teamId,
-    metadata: { plan: slug, currency, priceLabel, mode: hasStripe ? 'stripe' : 'instant-dev' },
+    metadata: { plan, currency, priceLabel, mode },
   })
 
-  return {
-    ok: true,
-    plan: slug,
-    priceLabel,
-    mode: hasStripe ? 'stripe' : 'instant-dev',
-    checkoutUrl: `${baseUrl}/dashboard/billing?checkout=${slug}&currency=${currency}&status=ready`,
+  if (!process.env.STRIPE_SECRET_KEY) {
+    if (!isLocalEnvironment())
+      return { ok: false, status: 409, error: 'This installation takes no payments: STRIPE_SECRET_KEY is not set. The Open Source plan includes everything it can do.' }
+    upsertTeamSubscription({ teamId: ctx.teamId, plan, status: 'active', currency, seatsLimit: target.maxTeamMembers, currentPeriodEnd: new Date(Date.now() + 30 * 86_400_000).toISOString() })
+    audit('instant-dev')
+    return { ok: true, mode: 'instant-dev', plan, priceLabel }
   }
+
+  if (!paysThroughStripe(current)) {
+    if (target.monthlyCents === 0)
+      return { ok: false, status: 409, error: 'You are not paying for a plan, so there is nothing to cancel.' }
+    const page = `${appUrl()}/dashboard/billing`
+    const session = await stripe('POST', 'checkout/sessions', {
+      'mode': 'subscription',
+      'client_reference_id': ctx.teamId,
+      'success_url': `${page}?checkout=done`,
+      'cancel_url': `${page}?checkout=canceled`,
+      'line_items[0][quantity]': '1',
+      'line_items[0][price_data][currency]': currency.toLowerCase(),
+      'line_items[0][price_data][unit_amount]': String(amountIn(target.monthlyCents, currency)),
+      'line_items[0][price_data][recurring][interval]': 'month',
+      'line_items[0][price_data][product_data][name]': `InfraHQ ${target.name}`,
+      'subscription_data[metadata][teamId]': ctx.teamId,
+      'subscription_data[metadata][plan]': plan,
+      ...(current.stripeCustomerId ? { customer: current.stripeCustomerId } : {}),
+    }, fetchImpl)
+    if (!session.ok)
+      return { ...session, status: 502 }
+    audit('checkout')
+    return { ok: true, mode: 'checkout', url: String(session.data.url), plan, priceLabel }
+  }
+
+  // Leaving is done on Stripe's page, where they also find their invoices.
+  if (target.monthlyCents === 0) {
+    const portal = await stripe('POST', 'billing_portal/sessions', { customer: current.stripeCustomerId!, return_url: `${appUrl()}/dashboard/billing` }, fetchImpl)
+    if (!portal.ok)
+      return { ...portal, status: 502 }
+    audit('portal')
+    return { ok: true, mode: 'portal', url: String(portal.data.url), plan, priceLabel }
+  }
+
+  // The first item is the plan. A second subscription would charge for both.
+  const path = `subscriptions/${encodeURIComponent(current.stripeSubscriptionId!)}`
+  const existing = await stripe('GET', path, {}, fetchImpl)
+  if (!existing.ok)
+    return { ...existing, status: 502 }
+  const item = existing.data.items?.data?.[0]
+  const changed = await stripe('POST', path, {
+    'items[0][id]': String(item?.id),
+    'items[0][price_data][currency]': currency.toLowerCase(),
+    'items[0][price_data][product]': String(item?.price?.product),
+    'items[0][price_data][unit_amount]': String(amountIn(target.monthlyCents, currency)),
+    'items[0][price_data][recurring][interval]': 'month',
+    'metadata[teamId]': ctx.teamId,
+    'metadata[plan]': plan,
+    'payment_behavior': 'error_if_incomplete',
+    'proration_behavior': 'create_prorations',
+  }, fetchImpl)
+  if (!changed.ok)
+    return { ...changed, status: 502 }
+  applySubscription(ctx.teamId, changed.data)
+  audit('changed')
+  return { ok: true, mode: 'changed', plan, priceLabel }
 }
 
+function appUrl(): string {
+  return (process.env.APP_URL || 'https://infrahq.org').replace(/\/+$/, '')
+}
+
+function amountIn(usdCents: number, currency: SupportedCurrency): number {
+  return Math.round(usdCents * CURRENCY_RATES_FROM_USD[currency])
+}
+
+/** Copies what Stripe says about a subscription. Returns the plan it is for. */
+function applySubscription(teamId: string, subscription: any): InfraPlanSlug | null {
+  const status = STRIPE_STATUS[String(subscription.status)]
+  const paidPlan = PLAN_ALIASES[String(subscription.metadata?.plan ?? '')]
+  if (!status || !paidPlan)
+    return null
+  const plan = status === 'canceled' ? 'self-host' : paidPlan
+  const current = getTeamSubscription(teamId)
+  const ends = Number(subscription.current_period_end ?? subscription.items?.data?.[0]?.current_period_end)
+  const currentPeriodEnd = ends ? new Date(ends * 1000).toISOString() : undefined
+  const currency = String(subscription.currency ?? '').toUpperCase()
+  upsertTeamSubscription({
+    teamId,
+    plan,
+    status,
+    ...(currency in CURRENCY_RATES_FROM_USD ? { currency: currency as SupportedCurrency } : {}),
+    stripeCustomerId: String(subscription.customer),
+    stripeSubscriptionId: String(subscription.id),
+    seatsLimit: INFRA_PLANS[plan].maxTeamMembers,
+    // Build minutes are counted by the paid month.
+    ...(currentPeriodEnd && currentPeriodEnd !== current.currentPeriodEnd ? { currentPeriodEnd, buildMinutesUsed: 0 } : {}),
+  })
+  return plan
+}
+
+/**
+ * Takes in what Stripe reports. An event counts only for a workspace that
+ * exists, once, and never after a newer one about the same subscription.
+ */
 export function handleStripeWebhookEvent(
   rawBody: string,
   stripeSigHeader: string,
   webhookSecret = process.env.STRIPE_WEBHOOK_SECRET || '',
-): { ok: boolean, status: number, eventType?: string, teamId?: string, error?: string } {
+): { ok: boolean, status: number, eventType?: string, teamId?: string, ignored?: string, error?: string } {
   if (!webhookSecret)
     return { ok: false, status: 500, error: 'STRIPE_WEBHOOK_SECRET is not configured' }
   if (!verifyStripeSignature(rawBody, stripeSigHeader, webhookSecret))
@@ -175,43 +299,37 @@ export function handleStripeWebhookEvent(
   }
 
   const eventType = String(evt.type || '')
-  const obj = evt.data?.object || {}
-  const teamId = String(obj.metadata?.teamId || obj.client_reference_id || 'team-default')
-  const slug = normalizePlanSlug(obj.metadata?.plan || 'starter')
+  // Stripe sends an event again until it gets a 2xx, so one that is not for us still gets one.
+  const ignored = (reason: string) => ({ ok: true, status: 200, eventType, ignored: reason })
+  if (!/^customer\.subscription\.(?:created|updated|deleted)$/.test(eventType))
+    return ignored('Nothing here depends on this event.')
 
-  if (eventType === 'checkout.session.completed' || eventType === 'customer.subscription.updated') {
-    const planSpec = INFRA_PLANS[slug]
-    upsertTeamSubscription({
-      teamId,
-      plan: slug,
-      status: obj.status === 'past_due' ? 'past_due' : 'active',
-      stripeCustomerId: obj.customer ? String(obj.customer) : undefined,
-      stripeSubscriptionId: obj.subscription ? String(obj.subscription) : (obj.id ? String(obj.id) : undefined),
-      seatsLimit: planSpec.maxTeamMembers,
-      currentPeriodEnd: new Date(Date.now() + 30 * 86_400_000).toISOString(),
-    })
-  }
-  else if (eventType === 'customer.subscription.deleted') {
-    upsertTeamSubscription({
-      teamId,
-      plan: 'self-host',
-      status: 'canceled',
-      seatsLimit: INFRA_PLANS['self-host'].maxTeamMembers,
-    })
-  }
-  else if (eventType === 'invoice.payment_failed') {
-    upsertTeamSubscription({ teamId, status: 'past_due' })
-  }
+  const subscription = evt.data?.object ?? {}
+  const named = String(subscription.metadata?.teamId ?? '')
+  const teamId = findTeamByStripeCustomer(String(subscription.customer ?? '')) ?? (named && getTeam(named) ? named : null)
+  if (!teamId)
+    return ignored('No workspace has this customer.')
+  const current = getTeamSubscription(teamId)
+  if (paysThroughStripe(current) && current.stripeSubscriptionId !== subscription.id)
+    return ignored('The workspace has another subscription.')
 
-  recordAuditLog({
-    teamId,
-    actor: 'stripe-webhook@infrahq.org',
-    role: 'owner',
-    action: `billing.stripe.${eventType || 'event'}`,
-    targetType: 'subscription',
-    targetId: teamId,
-    metadata: { eventType, plan: slug },
+  return withStateTransaction(() => {
+    const at = Number(evt.created) || 0
+    if (at < Number(getOverrideValue('stripe_event', String(subscription.id), teamId) ?? 0))
+      return ignored('A newer event was already applied.')
+    const plan = applySubscription(teamId, eventType === 'customer.subscription.deleted' ? { ...subscription, status: 'canceled' } : subscription)
+    if (!plan)
+      return ignored('The subscription has not started.')
+    setOverride('stripe_event', String(subscription.id), String(at), teamId)
+    recordAuditLog({
+      teamId,
+      actor: 'Stripe',
+      role: 'system',
+      action: `billing.stripe.${eventType}`,
+      targetType: 'subscription',
+      targetId: teamId,
+      metadata: { eventId: evt.id, plan, status: String(subscription.status) },
+    })
+    return { ok: true, status: 200, eventType, teamId }
   })
-
-  return { ok: true, status: 200, eventType, teamId }
 }

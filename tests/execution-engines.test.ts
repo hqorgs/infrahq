@@ -7,10 +7,8 @@ import nativeAgentHandler, { parseInfraDeepLink } from '../app/Desktop/NativeAge
 import { getDesktopAgentToken } from '../app/Desktop/Agent'
 import { dispatchInfraJob, getTeamJobsOverview, registerInfraJob } from '../app/Jobs/JobDispatcher'
 import {
-  createStripeCheckoutIntent,
   enforceWorkspaceQuota,
   getWorkspaceBillingSnapshot,
-  handleStripeWebhookEvent,
 } from '../app/Services/BillingService'
 import { convertCompetitorConfig } from '../app/Services/ConfigConverterService'
 import {
@@ -194,18 +192,9 @@ describe('Round 2 Real PaaS Execution Engines', () => {
     const denied = enforceWorkspaceQuota('team-starter-q', 'servers')
     expect(denied.allowed).toBe(false)
 
-    const checkout = createStripeCheckoutIntent('team', 'EUR', { ...ctx, teamId: 'team-starter-q' })
-    expect(checkout.ok).toBe(true)
+    // Paying for more is covered by billing/stripe.test.ts.
+    upsertTeamSubscription({ teamId: 'team-starter-q', plan: 'team' })
     expect(enforceWorkspaceQuota('team-starter-q', 'servers').allowed).toBe(true)
-
-    const webhookBody = JSON.stringify({
-      type: 'customer.subscription.deleted',
-      data: { object: { metadata: { teamId: 'team-starter-q', plan: 'self-host' } } },
-    })
-    const sig = signWebhookPayload(webhookBody, 'whsec_stripe_test')
-    const hookRes = handleStripeWebhookEvent(webhookBody, sig, 'whsec_stripe_test')
-    expect(hookRes.ok).toBe(true)
-    expect(getWorkspaceBillingSnapshot('team-starter-q').subscription.plan).toBe('self-host')
   })
 
   it('supports bulk .env import, secret rollback, edge rule compilation/testing, approval gates, and secret redaction (#218, #243, #247, #261)', () => {

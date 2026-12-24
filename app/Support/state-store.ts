@@ -2133,6 +2133,14 @@ export function getTeamSubscription(teamId = 'team-default'): TeamSubscriptionRe
   }
 }
 
+/** The workspace a Stripe customer pays for. */
+export function findTeamByStripeCustomer(customerId: string): string | null {
+  if (!customerId)
+    return null
+  const row = getDb().query('SELECT team_id FROM team_subscriptions WHERE stripe_customer_id = ?').get(customerId) as { team_id: string } | null
+  return row?.team_id ?? null
+}
+
 export function upsertTeamSubscription(sub: Partial<TeamSubscriptionRecord> & { teamId: string }): TeamSubscriptionRecord {
   const cur = getTeamSubscription(sub.teamId)
   const next: TeamSubscriptionRecord = {
@@ -2345,14 +2353,6 @@ export function listBackgroundJobs(teamId = 'team-default', limit = 50): Backgro
   }))
 }
 
-/**
- * Re-encrypts everything stored under the old key.
- *
- * It looks through every text column of every table for envelopes rather than
- * keeping a list of places, so a new kind of secret cannot be forgotten. If
- * neither key opens a value, nothing changes unless `force` says to leave it.
- */
-export function rotateAllEncryptedEnvelopes(oldSecret: string, newSecret: string, newKid = 'k2', force = false): KeyRotation {
 /** An encrypted envelope, wherever it is: a column of its own or a value inside stored JSON. */
 const ENVELOPE = /\bv(?:1|2\.[\w-]+)\.[\w-]{16}\.[\w-]{22}\.[\w-]+/g
 
@@ -2367,6 +2367,14 @@ export interface KeyRotation {
   unreadable: Record<string, number>
 }
 
+/**
+ * Re-encrypts everything stored under the old key.
+ *
+ * It looks through every text column of every table for envelopes rather than
+ * keeping a list of places, so a new kind of secret cannot be forgotten. If
+ * neither key opens a value, nothing changes unless `force` says to leave it.
+ */
+export function rotateAllEncryptedEnvelopes(oldSecret: string, newSecret: string, newKid = 'k2', force = false): KeyRotation {
   const db = getDb()
   const result: KeyRotation = { ok: true, rotated: {}, alreadyRotated: 0, unreadable: {} }
 
@@ -2376,6 +2384,7 @@ export interface KeyRotation {
       result.rotated[table] = (result.rotated[table] ?? 0) + 1
       return next
     }
+    catch {}
     try {
       decryptSecretJson(envelope, newSecret)
       result.alreadyRotated++
@@ -2386,7 +2395,6 @@ export interface KeyRotation {
     }
     return envelope
   })
-    catch {}
 
   // One statement at a time inside one immediate transaction, so a running
   // server cannot store a value under the old key halfway through.
