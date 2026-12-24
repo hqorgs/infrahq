@@ -70,7 +70,7 @@ export function getAppVersionLabel(): string {
   const bridge = nativeBridge()
   const ver = String(bridge?.appVersion ?? '').trim()
   const build = String(bridge?.appBuild ?? '').trim()
-  return ver && build ? `${ver} (${build})` : (ver || '1.0.0-rc.4')
+  return ver && build ? `${ver} (${build})` : (ver || '1.0.0-rc.5')
 }
 
 export function getInitialWindowParam(key: string): string {

@@ -7,7 +7,7 @@ Description=InfraHQ
 After=network-online.target
 
 [Container]
-Image=ghcr.io/hqorgs/infrahq:1.1.0
+Image=ghcr.io/hqorgs/infrahq:1.0.0-rc.5
 PublishPort=127.0.0.1:3000:3000
 EnvironmentFile=%h/.config/infrahq/env
 Volume=infrahq-data:/data

@@ -10,7 +10,7 @@ on:
       version:
         description: Version to publish (e.g. 1.0.0-rc.1)
         required: false
-        default: '1.0.0-rc.4'
+        default: '1.0.0-rc.5'
         type: string
 
 permissions:

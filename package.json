@@ -1,7 +1,7 @@
 {
   "name": "infrahq",
   "type": "module",
-  "version": "1.1.0",
+  "version": "1.0.0-rc.5",
   "private": true,
   "description": "InfraHQ - Open-source multi-cloud PaaS control plane, BYOC server manager, serverless deployer, FinOps guardrails, and security posture across AWS, GCP, Hetzner, and Cloudflare.",
   "author": "Chris Breuer <chris@stacksjs.com>",

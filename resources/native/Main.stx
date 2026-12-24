@@ -300,7 +300,7 @@ onMount(() => {
     </View>
 
     <View class="flex-col gap-[6px]">
-      <Text class="px-[6px] text-[10px]" style="color: #ffffff78" :text="'v1.0.0-rc.4 · Read-Only Default'" />
+      <Text class="px-[6px] text-[10px]" style="color: #ffffff78" :text="'v1.0.0-rc.5 · Read-Only Default'" />
       <Pressable @click="refreshFleet()" class="items-center justify-center h-[32px] rounded-[8px]" style="background-color: #D97706">
         <Text class="font-semibold text-[12px]" style="color: #FFFFFF" :text="loading() ? 'Syncing...' : 'Refresh Fleet'" />
       </Pressable>
