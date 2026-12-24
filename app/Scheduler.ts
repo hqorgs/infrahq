@@ -1,6 +1,6 @@
 import { emitInfraEvent } from './Listeners/InfraEventListener'
 import { evaluatePolicyRunbooks } from './Services/AdvancedOpsService'
-import { purgeExpiredPasskeyChallenges } from './Services/AuthSessionService'
+import { purgeExpiredPasskeyChallenges } from './Services/PasskeyService'
 import { getFleetSnapshot } from './Services/InfraInventoryService'
 import { sendOwnStatusHeartbeat, shipOwnStructuredLog } from './Services/SelfTelemetryService'
 import { enforceBudgetCircuitBreaker } from './Services/ServerlessAndAiService'
