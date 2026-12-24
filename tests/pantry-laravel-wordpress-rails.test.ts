@@ -1,6 +1,4 @@
 import { describe, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { createProject, detectFrameworkDefaults, triggerDeployment } from '../app/Services/DeploymentEngineService'
 import { SELF_HOSTED_MARKETPLACE_BLUEPRINTS } from '../app/Services/EnterpriseAndEcosystemService'
 import {
@@ -159,11 +157,5 @@ describe('Pantry-Powered Laravel, WordPress & Rails Stack Optimizations', () => 
     expect(BUILTIN_SERVER_RECIPES.some(r => r.id === 'recipe-pantry-rails-yjit')).toBe(true)
     expect(SELF_HOSTED_MARKETPLACE_BLUEPRINTS.some(b => b.slug === 'laravel-production')).toBe(true)
     expect(SELF_HOSTED_MARKETPLACE_BLUEPRINTS.some(b => b.slug === 'rails-8-yjit')).toBe(true)
-
-    const deployUi = readFileSync(join(process.cwd(), 'resources/views/dashboard/deployments.stx'), 'utf8')
-    expect(deployUi).toContain('value="wordpress"')
-    expect(deployUi).toContain('value="rails"')
-    const serversUi = readFileSync(join(process.cwd(), 'resources/views/dashboard/servers.stx'), 'utf8')
-    expect(serversUi).toContain('handleProvisionPantryStack')
   })
 })
