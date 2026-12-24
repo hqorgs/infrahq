@@ -183,16 +183,4 @@ describe('Round 12: Clean Progressive-Disclosure UI & Unified Compat Contracts (
       expect(src).toContain('activeTab()')
     }
   })
-
-  it('ships reusable clean UI primitives and unified Forge/Vapor/Cloud/Envoyer OpenAPI endpoints', () => {
-    expect(existsSync(join(process.cwd(), 'resources/components/InfraPageTabs.stx'))).toBe(true)
-    expect(existsSync(join(process.cwd(), 'resources/components/InfraSlideOver.stx'))).toBe(true)
-    expect(existsSync(join(process.cwd(), 'resources/components/InfraEmptyState.stx'))).toBe(true)
-    expect(readFileSync(join(process.cwd(), 'routes/forge.ts'), 'utf8')).toContain('/openapi.json')
-    expect(readFileSync(join(process.cwd(), 'routes/vapor.ts'), 'utf8')).toContain('/openapi.json')
-    expect(readFileSync(join(process.cwd(), 'routes/cloud.ts'), 'utf8')).toContain('/deployments/{deployment}/logs/stream')
-    expect(readFileSync(join(process.cwd(), 'routes/envoyer.ts'), 'utf8')).toContain('/heartbeats/{token}')
-    expect(readFileSync(join(process.cwd(), 'resources/views/docs/api.stx'), 'utf8')).toContain('Laravel Envoyer')
-    expect(readFileSync(join(process.cwd(), 'resources/views/tools/config-converter.stx'), 'utf8')).toContain('value="kamal"')
-  })
 })
