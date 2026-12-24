@@ -7,23 +7,25 @@ import { pageWorkspace } from '../../../app/Support/page-context'
 definePageMeta({ middleware: ['workspace'] })
 
 const { teamId } = pageWorkspace()
-const pageTitle = 'Agency & MSP Multi-Client Portal'
+const pageTitle = 'Client Billing Calculator'
 const navActive = '/dashboard/agency'
 const agencySnap = await getFleetSnapshot({ teamId })
-const agencySeedJson = JSON.stringify({
-  baseCloudUsd: Math.max(50, Math.round((agencySnap.totals.projectedSpendCents || 42000) / 100)),
-  markupPct: 25,
-  retainerUsd: 500,
-}).replace(/</g, '\\u003c')
+const agencySeedJson = JSON.stringify({ baseCloudUsd: Math.round(agencySnap.totals.projectedSpendCents / 100) }).replace(/</g, '\\u003c')
 </script>
 
 <script client>
-const baseCloudUsd = state(420)
+const baseCloudUsd = state(0)
 const markupPct = state(25)
 const retainerUsd = state(500)
 
 const markupUsd = derived(() => Math.round(baseCloudUsd() * (markupPct() / 100)))
 const clientTotalUsd = derived(() => baseCloudUsd() + markupUsd() + retainerUsd())
+
+onMount(() => {
+  const raw = (globalThis as any).document?.getElementById?.('ihq-agency-seed')?.getAttribute?.('data-seed')
+  if (raw)
+    baseCloudUsd.set(JSON.parse(raw).baseCloudUsd)
+})
 </script>
 
 @section('content')
@@ -35,7 +37,7 @@ const clientTotalUsd = derived(() => baseCloudUsd() + markupUsd() + retainerUsd(
       <h2 class="font-semibold text-fg-strong text-sm">Client Cloud Markup &amp; Retainer Calculator</h2>
       <div class="flex flex-col gap-3 mt-4">
         <label class="flex items-center justify-between text-fg-muted text-xs">
-          <span>Base Cloud Cost (AWS + Hetzner USD/mo)</span>
+          <span>Cloud cost per month (USD, from your projected spend)</span>
           <input type="number" :value="baseCloudUsd()" @input="baseCloudUsd.set(Number($event.target.value) || 0)" class="px-3 py-1.5 w-28 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
         </label>
         <label class="flex items-center justify-between text-fg-muted text-xs">
@@ -50,7 +52,7 @@ const clientTotalUsd = derived(() => baseCloudUsd() + markupUsd() + retainerUsd(
     </div>
 
     <div class="flex flex-col gap-3 justify-center p-6 bg-panel border border-line rounded-panel">
-      <p class="font-mono text-fg-muted text-xs uppercase">Monthly Client Invoice Preview</p>
+      <p class="font-mono text-fg-muted text-xs uppercase">Monthly client price</p>
       <p class="font-bold font-mono text-4xl text-fg-strong" :text="`$${clientTotalUsd().toLocaleString()}/mo`"></p>
       <p class="text-fg-muted text-xs" :text="`Cloud Pass-Through: $${baseCloudUsd()} + Markup: $${markupUsd()} + Retainer: $${retainerUsd()}`"></p>
     </div>
