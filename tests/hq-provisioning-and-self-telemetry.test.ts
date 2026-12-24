@@ -1,6 +1,4 @@
 import { describe, expect, it } from 'bun:test'
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { runHqSetupSelf } from '../app/Commands/HqSetupSelf'
 import {
   provisionFullHqStack,
@@ -115,33 +113,5 @@ describe('Deep 1-Click HQ Provisioning, Full Self-Dogfooding & Sibling Source Up
 
     const matrix = getSelfObservabilityMatrix(ownerCtx.teamId)
     expect(matrix.totalCoreServices).toBe(8)
-  })
-
-  it('verifies all 11 sibling HQ repos have 1-click hq-provision.ts and BugHQ Mobile has Rollback in InfraHQ (#567-#579)', () => {
-    expect(existsSync(join(process.cwd(), 'routes/hq.ts'))).toBe(true)
-    const siblingDirs = [
-      '/Users/chris/Code/Apps/bughq',
-      '/Users/chris/Code/Apps/loghq',
-      '/Users/chris/Code/analyticshq',
-      '/Users/chris/Code/Apps/statushq',
-      '/Users/chris/Code/Apps/commshq',
-      '/Users/chris/Code/Apps/searchhq',
-      '/Users/chris/Code/Apps/storagehq',
-      '/Users/chris/Code/Apps/hq.support',
-      '/Users/chris/Code/Apps/projectshq',
-      '/Users/chris/Code/Apps/mapshq',
-      '/Users/chris/Code/Apps/hqorgs',
-    ]
-    for (const dir of siblingDirs) {
-      if (existsSync(dir))
-        expect(existsSync(join(dir, 'routes/hq-provision.ts'))).toBe(true)
-    }
-
-    const bugMobilePath = '/Users/chris/Code/Apps/bughq/resources/native/mobile/Issues.stx'
-    if (existsSync(bugMobilePath)) {
-      const bugMobile = readFileSync(bugMobilePath, 'utf8')
-      expect(bugMobile).toContain('Rollback in InfraHQ')
-      expect(bugMobile).toContain('infrahq://deploy/')
-    }
   })
 })

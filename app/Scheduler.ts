@@ -6,6 +6,7 @@ import { sendOwnStatusHeartbeat, shipOwnStructuredLog } from './Services/SelfTel
 import { enforceBudgetCircuitBreaker } from './Services/ServerlessAndAiService'
 import { broadcastTeamWebhookEvent } from './Services/WebhookService'
 import { publishRealtimeEvent } from './Support/realtime-bus'
+import { recordDailySpend } from './Support/spend-history'
 import { appendMetricSamples, listAlertRules, listAllTeamIds, listCronJobs, purgeExpiredCliConnectSessions, reapExpiredDemoSandboxes, runSqliteMaintenanceCheckpoint } from './Support/state-store'
 
 /**
@@ -18,21 +19,36 @@ export async function runFleetPollCycle(teamId = 'team-default') {
   const snap = await getFleetSnapshot({ teamId })
   const now = new Date().toISOString()
 
+  // Alerts, webhooks and the budget guardrail act on what is true now. An old
+  // reading, a failed one or no fleet at all is not a reason to do anything.
+  const observed = snap.source === 'live' || snap.source === 'baseline'
+  const resources = observed ? snap.resources : []
+  if (snap.source === 'live') {
+    recordDailySpend(teamId, {
+      aws: snap.byProvider.aws.grossMtdSpendCents,
+      gcp: snap.byProvider.gcp.grossMtdSpendCents,
+      hetzner: snap.byProvider.hetzner.grossMtdSpendCents,
+    })
+  }
+
   // 1. Persist time-series CPU/RAM samples
-  const samples = snap.resources.flatMap(r => [
-    { id: `ms-${r.id}-cpu-${Date.now()}`, teamId, resourceId: r.id, metric: 'cpu_pct', value: r.cpuPct, sampledAt: now },
-    { id: `ms-${r.id}-mem-${Date.now()}`, teamId, resourceId: r.id, metric: 'mem_pct', value: r.memPct, sampledAt: now },
+  // A resource without telemetry reads as 0%, which is an absence and not a value.
+  const readings = resources.flatMap(r => [
+    ...(r.cpuHistory.length ? [{ resource: r, metric: 'cpu_pct', value: r.cpuPct }] : []),
+    ...(r.memPct > 0 ? [{ resource: r, metric: 'mem_pct', value: r.memPct }] : []),
   ])
+  const samples = readings.map(({ resource, metric, value }) => (
+    { id: `ms-${resource.id}-${metric === 'cpu_pct' ? 'cpu' : 'mem'}-${Date.now()}`, teamId, resourceId: resource.id, metric, value, sampledAt: now }
+  ))
   appendMetricSamples(samples)
 
   // 2. Evaluate alert rules
   const rules = listAlertRules(teamId).filter(r => r.enabled)
   const triggeredAlerts: Array<{ ruleId: string, resourceName: string, metric: string, value: number }> = []
   for (const rule of rules) {
-    for (const res of snap.resources) {
-      if (rule.provider !== 'all' && rule.provider !== res.provider)
+    for (const { resource: res, metric, value: val } of readings) {
+      if (metric !== rule.metric || (rule.provider !== 'all' && rule.provider !== res.provider))
         continue
-      const val = rule.metric === 'mem_pct' ? res.memPct : res.cpuPct
       const hit = rule.operator === 'gt'
         ? val > rule.threshold
         : rule.operator === 'gte'
@@ -47,14 +63,14 @@ export async function runFleetPollCycle(teamId = 'team-default') {
   }
 
   // 3. Enforce FinOps budget guardrail / auto-hibernate circuit breaker
-  const breaker = enforceBudgetCircuitBreaker(snap.totals.projectedSpendCents, teamId)
+  const breaker = enforceBudgetCircuitBreaker(observed ? snap.totals.projectedSpendCents : 0, teamId)
 
   // 4. Purge expired CLI connect sessions, passkey challenges, reap expired demo sandboxes, run auto-healing runbooks, and check missed cron heartbeats
   const purgedCliSessions = purgeExpiredCliConnectSessions(now)
   const purgedPasskeyChallenges = purgeExpiredPasskeyChallenges()
   const reapedSandboxes = reapExpiredDemoSandboxes(now)
-  const maxCpu = snap.resources.reduce((m, r) => Math.max(m, r.cpuPct), 0)
-  const maxMem = snap.resources.reduce((m, r) => Math.max(m, r.memPct), 0)
+  const maxCpu = resources.reduce((m, r) => Math.max(m, r.cpuPct), 0)
+  const maxMem = resources.reduce((m, r) => Math.max(m, r.memPct), 0)
   const runbookTriggers = evaluatePolicyRunbooks(teamId, { cpu_pct: maxCpu, mem_pct: maxMem })
   const staleCrons = listCronJobs(teamId).filter((c) => {
     if (!c.enabled || !c.lastRunAt)
@@ -147,6 +163,8 @@ export const scheduledJobs = [
       for (const tid of listAllTeamIds()) {
         try {
           const snap = await getFleetSnapshot({ teamId: tid })
+          if (snap.source === 'stale')
+            continue
           const critical = snap.posture.filter(p => p.severity === 'critical')
           if (critical.length > 0) {
             await broadcastTeamWebhookEvent(tid, 'alert.critical', {
