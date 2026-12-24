@@ -6,10 +6,13 @@ import {
   DEFAULT_INFRAHQ_URL,
   formatCount,
   formatRelativeTime,
+  findQuickDeployProject,
   infraFetch,
+  quickDeploy,
   readEventText,
   reportNativeUsageEvent,
   triggerHaptic,
+  rollBackTo,
   verifyBiometricAction,
 } from '../infra-client'
 import { copyToClipboard, openExternalUrl } from '../desktop-sync'
@@ -101,28 +104,25 @@ async function triggerQuickDeploy(): Promise<void> {
   const current = profile()
   if (!current || busy())
     return
-  if (!await verifyBiometricAction('Confirm production deploy from InfraHQ Mobile')) {
-    showNotice('Biometric check cancelled.')
-    return
-  }
   triggerHaptic('selection')
   busy.set(true)
   actionNotice.set('')
   try {
-    const res = await infraFetch(current, '/api/deployments', {
-      method: 'POST',
-      body: JSON.stringify({ projectId: 'proj-infrahq-web', branch: 'main', commitMessage: 'Mobile quick deploy' }),
-    })
-    const body = await res.json() as any
-    if (res.ok && body.ok) {
-      showNotice(`Deployed ${body.deployment.id}`)
-      triggerHaptic('success')
-      void reportNativeUsageEvent(current, 'mobile.deploy.triggered', { deploymentId: body.deployment.id })
-      await refresh()
+    const project = await findQuickDeployProject(current)
+    if ('error' in project) {
+      showNotice(project.error, true)
+      return
     }
-    else {
-      showNotice(body.error || 'Deploy blocked by policy or freeze.', true)
-      triggerHaptic('error')
+    if (!await verifyBiometricAction(`Deploy ${project.name} to production`)) {
+      showNotice('Cancelled.')
+      return
+    }
+    const result = await quickDeploy(current, project, 'Started from the mobile app')
+    showNotice(result.message, !result.ok)
+    triggerHaptic(result.ok ? 'success' : 'error')
+    if (result.ok) {
+      void reportNativeUsageEvent(current, 'mobile.deploy.triggered', { deploymentId: result.id })
+      await refresh()
     }
   }
   finally {
@@ -134,27 +134,19 @@ async function rollbackDeploy(d: NativeDeploymentItem): Promise<void> {
   const current = profile()
   if (!current || busy())
     return
-  if (!await verifyBiometricAction(`Confirm instant rollback to ${d.commitSha}`)) {
-    showNotice('Biometric rollback cancelled.')
+  if (!await verifyBiometricAction(`Go back to ${d.commitSha}`)) {
+    showNotice('Cancelled.')
     return
   }
   triggerHaptic('selection')
   busy.set(true)
   try {
-    const res = await infraFetch(current, `/api/deployments/${encodeURIComponent(d.id)}/rollback`, {
-      method: 'POST',
-      body: JSON.stringify({ reason: 'Mobile biometric 1-tap rollback' }),
-    })
-    const body = await res.json() as any
-    if (res.ok && body.ok) {
-      showNotice(`Rolled back -> ${body.rollback.id}`)
-      triggerHaptic('success')
+    const result = await rollBackTo(current, d, 'Rolled back from the mobile app')
+    showNotice(result.message, !result.ok)
+    triggerHaptic(result.ok ? 'success' : 'error')
+    if (result.ok) {
       void reportNativeUsageEvent(current, 'mobile.deploy.rolled_back', { targetId: d.id })
       await refresh()
-    }
-    else {
-      showNotice(body.error || 'Rollback failed.', true)
-      triggerHaptic('error')
     }
   }
   finally {

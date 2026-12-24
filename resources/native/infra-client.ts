@@ -247,6 +247,55 @@ export async function infraFetch(
   return fetchImpl(url, { ...init, headers })
 }
 
+export interface NativeActionResult {
+  ok: boolean
+  /** What to tell the person who tapped. */
+  message: string
+  id?: string
+}
+
+type NativeProfile = Pick<InfraWorkspaceProfile, 'url' | 'token' | 'readKey'>
+
+/** Sends a request and reads the answer. Never throws: a refusal and no answer both come back as an error to show. */
+async function askInfra(profile: NativeProfile, path: string, init: RequestInit, fetchImpl: typeof fetch): Promise<{ ok: boolean, error: string, body: any }> {
+  try {
+    const res = await infraFetch(profile, path, init, fetchImpl)
+    const body = await res.json().catch(() => ({})) as any
+    const ok = res.ok && body.ok !== false
+    return { ok, error: ok ? '' : String(body.error || body.message || `InfraHQ answered with ${res.status}.`), body }
+  }
+  catch {
+    return { ok: false, error: 'InfraHQ did not answer. Check your connection.', body: {} }
+  }
+}
+
+/** The project a single tap can deploy: the only one there is. With more, a person has to choose. */
+export async function findQuickDeployProject(profile: NativeProfile, fetchImpl: typeof fetch = fetch): Promise<{ id: string, name: string } | { error: string }> {
+  const { ok, error, body } = await askInfra(profile, '/api/projects', {}, fetchImpl)
+  if (!ok)
+    return { error }
+  const projects = (body.data || []) as Array<{ id: string, name: string }>
+  if (projects.length !== 1)
+    return { error: projects.length ? 'You have several projects. Choose one under Deploys in the dashboard.' : 'Add a project in the dashboard first.' }
+  return { id: projects[0]!.id, name: projects[0]!.name }
+}
+
+const actionResult = (record: any, done: string): NativeActionResult => ({
+  ok: true,
+  id: record?.id,
+  message: record?.simulated ? 'Recorded only: no connected server runs this project.' : done,
+})
+
+export async function quickDeploy(profile: NativeProfile, project: { id: string, name: string }, commitMessage: string, fetchImpl: typeof fetch = fetch): Promise<NativeActionResult> {
+  const { ok, error, body } = await askInfra(profile, '/api/deployments', { method: 'POST', body: JSON.stringify({ projectId: project.id, commitMessage }) }, fetchImpl)
+  return ok ? actionResult(body.deployment, `Deploying ${project.name}`) : { ok: false, message: error }
+}
+
+export async function rollBackTo(profile: NativeProfile, deployment: { id: string, commitSha: string }, reason: string, fetchImpl: typeof fetch = fetch): Promise<NativeActionResult> {
+  const { ok, error, body } = await askInfra(profile, `/api/deployments/${encodeURIComponent(deployment.id)}/rollback`, { method: 'POST', body: JSON.stringify({ reason }) }, fetchImpl)
+  return ok ? actionResult(body.rollback, `Going back to ${deployment.commitSha}`) : { ok: false, message: error }
+}
+
 export async function verifyAndSaveWorkspace(
   hostUrl: string,
   workspaceName: string,

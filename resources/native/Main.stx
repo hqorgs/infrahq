@@ -50,12 +50,12 @@ const providerFilter = state<string>('all')
 const sortBy = state<'cpu' | 'spend'>('cpu')
 const search = state('')
 const selectedId = state<string>('')
-const projectedSpend = state<string>('$808/mo')
-const potentialSavings = state<string>('$201/mo')
-const postureScore = state<number>(84)
-const awsSpend = state<string>('$392/mo')
-const gcpSpend = state<string>('$296/mo')
-const hetznerSpend = state<string>('$120/mo')
+const projectedSpend = state<string>('-')
+const potentialSavings = state<string>('-')
+const postureScore = state<number | string>('-')
+const awsSpend = state<string>('-')
+const gcpSpend = state<string>('-')
+const hetznerSpend = state<string>('-')
 const toastText = state<string>('')
 const loading = state<boolean>(true)
 
@@ -135,7 +135,9 @@ async function openTerminal(cmd: string): Promise<void> {
 
 async function resolveAlert(id: string): Promise<void> {
   try {
-    await apiFetch(`/api/alerts/${encodeURIComponent(id)}/resolve`, { method: 'POST' })
+    const res = await apiFetch(`/api/alerts/${encodeURIComponent(id)}/resolve`, { method: 'POST' })
+    if (!res.ok)
+      throw new Error('refused')
     alerts.set(alerts().map(a => a.id === id ? { ...a, status: 'resolved' } : a))
     showToast(`Resolved alert ${id}`)
   }
@@ -155,7 +157,10 @@ async function markPostureFixed(id: string): Promise<void> {
     if (body.ok) {
       postureFindings.set(postureFindings().map(f => f.id === id ? { ...f, status: 'fixed' } : f))
       postureScore.set(body.score)
-      showToast(`Marked fixed -> Posture Score ${body.score}/100`)
+      showToast(`Marked fixed. Posture score ${body.score}/100`)
+    }
+    else {
+      showToast(body.error || 'Could not update finding')
     }
   }
   catch {
@@ -171,7 +176,7 @@ async function probeSelectedResource(r: FleetResource): Promise<void> {
       body: JSON.stringify({ action: 'healthcheck' }),
     })
     const body = await res.json()
-    if (body.ok) showToast(`${r.name}: ${body.receipt.status} (${body.receipt.latencyMs}ms)`)
+    showToast(body.ok ? `${r.name}: ${body.receipt.status} (${body.receipt.latencyMs}ms)` : body.error || 'Health probe failed')
   }
   catch {
     showToast('Health probe failed')
@@ -181,6 +186,8 @@ async function probeSelectedResource(r: FleetResource): Promise<void> {
 async function copySpendCsv(): Promise<void> {
   try {
     const res = await fetch('/api/export/spend.csv')
+    if (!res.ok)
+      throw new Error('refused')
     const csv = await res.text()
     await copyText(csv, 'Monthly Spend CSV')
   }
@@ -203,12 +210,12 @@ async function refreshFleet(): Promise<void> {
       resources.set(data.resources || [])
       alerts.set(data.alerts || [])
       postureFindings.set(data.posture || [])
-      projectedSpend.set(formatUsd(data.totals?.projectedSpendCents ?? 80800))
-      potentialSavings.set(formatUsd(data.totals?.potentialSavingsCents ?? 20100))
-      postureScore.set(data.totals?.postureScore ?? 84)
-      awsSpend.set(formatUsd(data.byProvider?.aws?.projectedCents ?? 39200))
-      gcpSpend.set(formatUsd(data.byProvider?.gcp?.projectedCents ?? 29600))
-      hetznerSpend.set(formatUsd(data.byProvider?.hetzner?.projectedCents ?? 12000))
+      projectedSpend.set(formatUsd(data.totals?.projectedSpendCents ?? 0))
+      potentialSavings.set(formatUsd(data.totals?.potentialSavingsCents ?? 0))
+      postureScore.set(data.totals?.postureScore ?? '-')
+      awsSpend.set(formatUsd(data.byProvider?.aws?.projectedCents ?? 0))
+      gcpSpend.set(formatUsd(data.byProvider?.gcp?.projectedCents ?? 0))
+      hetznerSpend.set(formatUsd(data.byProvider?.hetzner?.projectedCents ?? 0))
       if (!selectedId() && data.resources?.length) {
         selectedId.set(data.resources[0].id)
       }
@@ -241,7 +248,7 @@ onMount(() => {
           <Text class="font-bold text-[15px]" style="color: #FEF3C7" :text="'InfraHQ'" />
         </View>
         <View class="px-[7px] py-[2px] rounded-full" style="background-color: #F59E0B2E">
-          <Text class="font-semibold text-[10px]" style="color: #FCD34D" :text="'LIVE'" />
+          <Text class="font-semibold text-[10px]" style="color: #FCD34D" :text="loading() ? 'SYNCING' : 'FLEET'" />
         </View>
       </View>
 

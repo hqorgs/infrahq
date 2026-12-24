@@ -13,11 +13,14 @@ import {
   buildAiRemediationPrompt,
   connectCommandFor,
   DEFAULT_INFRAHQ_URL,
+  findQuickDeployProject,
   formatMoney,
   infraFetch,
   launchSafeTerminal,
   loadWorkspaceProfiles,
+  quickDeploy,
   readEventText,
+  rollBackTo,
   saveWorkspaceProfiles,
   updateMenuBarTrayBadge,
   verifyBiometricAction,
@@ -230,43 +233,35 @@ async function refreshAll(): Promise<void> {
 }
 
 async function triggerQuickDeploy(): Promise<void> {
-  if (!await verifyBiometricAction('Confirm production deploy from InfraHQ.app')) {
-    showToast('Biometric verification cancelled')
+  const targetProfile = activeProfile() || { id: 'ws-default', name: 'InfraHQ', url: DEFAULT_INFRAHQ_URL, source: 'local' as const }
+  const project = await findQuickDeployProject(targetProfile)
+  if ('error' in project) {
+    showToast(project.error)
     return
   }
-  const targetProfile = activeProfile() || { id: 'ws-default', name: 'InfraHQ', url: DEFAULT_INFRAHQ_URL, source: 'local' as const }
-  const res = await infraFetch(targetProfile, '/api/deployments', {
-    method: 'POST',
-    body: JSON.stringify({ projectId: 'proj-infrahq-web', branch: 'main', commitMessage: 'Triggered from InfraHQ macOS App' }),
-  })
-  const body = await res.json()
-  if (body.ok) {
-    showToast(`Deployed ${body.deployment.id} -> ${body.deployment.previewUrl}`)
+  if (!await verifyBiometricAction(`Deploy ${project.name} to production`)) {
+    showToast('Cancelled')
+    return
+  }
+  const result = await quickDeploy(targetProfile, project, 'Started from the InfraHQ app')
+  showToast(result.message)
+  if (result.ok)
     await refreshAll()
-  }
-  else {
-    showToast(body.error || 'Deploy blocked')
-  }
 }
 
 async function rollbackSelectedDeploy(): Promise<void> {
   const dep = selectedDeploy()
   if (!dep)
     return
-  if (!await verifyBiometricAction(`Confirm instant rollback of ${dep.id}`)) {
-    showToast('Biometric verification cancelled')
+  if (!await verifyBiometricAction(`Go back to ${dep.commitSha}`)) {
+    showToast('Cancelled')
     return
   }
   const targetProfile = activeProfile() || { id: 'ws-default', name: 'InfraHQ', url: DEFAULT_INFRAHQ_URL, source: 'local' as const }
-  const res = await infraFetch(targetProfile, `/api/deployments/${encodeURIComponent(dep.id)}/rollback`, {
-    method: 'POST',
-    body: JSON.stringify({ reason: 'Instant rollback from InfraHQ.app' }),
-  })
-  const body = await res.json()
-  if (body.ok) {
-    showToast(`Rolled back in ${body.rollback.durationMs}ms -> ${body.rollback.id}`)
+  const result = await rollBackTo(targetProfile, dep, 'Rolled back from the InfraHQ app')
+  showToast(result.message)
+  if (result.ok)
     await refreshAll()
-  }
 }
 
 async function openSelectedTerminal(): Promise<void> {

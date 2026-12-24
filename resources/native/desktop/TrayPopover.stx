@@ -3,7 +3,9 @@ import {
   activeProfile,
   DEFAULT_INFRAHQ_URL,
   formatMoneyShort,
+  findQuickDeployProject,
   infraFetch,
+  quickDeploy,
   verifyBiometricAction,
 } from '../infra-client'
 import {
@@ -51,8 +53,11 @@ async function refreshTray(): Promise<void> {
         creditsAppliedCents.set(data.totals.creditAppliedProjectedCents ?? 0)
         awsRunwayMonths.set(data.byProvider?.aws?.credit?.runwayMonths ?? null)
         postureScore.set(data.totals.postureScore ?? postureScore())
-        flashStatus('Synced live clouds')
+        flashStatus('Up to date')
       }
+    }
+    else {
+      flashStatus('Could not refresh')
     }
   }
   catch {
@@ -67,33 +72,13 @@ async function quickDeployFromTray(): Promise<void> {
   const p = profile()
   if (!p || busy())
     return
-  if (!await verifyBiometricAction('Confirm 1-click deploy from macOS Menu Bar'))
-    return
   busy.set(true)
   try {
-    const res = await infraFetch(p, '/api/deployments', {
-      method: 'POST',
-      body: JSON.stringify({ projectId: 'proj-infrahq-web', branch: 'main', commitMessage: 'Menu bar quick deploy' }),
-    })
-    const body = await res.json() as any
-    flashStatus(body.ok ? `Deployed ${body.deployment.id}` : (body.error || 'Blocked'))
-  }
-  finally {
-    busy.set(false)
-  }
-}
-
-async function hibernateStagingFromTray(): Promise<void> {
-  const p = profile()
-  if (!p || busy())
-    return
-  busy.set(true)
-  try {
-    const res = await infraFetch(p, '/api/cloud/environments/staging/stop', { method: 'POST' })
-    flashStatus(res.ok ? 'Staging hibernated ($0 compute)' : 'No staging env active')
-  }
-  catch {
-    flashStatus('Hibernate request queued')
+    const project = await findQuickDeployProject(p)
+    if ('error' in project)
+      flashStatus(project.error)
+    else if (await verifyBiometricAction(`Deploy ${project.name} to production`))
+      flashStatus((await quickDeploy(p, project, 'Started from the menu bar')).message)
   }
   finally {
     busy.set(false)
@@ -146,7 +131,7 @@ onMount(() => {
 
   <View class="flex-row gap-[8px]">
     <Pressable class="flex-1 items-center justify-center h-[34px] border rounded-[10px]" :style="theme().primary" @click="quickDeployFromTray()">
-      <Text class="font-semibold text-[12px]" :style="theme().onPrimary" :text="busy() ? 'Deploying...' : '1-Click Deploy'" />
+      <Text class="font-semibold text-[12px]" :style="theme().onPrimary" :text="busy() ? 'Working...' : 'Deploy'" />
     </Pressable>
     <Pressable class="items-center justify-center h-[34px] w-[62px] border rounded-[10px]" :style="theme().button" @click="refreshTray()">
       <Text class="font-medium text-[11px]" :style="theme().text" :text="syncing() ? '...' : 'Sync'" />
@@ -157,9 +142,6 @@ onMount(() => {
   </View>
 
   <View class="flex-row gap-[8px]">
-    <Pressable class="flex-1 items-center justify-center h-[28px] border rounded-[8px]" :style="theme().card" @click="hibernateStagingFromTray()">
-      <Text class="font-medium text-[11px]" :style="theme().text" :text="'Sleep Staging'" />
-    </Pressable>
     <Pressable class="flex-1 items-center justify-center h-[28px] border rounded-[8px]" :style="theme().card" @click="copyCloudApiEnv()">
       <Text class="font-medium text-[11px]" :style="theme().text" :text="'Copy Cloud API'" />
     </Pressable>
