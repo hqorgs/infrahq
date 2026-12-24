@@ -1,0 +1,51 @@
+name: Container
+
+# Builds the image and the Helm chart the way a release does, and checks that a
+# fresh container answers. Kept apart from CI, which decides about deploys.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - Dockerfile
+      - .dockerignore
+      - docker-compose.yml
+      - deploy/helm/**
+      - scripts/serve-production.ts
+      - package.json
+      - bun.lock
+      - .github/workflows/container.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the Helm chart
+        run: |
+          helm lint deploy/helm/infrahq --set appUrl=https://infra.example.com
+          helm template infrahq deploy/helm/infrahq --set appUrl=https://infra.example.com
+      - run: docker build -t infrahq .
+      - name: It refuses to start without a key
+        run: |
+          if docker run --rm infrahq; then
+            echo "::error::The container started without APP_KEY."
+            exit 1
+          fi
+      - name: It answers and keeps its state in the volume
+        run: |
+          docker run -d --name infrahq -p 3000:3000 -v infrahq:/data -e APP_KEY="$(openssl rand -hex 32)" infrahq
+          for try in $(seq 60); do
+            curl -fsS http://127.0.0.1:3000/api/health && break
+            [ "$try" = 60 ] && { docker logs infrahq; exit 1; }
+            sleep 1
+          done
+          curl -fsS -o /dev/null http://127.0.0.1:3000/auth/login
+          docker exec infrahq test -s /data/infrahq.sqlite
+          docker stop infrahq
+          test "$(docker inspect -f '{{.State.ExitCode}}' infrahq)" = 0

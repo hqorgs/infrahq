@@ -1,25 +1,122 @@
-name: InfraHQ Multi-Arch Release & SBOM Provenance (#640)
+name: Release
 
+# A tag vX.Y.Z that matches package.json publishes:
+#   - the container image   ghcr.io/hqorgs/infrahq:X.Y.Z, for amd64 and arm64
+#   - the Helm chart        oci://ghcr.io/hqorgs/charts/infrahq
+#   - the infrahq-forge command for macOS and Linux, on the GitHub release
+#
+# desktop-release.yml adds the Mac app to the same release.
 on:
   push:
     tags: ['v*']
 
 permissions:
-  contents: write
-  packages: write
-  id-token: write
+  contents: read
+
+env:
+  IMAGE: ghcr.io/hqorgs/infrahq
 
 jobs:
-  release:
+  verify:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
+      - name: The tag names the version in package.json
+        id: version
+        run: |
+          version=$(bun -p "require('./package.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME but package.json is at $version."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun app/Commands/MigrateVerifyModels.ts
+      - run: bun run typecheck:app
       - run: bun test
-      - run: bun run scripts/build-standalone.ts
-      - name: Generate SHA-256 Checksums
-        run: sha256sum dist/* > dist/SHA256SUMS.txt
+        env:
+          APP_ENV: test
+          APP_KEY: ci-test-key-0123456789abcdef0123456789
+
+  image:
+    needs: verify
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          provenance: true
+          sbom: true
+          tags: ${{ env.IMAGE }}:${{ needs.verify.outputs.version }}-${{ matrix.arch }}
+
+  publish:
+    needs: [verify, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Join both architectures under one tag
+        run: |
+          tags=(-t "$IMAGE:$VERSION")
+          case "$VERSION" in *-*) ;; *) tags+=(-t "$IMAGE:latest") ;; esac
+          docker buildx imagetools create "${tags[@]}" "$IMAGE:$VERSION-amd64" "$IMAGE:$VERSION-arm64"
+      - name: Publish the Helm chart
+        run: |
+          bun scripts/sync-version.ts
+          helm package deploy/helm/infrahq --destination "$RUNNER_TEMP"
+          echo "$GH_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          helm push "$RUNNER_TEMP/infrahq-$VERSION.tgz" oci://ghcr.io/hqorgs/charts
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Build the command for each platform
+        run: |
+          bun scripts/build-standalone.ts
+          cd dist
+          sha256sum infrahq-forge-* > infrahq-forge-checksums.txt
+          ./infrahq-forge-linux-x64 --version
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/infrahq-forge-*
+      - name: Add the files to the GitHub release
+        run: |
+          flags=(--verify-tag --generate-notes)
+          case "$VERSION" in *-*) flags+=(--prerelease) ;; esac
+          # The desktop workflow may have made the release already.
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" || gh release view "$GITHUB_REF_NAME" >/dev/null
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber
