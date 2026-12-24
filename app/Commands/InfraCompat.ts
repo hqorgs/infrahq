@@ -15,7 +15,7 @@ import { applyVaporManifestYaml } from '../Services/Compat/VaporCompatService'
 import { importFromCompetitorProvider } from '../Services/Compat/VercelNetlifyCompatService'
 import { exportProjectDotEnv } from '../Services/DeploymentEngineService'
 import { issueSshCertificate } from '../Services/SshCertificateService'
-import { listDeployments, listServers } from '../Support/state-store'
+import { getProject, listDeployments, listServers } from '../Support/state-store'
 
 const LOCAL_CLI_CTX = {
   authenticated: true,
@@ -31,10 +31,9 @@ export async function runInfraCompatCliAction(action: string, arg1 = '', arg2 = 
   switch (action) {
     case 'vapor-deploy': {
       const manifestPath = arg1 || 'vapor.yml'
-      const raw = existsSync(manifestPath)
-        ? readFileSync(manifestPath, 'utf8')
-        : 'name: local-vapor-app\nenvironments:\n  production:\n    runtime: php-8.4:al2\n    memory: 1024\n'
-      return applyVaporManifestYaml(raw, LOCAL_CLI_CTX)
+      if (!existsSync(manifestPath))
+        return { ok: false, error: `There is no file at ${manifestPath}.` }
+      return applyVaporManifestYaml(readFileSync(manifestPath, 'utf8'), LOCAL_CLI_CTX)
     }
     case 'forge-import': {
       return await importFromCompetitorProvider({
@@ -44,8 +43,11 @@ export async function runInfraCompatCliAction(action: string, arg1 = '', arg2 = 
       }, LOCAL_CLI_CTX) as unknown as Record<string, unknown>
     }
     case 'env-pull': {
-      const content = exportProjectDotEnv(arg1 || 'proj-infrahq-web', (arg2 as any) || 'production', LOCAL_CLI_CTX)
-      return { projectId: arg1 || 'proj-infrahq-web', scope: arg2 || 'production', dotenv: content }
+      const project = getProject(arg1, LOCAL_CLI_CTX.teamId)
+      if (!project)
+        return { ok: false, error: arg1 ? `There is no project "${arg1}".` : 'Say which project: buddy infra:compat env-pull <project> [scope]' }
+      const content = exportProjectDotEnv(project.id, (arg2 as any) || 'production', LOCAL_CLI_CTX)
+      return { projectId: project.id, scope: arg2 || 'production', dotenv: content }
     }
     case 'ssh': {
       const srv = listServers(LOCAL_CLI_CTX.teamId).find(s => s.id === arg1 || s.name === arg1)
