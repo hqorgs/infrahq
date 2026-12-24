@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { Schedule } from '@stacksjs/scheduler'
 import { emitInfraEvent } from './Listeners/InfraEventListener'
 import { evaluatePolicyRunbooks } from './Services/AdvancedOpsService'
@@ -41,7 +42,7 @@ export async function runFleetPollCycle(teamId = 'team-default') {
     ...(r.memPct > 0 ? [{ resource: r, metric: 'mem_pct', value: r.memPct }] : []),
   ])
   const samples = readings.map(({ resource, metric, value }) => (
-    { id: `ms-${resource.id}-${metric === 'cpu_pct' ? 'cpu' : 'mem'}-${Date.now()}`, teamId, resourceId: resource.id, metric, value, sampledAt: now }
+    { id: `ms-${randomUUID()}`, teamId, resourceId: resource.id, metric, value, sampledAt: now }
   ))
   appendMetricSamples(samples)
 
