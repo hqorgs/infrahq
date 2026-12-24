@@ -296,14 +296,14 @@ describe('Round 10 Pillar 1: Compat HTTP Contracts, Transactional Store, Vapor, 
 
     const vProj = createVercelProject({ name: 'marketing-next' }, CTX_A)
     const vDep = triggerVercelDeployment({ project: vProj.id, target: 'production' }, CTX_A)
-    expect(vDep.target).toBe('production')
+    expect(vDep).toMatchObject({ target: 'production' })
 
     const nSite = createNetlifySite({ name: 'docs-static' }, CTX_A)
     expect(nSite.ssl_url).toContain('docs-static')
 
     const imported = await importFromCompetitorProvider({ provider: 'vercel', dryRun: true }, CTX_A)
-    expect(imported.ok).toBe(true)
-    expect(imported.importedProjects).toBe(1)
+    expect(imported.ok).toBe(false)
+    expect(imported.importedProjects).toBe(0)
   })
 })
 

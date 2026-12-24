@@ -18,6 +18,7 @@ import {
   createNetlifySiteDeploy,
   createVercelProject,
   importFromCompetitorProvider,
+  isFailure,
   listNetlifyDnsZones,
   listNetlifyForms,
   listNetlifySiteDeploys,
@@ -31,6 +32,26 @@ import {
 } from '../app/Services/Compat/VercelNetlifyCompatService'
 
 // --- Vercel REST API Shim (/api/vercel/*) ---
+
+const VERCEL_CODES: Record<number, string> = { 400: 'bad_request', 403: 'forbidden', 404: 'not_found', 409: 'conflict', 429: 'rate_limited' }
+
+/** The answer as Vercel words it, a refusal included. */
+function vercelAnswer(result: object, status = 200) {
+  const headers = { 'x-infrahq-compat': 'vercel' }
+  return isFailure(result)
+    ? compatJson({ error: { code: VERCEL_CODES[result.status] ?? 'request_refused', message: result.error } }, result.status, headers)
+    : compatJson(result, status, headers)
+}
+
+/** The same for Netlify, which answers `{ code, message }`. */
+function netlifyAnswer(result: object | null, status = 200) {
+  const headers = { 'x-infrahq-compat': 'netlify' }
+  if (!result)
+    return compatJson({ code: 404, message: 'Not Found' }, 404, headers)
+  return isFailure(result)
+    ? compatJson({ code: result.status, message: result.error }, result.status, headers)
+    : compatJson(result, status, headers)
+}
 
 route.get('/vercel/v2/user', (request: any) => {
   const g = guardCompat(request, 'inventory.view', 'vercel')
@@ -77,7 +98,7 @@ route.post('/vercel/v13/deployments', (request: any) => {
   if (g.denied)
     return g.denied
   const body = readCompatBody(request)
-  return compatJson(triggerVercelDeployment(body as any, g.ctx), 201, { 'x-infrahq-compat': 'vercel' })
+  return vercelAnswer(triggerVercelDeployment(body as any, g.ctx), 201)
 })
 
 route.get('/vercel/v9/projects/{id}/env', (request: any) => {
@@ -95,15 +116,15 @@ route.post('/vercel/v10/projects/{id}/env', (request: any) => {
   const body = readCompatBody(request)
   if (!body.key)
     return compatJson({ error: { code: 'bad_request', message: 'Env key is required' } }, 400)
-  const created = upsertVercelProjectEnv(readCompatParam(request, 'id'), body as any, g.ctx)
-  return created ? compatJson(created, 201, { 'x-infrahq-compat': 'vercel' }) : compatJson({ error: { code: 'not_found', message: 'Project not found' } }, 404)
+  return vercelAnswer(upsertVercelProjectEnv(readCompatParam(request, 'id'), body as any, g.ctx), 201)
 })
 
 route.get('/vercel/v9/projects/{id}/domains', (request: any) => {
   const g = guardCompat(request, 'inventory.view', 'vercel')
   if (g.denied)
     return g.denied
-  return compatJson({ domains: listVercelProjectDomains(readCompatParam(request, 'id')) }, 200, { 'x-infrahq-compat': 'vercel' })
+  const domains = listVercelProjectDomains(readCompatParam(request, 'id'), g.ctx.teamId)
+  return vercelAnswer(domains ? { domains } : { failed: true, status: 404, error: 'Project not found' })
 })
 
 route.post('/vercel/v10/projects/{id}/domains', (request: any) => {
@@ -113,7 +134,7 @@ route.post('/vercel/v10/projects/{id}/domains', (request: any) => {
   const body = readCompatBody(request)
   if (!body.name)
     return compatJson({ error: { code: 'bad_request', message: 'Domain name is required' } }, 400)
-  return compatJson(addVercelProjectDomain(readCompatParam(request, 'id'), String(body.name)), 201, { 'x-infrahq-compat': 'vercel' })
+  return vercelAnswer(addVercelProjectDomain(readCompatParam(request, 'id'), String(body.name), g.ctx.teamId), 201)
 })
 
 // --- Netlify REST API v1 Shim (/api/netlify/*) ---
@@ -137,7 +158,7 @@ route.get('/netlify/api/v1/sites/{siteId}/deploys', (request: any) => {
   const g = guardCompat(request, 'inventory.view', 'netlify')
   if (g.denied)
     return g.denied
-  return compatJson(listNetlifySiteDeploys(readCompatParam(request, 'siteId'), g.ctx.teamId), 200, { 'x-infrahq-compat': 'netlify' })
+  return netlifyAnswer(listNetlifySiteDeploys(readCompatParam(request, 'siteId'), g.ctx.teamId))
 })
 
 route.post('/netlify/api/v1/sites/{siteId}/deploys', (request: any) => {
@@ -145,14 +166,14 @@ route.post('/netlify/api/v1/sites/{siteId}/deploys', (request: any) => {
   if (g.denied)
     return g.denied
   const body = readCompatBody(request)
-  return compatJson(createNetlifySiteDeploy(readCompatParam(request, 'siteId'), body as any, g.ctx), 201, { 'x-infrahq-compat': 'netlify' })
+  return netlifyAnswer(createNetlifySiteDeploy(readCompatParam(request, 'siteId'), body as any, g.ctx), 201)
 })
 
 route.get('/netlify/api/v1/sites/{siteId}/forms', (request: any) => {
   const g = guardCompat(request, 'inventory.view', 'netlify')
   if (g.denied)
     return g.denied
-  return compatJson(listNetlifyForms(readCompatParam(request, 'siteId'), g.ctx.teamId), 200, { 'x-infrahq-compat': 'netlify' })
+  return netlifyAnswer(listNetlifyForms(readCompatParam(request, 'siteId'), g.ctx.teamId))
 })
 
 route.get('/netlify/api/v1/dns_zones', (request: any) => {
