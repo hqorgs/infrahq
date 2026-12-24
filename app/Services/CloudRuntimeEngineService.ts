@@ -4,6 +4,7 @@
  * Affected-Graph, Metric-Driven Canary, Mesh DNS, Edge Image, Cron Lease &
  * GeoDNS Runtime Engine (`#426`-`#445`).
  */
+import type { AwsKeys } from './CloudAccountAccess'
 import type { FetchLike } from '../Support/crypto'
 import { createHash, createHmac } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
@@ -323,43 +324,42 @@ export function selectOptimalRegion(input: {
 // ---------------------------------------------------------------------------
 // #894-#895 Real AWS EC2/S3 Presign, GCP Cloud Run, & Full Hetzner Actions
 // ---------------------------------------------------------------------------
+/** What SigV4 calls URI encoding: stricter than `encodeURIComponent`. */
+function awsEncode(text: string): string {
+  return encodeURIComponent(text).replace(/[!'()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)
+}
+
+/** An S3 address that works without credentials until it expires. Signed with the keys given, and only those. */
 export function buildAwsS3PresignedUrl(input: {
   bucket: string
   key: string
   region: string
   method?: 'GET' | 'PUT'
   expiresSec?: number
-  accessKeyId?: string
-  secretAccessKey?: string
-}): { url: string, mode: 'sigv4-live' | 'dry-run', expiresSec: number } {
-  const expiresSec = Math.max(60, Math.min(86_400, input.expiresSec ?? 900))
-  const accessKeyId = input.accessKeyId || process.env.AWS_ACCESS_KEY_ID || ''
-  const secretAccessKey = input.secretAccessKey || process.env.AWS_SECRET_ACCESS_KEY || ''
+  keys: AwsKeys
+  query?: Record<string, string>
+}): { url: string, expiresSec: number } {
+  const expiresSec = Math.max(60, Math.min(86_400, Math.round(input.expiresSec || 900)))
+  const { accessKeyId, secretAccessKey, sessionToken } = input.keys
   const host = `${input.bucket}.s3.${input.region}.amazonaws.com`
-  const encodedKey = input.key.replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/')
-  if (!accessKeyId || !secretAccessKey) {
-    return {
-      url: `https://${host}/${encodedKey}?X-Amz-Expires=${expiresSec}&X-InfraHQ-Mode=dry-run`,
-      mode: 'dry-run',
-      expiresSec,
-    }
-  }
+  const encodedKey = input.key.replace(/^\/+/, '').split('/').map(awsEncode).join('/')
   const now = new Date()
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '')
   const dateStamp = amzDate.slice(0, 8)
   const credentialScope = `${dateStamp}/${input.region}/s3/aws4_request`
-  const qp = new URLSearchParams({
+  const signedQuery = Object.entries({
+    ...input.query,
     'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
     'X-Amz-Credential': `${accessKeyId}/${credentialScope}`,
     'X-Amz-Date': amzDate,
     'X-Amz-Expires': String(expiresSec),
     'X-Amz-SignedHeaders': 'host',
-  })
-  qp.sort()
+    ...(sessionToken ? { 'X-Amz-Security-Token': sessionToken } : {}),
+  }).map(([name, value]) => `${awsEncode(name)}=${awsEncode(value)}`).sort().join('&')
   const canonicalRequest = [
     (input.method || 'PUT').toUpperCase(),
     `/${encodedKey}`,
-    qp.toString(),
+    signedQuery,
     `host:${host}\n`,
     'host',
     'UNSIGNED-PAYLOAD',
@@ -375,23 +375,50 @@ export function buildAwsS3PresignedUrl(input: {
   const kService = createHmac('sha256', kRegion).update('s3').digest()
   const kSigning = createHmac('sha256', kService).update('aws4_request').digest()
   const signature = createHmac('sha256', kSigning).update(stringToSign).digest('hex')
-  qp.set('X-Amz-Signature', signature)
   return {
-    url: `https://${host}/${encodedKey}?${qp.toString()}`,
-    mode: 'sigv4-live',
+    url: `https://${host}/${encodedKey}?${signedQuery}&X-Amz-Signature=${signature}`,
     expiresSec,
+  }
+}
+
+export interface BucketObject { key: string, sizeBytes: number, updatedAt: string }
+
+/** The first thousand objects of an S3 bucket under a prefix. */
+export async function listS3Objects(
+  input: { bucket: string, region: string, prefix?: string, keys: AwsKeys },
+  fetchImpl: FetchLike = fetch,
+): Promise<{ ok: true, objects: BucketObject[], truncated: boolean } | { ok: false, error: string }> {
+  const { url } = buildAwsS3PresignedUrl({
+    ...input,
+    key: '',
+    method: 'GET',
+    expiresSec: 60,
+    query: { 'encoding-type': 'url', 'list-type': '2', 'prefix': input.prefix ?? '' },
+  })
+  const res = await fetchImpl(url, { signal: AbortSignal.timeout(15_000) }).catch(() => null)
+  if (!res)
+    return { ok: false, error: 'S3 did not answer.' }
+  const xml = await res.text()
+  const field = (block: string, name: string) => new RegExp(`<${name}>([^<]*)</${name}>`).exec(block)?.[1] ?? ''
+  if (!res.ok)
+    return { ok: false, error: `S3 refused to list ${input.bucket}: ${field(xml, 'Code') || `HTTP ${res.status}`}` }
+  return {
+    ok: true,
+    objects: [...xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)].map(([, block]) => ({
+      key: decodeURIComponent(field(block!, 'Key').replace(/\+/g, ' ')),
+      sizeBytes: Number(field(block!, 'Size')),
+      updatedAt: field(block!, 'LastModified'),
+    })),
+    truncated: field(xml, 'IsTruncated') === 'true',
   }
 }
 
 export async function provisionHetznerInfraResource(
   kind: 'firewall' | 'volume' | 'floating_ip' | 'load_balancer',
-  input: { token?: string, name: string, location?: string, sizeGb?: number, rules?: unknown[] },
+  input: { name: string, location?: string, sizeGb?: number, rules?: unknown[] },
+  token: string,
   fetchImpl: FetchLike = fetch,
-): Promise<{ ok: boolean, mode: 'live' | 'dry-run', kind: string, resourceId?: string, error?: string }> {
-  const token = (input.token || process.env.HETZNER_API_TOKEN || '').trim()
-  if (!token) {
-    return { ok: true, mode: 'dry-run', kind, resourceId: `hetz-${kind}-${Date.now().toString(36)}` }
-  }
+): Promise<{ ok: true, kind: string, resourceId: string } | { ok: false, kind: string, error: string }> {
   const pathMap: Record<typeof kind, string> = {
     firewall: 'firewalls',
     volume: 'volumes',
@@ -411,61 +438,40 @@ export async function provisionHetznerInfraResource(
   }, { fetchImpl, skipDnsInCustomFetch: fetchImpl !== fetch, timeoutMs: 10_000 })
   const data = await res.json().catch(() => ({})) as any
   if (!res.ok)
-    return { ok: false, mode: 'live', kind, error: data?.error?.message || `Hetzner ${kind} HTTP ${res.status}` }
-  const entity = data[kind] || data.firewall || data.volume || data.floating_ip || data.load_balancer || {}
-  return { ok: true, mode: 'live', kind, resourceId: String(entity.id || `hetz-${kind}`) }
+    return { ok: false, kind, error: data?.error?.message || `Hetzner ${kind} HTTP ${res.status}` }
+  const id = data[kind]?.id
+  return id ? { ok: true, kind, resourceId: String(id) } : { ok: false, kind, error: 'Hetzner answered without naming what it created. Check the console before trying again.' }
 }
 
 // ---------------------------------------------------------------------------
-// #896 Atomic Release Builder with 3x HTTP Healthcheck Gate & Auto-Rollback
+// #896 Release health gate
 // ---------------------------------------------------------------------------
-export async function executeAtomicReleaseWithHealthGate(input: {
-  releaseId: string
-  previousReleaseId: string
+/** Probes an address several times in a row and says whether a release may stay. It changes nothing. */
+export async function checkReleaseHealth(input: {
   healthUrl: string
   requiredConsecutivePasses?: number
-  probeFn?: (url: string) => Promise<{ ok: boolean, status: number, latencyMs: number }>
-}): Promise<{
-  ok: boolean
-  activeReleaseId: string
-  rolledBack: boolean
-  probes: Array<{ attempt: number, ok: boolean, status: number, latencyMs: number }>
-  reason: string
-}> {
-  const required = Math.max(1, Math.min(5, input.requiredConsecutivePasses ?? 3))
+  fetchImpl?: FetchLike
+}): Promise<{ ok: boolean, probes: Array<{ attempt: number, ok: boolean, status: number, latencyMs: number }>, reason: string }> {
+  const required = Math.max(1, Math.min(5, input.requiredConsecutivePasses || 3))
   const probes: Array<{ attempt: number, ok: boolean, status: number, latencyMs: number }> = []
-  const probe = input.probeFn || (async (url: string) => {
-    const t0 = Date.now()
+  for (let attempt = 1; attempt <= required; attempt++) {
+    const started = performance.now()
+    let status = 0
+    let problem = ''
     try {
-      const r = await fetch(url, { signal: AbortSignal.timeout(4000) })
-      return { ok: r.ok, status: r.status, latencyMs: Date.now() - t0 }
+      const res = await safeExternalFetch(input.healthUrl, {}, { fetchImpl: input.fetchImpl, skipDnsInCustomFetch: Boolean(input.fetchImpl), timeoutMs: 4000 })
+      status = res.status
+      await res.body?.cancel()
     }
-    catch {
-      return { ok: false, status: 0, latencyMs: Date.now() - t0 }
+    catch (err) {
+      problem = err instanceof Error ? err.message : 'no answer'
     }
-  })
-
-  for (let i = 1; i <= required; i++) {
-    const res = await probe(input.healthUrl)
-    probes.push({ attempt: i, ...res })
-    if (!res.ok) {
-      return {
-        ok: false,
-        activeReleaseId: input.previousReleaseId,
-        rolledBack: true,
-        probes,
-        reason: `Healthcheck ${input.healthUrl} failed on probe #${i} (HTTP ${res.status}); reverted symlink to ${input.previousReleaseId}.`,
-      }
-    }
+    const ok = status >= 200 && status < 300
+    probes.push({ attempt, ok, status, latencyMs: Math.round(performance.now() - started) })
+    if (!ok)
+      return { ok: false, probes, reason: `${input.healthUrl} failed check ${attempt} of ${required} (${problem || `HTTP ${status}`}). Roll this release back.` }
   }
-
-  return {
-    ok: true,
-    activeReleaseId: input.releaseId,
-    rolledBack: false,
-    probes,
-    reason: `All ${required}/${required} consecutive healthchecks passed; promoted ${input.releaseId}.`,
-  }
+  return { ok: true, probes, reason: `${input.healthUrl} passed ${required} checks in a row.` }
 }
 
 // ---------------------------------------------------------------------------

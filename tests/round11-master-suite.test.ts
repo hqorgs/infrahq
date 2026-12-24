@@ -9,12 +9,9 @@ import { convertCompetitorConfig } from '../app/Services/ConfigConverterService'
 import {
   buildActiveActiveOriginPool,
   buildEnvironmentParityMatrix,
-  buildPublicProjectStatusPage,
   buildTunnelWebhookReplayPlan,
   diffMultiCloudFirewallDrift,
   evaluateDeploymentCostPreFlight,
-  listObjectStorageObjects,
-  mintStorageStudioPresignedUrl,
   planPrEphemeralDbBranch,
 } from '../app/Services/NextGenPaaSService'
 import { computeWebhookBackoffMs, evaluateWebhookCircuitBreaker } from '../app/Services/WebhookService'
@@ -149,10 +146,6 @@ describe('Round 11: Next-Gen PaaS Engines, Kamal/Cloud Importer, Probes, ETag/30
     expect(pool.healthyCount).toBe(2)
     expect(pool.caddySnippet).toContain('weighted_round_robin')
 
-    const listing = listObjectStorageObjects({ provider: 'cloudflare-r2', bucket: 'my-bucket' })
-    expect(listing.objects.length).toBeGreaterThanOrEqual(3)
-    expect(mintStorageStudioPresignedUrl({ bucket: 'my-bucket', key: 'assets/app.js' }).url).toContain('my-bucket')
-
     const fw = diffMultiCloudFirewallDrift({
       serverName: 'db-box',
       provider: 'hetzner',
@@ -166,10 +159,6 @@ describe('Round 11: Next-Gen PaaS Engines, Kamal/Cloud Importer, Probes, ETag/30
     const matrix = buildEnvironmentParityMatrix('proj-infrahq-web')
     expect(matrix).not.toBeNull()
     expect(matrix!.columns.length).toBeGreaterThanOrEqual(1)
-
-    const status = buildPublicProjectStatusPage('infrahq-web')
-    expect(status.overallStatus).toBe('operational')
-    expect(existsSync(join(process.cwd(), 'resources/views/status.stx'))).toBe(true)
 
     const preflight = evaluateDeploymentCostPreFlight({ provider: 'aws', instanceType: 'r8g.xlarge', includeNatGateway: true, currentMonthlySpendCents: 95_000 })
     expect(preflight.exceedsBudget).toBe(true)

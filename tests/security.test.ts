@@ -179,7 +179,8 @@ describe('Round 2 P0 Security & Auth Hardening', () => {
 
     expect(validateCloudAccountCredentials('aws', '').ok).toBe(false)
     expect(validateCloudAccountCredentials('aws', 'read-only-placeholder').ok).toBe(false)
-    expect(validateCloudAccountCredentials('aws', 'arn:aws:iam::123456789012:role/InfraHQReadOnly').ok).toBe(true)
+    // InfraHQ cannot assume a role, so an ARN on its own would never work.
+    expect(validateCloudAccountCredentials('aws', 'arn:aws:iam::123456789012:role/InfraHQReadOnly').ok).toBe(false)
     expect(validateCloudAccountCredentials('gcp', '{"client_email":"a@b.iam.gserviceaccount.com","private_key":"-----BEGIN"}').ok).toBe(true)
     expect(validateCloudAccountCredentials('hetzner', 'short').ok).toBe(false)
     expect(validateCloudAccountCredentials('hetzner', 'hcloud_live_token_0123456789abcdef').ok).toBe(true)

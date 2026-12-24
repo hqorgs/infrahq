@@ -11,21 +11,21 @@
 import { route } from '@stacksjs/router'
 import { evaluateAiGatewayBudgetGuardrail, investigateDeploymentOrCrashIncident } from '../app/Services/AiCopilotService'
 import { inspectLocalCredentialHealth } from '../app/Desktop/local-discovery'
-import { evaluateCanaryTrafficGate, executeAtomicReleaseWithHealthGate, provisionHetznerInfraResource } from '../app/Services/CloudRuntimeEngineService'
+import { publicStatusPage, renderStatusPage, setPublicStatusPage } from '../app/Services/PublicStatusService'
+import { teamCloudAccess } from '../app/Services/CloudAccountAccess'
+import { buildAwsS3PresignedUrl,
+  listS3Objects, checkReleaseHealth, evaluateCanaryTrafficGate, provisionHetznerInfraResource } from '../app/Services/CloudRuntimeEngineService'
 import { compatJson, compatValidationError, conditionalJsonResponse, guardCompat, normalizeBaseHost, readCompatBody, readCompatParam, readCompatQuery } from '../app/Services/Compat/CompatHttp'
 import {
   buildActiveActiveOriginPool,
   buildEnvironmentParityMatrix,
-  buildPublicProjectStatusPage,
   buildTunnelWebhookReplayPlan,
   diffMultiCloudFirewallDrift,
   evaluateDeploymentCostPreFlight,
-  listObjectStorageObjects,
-  mintStorageStudioPresignedUrl,
   planPrEphemeralDbBranch,
 } from '../app/Services/NextGenPaaSService'
 import { buildSdkGeneratorManifest, exportWorkspaceTerraformHcl, generateGitHubActionsOidcWorkflow, generateGitLabCiOidcPipeline, generateSelfHostInstallScript } from '../app/Services/DevWorkflowExportService'
-import { auditDomainCertificatesExpiry } from '../app/Services/DnsProviderService'
+import { auditDomainCertificatesExpiry, MAX_AUDITED_DOMAINS } from '../app/Services/DnsProviderService'
 import {
   buildExternalSecretsSyncPlan,
   configureEnterpriseSso,
@@ -57,7 +57,7 @@ import {
 } from '../app/Services/ReliabilityFinOpsMoatService'
 import { buildDatabaseBackupAndRestoreDrill, listSshSessionRecordings, recordSshSessionCast } from '../app/Services/SshExecutorService'
 import { activeRealtimeChannelStats, getRealtimeChannelHistory, subscribeRealtimeChannel } from '../app/Support/realtime-bus'
-import { getStateDb, listEnvironments, listEnvSecrets } from '../app/Support/state-store'
+import { getStateDb, listEnvironments, listEnvSecrets, recordAuditLog } from '../app/Support/state-store'
 import { globalShutdownController } from '../app/Middleware/PlatformSecurityMiddleware'
 import { readRequestHeader } from '../app/Support/team-permissions'
 
@@ -350,7 +350,19 @@ route.post('/api/cloud-ops/hetzner/{kind}', async (request: any) => {
   if (!['firewall', 'volume', 'floating_ip', 'load_balancer'].includes(kind))
     return compatValidationError('kind', 'Unsupported Hetzner resource kind.')
   const body = readCompatBody(request)
-  return compatJson(await provisionHetznerInfraResource(kind, body as any))
+  if (!body.name)
+    return compatValidationError('name', 'A name is required.')
+  const account = teamCloudAccess(g.ctx.teamId, 'hetzner', body.accountId ? String(body.accountId) : undefined)
+  if (!account.ok)
+    return compatJson({ ok: false, error: account.error }, 422)
+  const made = await provisionHetznerInfraResource(kind, {
+    name: String(body.name),
+    location: body.location ? String(body.location) : undefined,
+    sizeGb: body.sizeGb ? Number(body.sizeGb) : undefined,
+    rules: Array.isArray(body.rules) ? body.rules : undefined,
+  }, account.access.token)
+  recordAuditLog({ teamId: g.ctx.teamId, actor: g.ctx.actorEmail, role: g.ctx.role, action: made.ok ? 'cloud.hetzner_resource_created' : 'cloud.hetzner_resource_failed', targetType: kind, targetId: made.ok ? made.resourceId : String(body.name), metadata: {} })
+  return compatJson(made, made.ok ? 201 : 502)
 })
 
 route.post('/api/cloud-ops/atomic-health-gate', async (request: any) => {
@@ -358,13 +370,9 @@ route.post('/api/cloud-ops/atomic-health-gate', async (request: any) => {
   if (g.denied)
     return g.denied
   const body = readCompatBody(request)
-  return compatJson(await executeAtomicReleaseWithHealthGate({
-    releaseId: String(body.releaseId || 'rel-next'),
-    previousReleaseId: String(body.previousReleaseId || 'rel-prev'),
-    healthUrl: String(body.healthUrl || 'https://infrahq.org/health'),
-    requiredConsecutivePasses: Number(body.requiredConsecutivePasses || 3),
-    probeFn: body.simulateFail ? async () => ({ ok: false, status: 502, latencyMs: 12 }) : async () => ({ ok: true, status: 200, latencyMs: 18 }),
-  }))
+  if (!body.healthUrl)
+    return compatValidationError('healthUrl', 'The address to check is required.')
+  return compatJson(await checkReleaseHealth({ healthUrl: String(body.healthUrl), requiredConsecutivePasses: Number(body.requiredConsecutivePasses) || 3 }))
 })
 
 route.post('/api/cloud-ops/canary-gate', (request: any) => {
@@ -423,6 +431,8 @@ route.post('/api/dns/cert-audit', async (request: any) => {
     return g.denied
   const body = readCompatBody(request)
   const domains = Array.isArray(body.domains) ? body.domains.map(String) : []
+  if (domains.length > MAX_AUDITED_DOMAINS)
+    return compatValidationError('domains', `Check at most ${MAX_AUDITED_DOMAINS} domains at a time.`)
   return compatJson(await auditDomainCertificatesExpiry(domains))
 })
 
@@ -638,28 +648,57 @@ route.post('/api/edge/origin-pool', (request: any) => {
   }))
 })
 
-route.get('/api/storage/objects', (request: any) => {
+/** An S3 bucket named in a request, with the workspace's own keys to it. */
+function requestedBucket(teamId: string, input: { bucket: string, region: string, accountId?: string }) {
+  if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(input.bucket))
+    return { refused: compatValidationError('bucket', 'Name a bucket of 3 to 63 lowercase letters, digits and dashes.') }
+  if (!/^[a-z]{2}(?:-[a-z]+)+-\d$/.test(input.region))
+    return { refused: compatValidationError('region', 'Name an AWS region, such as eu-central-1.') }
+  const account = teamCloudAccess(teamId, 'aws', input.accountId)
+  if (!account.ok)
+    return { refused: compatJson({ ok: false, error: account.error }, 422) }
+  if (account.access.kind !== 'keys')
+    return { refused: compatJson({ ok: false, error: 'This account signs in with a CLI profile. Connect one with an access key to reach its buckets.' }, 422) }
+  return { bucket: input.bucket, region: input.region, keys: account.access.keys }
+}
+
+route.get('/api/storage/objects', async (request: any) => {
   const g = guardCompat(request, 'inventory.view')
   if (g.denied)
     return g.denied
-  const provider = (readCompatQuery(request, 'provider') || 'cloudflare-r2') as any
-  const bucket = readCompatQuery(request, 'bucket') || 'infrahq-assets'
+  const provider = readCompatQuery(request, 'provider') || 'aws-s3'
+  if (provider !== 'aws-s3')
+    return compatJson({ ok: false, error: 'InfraHQ can list AWS S3 buckets only.' }, 422)
+  const target = requestedBucket(g.ctx.teamId, {
+    bucket: readCompatQuery(request, 'bucket') || '',
+    region: readCompatQuery(request, 'region') || 'us-east-1',
+    accountId: readCompatQuery(request, 'accountId') || undefined,
+  })
+  if (target.refused)
+    return target.refused
   const prefix = readCompatQuery(request, 'prefix') || ''
-  return conditionalJsonResponse(request, listObjectStorageObjects({ provider, bucket, prefix }))
+  const listing = await listS3Objects({ ...target, prefix })
+  if (!listing.ok)
+    return compatJson(listing, 502)
+  return conditionalJsonResponse(request, { provider, bucket: target.bucket, prefix, objects: listing.objects, truncated: listing.truncated })
 })
 
 route.post('/api/storage/presign', (request: any) => {
-  const g = guardCompat(request, 'inventory.view')
+  // The address works for anyone who has it, so making one takes the right to hand out what is behind it.
+  const g = guardCompat(request, 'secrets.export')
   if (g.denied)
     return g.denied
   const body = readCompatBody(request)
-  return compatJson(mintStorageStudioPresignedUrl({
-    bucket: String(body.bucket || 'infrahq-assets'),
-    key: String(body.key || 'assets/app.js'),
-    region: body.region ? String(body.region) : 'us-east-1',
-    method: body.method === 'PUT' ? 'PUT' : 'GET',
-    expiresSec: Number(body.expiresSec || 900),
-  }))
+  const key = String(body.key || '')
+  if (!key)
+    return compatValidationError('key', 'Name the object.')
+  const target = requestedBucket(g.ctx.teamId, { bucket: String(body.bucket || ''), region: String(body.region || 'us-east-1'), accountId: body.accountId ? String(body.accountId) : undefined })
+  if (target.refused)
+    return target.refused
+  const method = body.method === 'PUT' ? 'PUT' : 'GET'
+  const signed = buildAwsS3PresignedUrl({ ...target, key, method, expiresSec: Number(body.expiresSec || 900) })
+  recordAuditLog({ teamId: g.ctx.teamId, actor: g.ctx.actorEmail, role: g.ctx.role, action: 'storage.url_signed', targetType: 's3_object', targetId: `${target.bucket}/${key}`, metadata: { method, expiresSec: signed.expiresSec } })
+  return compatJson(signed)
 })
 
 route.post('/api/security/firewall-drift', (request: any) => {
@@ -684,20 +723,25 @@ route.get('/api/projects/{project}/parity-matrix', (request: any) => {
 })
 
 route.get('/api/status/{slug}', (request: any) => {
-  return conditionalJsonResponse(request, buildPublicProjectStatusPage(readCompatParam(request, 'slug')))
+  const data = publicStatusPage(readCompatParam(request, 'slug'))
+  return data ? conditionalJsonResponse(request, data) : compatJson({ message: 'No status page here' }, 404)
 })
 
 route.get('/status/{slug}', (request: any) => {
-  const data = buildPublicProjectStatusPage(readCompatParam(request, 'slug'))
-  const html = [
-    '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
-    `<title>${data.name} Status</title>`,
-    '<style>body{font-family:system-ui,-apple-system,sans-serif;background:#0f0e0d;color:#f5f2ed;max-width:760px;margin:48px auto;padding:0 20px}h1{margin:0 0 8px}.card{background:#1b1814;border:1px solid #2e2822;border-radius:12px;padding:18px;margin-bottom:16px}.ok{color:#34d399;font-family:monospace;font-size:13px}.muted{color:#a8a29e;font-size:13px;font-family:monospace}</style></head><body>',
-    `<div class="card"><h1>${data.name}</h1><p class="ok">${data.overallStatus.toUpperCase()} · ${data.uptime90dPct}% 90d uptime</p><p class="muted">Updated ${data.updatedAt}</p></div>`,
-    `<div class="card"><h3>Environments (${data.components.length})</h3>${data.components.map(c => `<p><strong>${c.name}</strong> <span class="muted">${c.url}</span> <span class="ok">${c.status}</span></p>`).join('')}</div>`,
-    '</body></html>',
-  ].join('')
-  return new Response(html, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } })
+  const data = publicStatusPage(readCompatParam(request, 'slug'))
+  const headers = { 'content-type': 'text/html; charset=utf-8', 'x-content-type-options': 'nosniff' }
+  return data
+    ? new Response(renderStatusPage(data), { status: 200, headers })
+    : new Response('<!doctype html><html lang="en"><title>Not found</title><p>There is no status page here.</p></html>', { status: 404, headers })
+})
+
+route.put('/api/projects/{project}/status-page', (request: any) => {
+  const g = guardCompat(request, 'domains.manage')
+  if (g.denied)
+    return g.denied
+  const body = readCompatBody(request)
+  const res = setPublicStatusPage(readCompatParam(request, 'project'), body.enabled === true, g.ctx)
+  return res.ok ? compatJson(res) : compatJson({ message: res.error }, res.status)
 })
 
 route.post('/api/finops/preflight', (request: any) => {

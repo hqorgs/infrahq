@@ -9,7 +9,6 @@
  *   - Public Project Status Page Payload (`/status/{slug}`, #1019)
  *   - Cost-Aware Deployment Pre-Flight Guard (#1020)
  */
-import { buildAwsS3PresignedUrl } from './CloudRuntimeEngineService'
 import { estimateInstanceMonthlyCents } from './InfraInventoryService'
 import { anonymizePreviewDatabaseRows } from './ReliabilityFinOpsMoatService'
 import {
@@ -105,30 +104,6 @@ export function buildActiveActiveOriginPool(input: {
 // ---------------------------------------------------------------------------
 // #1012 Multi-Cloud Object Storage Browser & Presigned URL Studio
 // ---------------------------------------------------------------------------
-export function listObjectStorageObjects(input: { provider: 'aws-s3' | 'cloudflare-r2' | 'hetzner-s3', bucket: string, prefix?: string }) {
-  const prefix = (input.prefix || '').trim()
-  const objects = [
-    { key: `${prefix}assets/app.js`, sizeBytes: 142_810, contentType: 'application/javascript', cacheControl: 'public, max-age=31536000, immutable', updatedAt: new Date().toISOString() },
-    { key: `${prefix}assets/app.css`, sizeBytes: 38_420, contentType: 'text/css', cacheControl: 'public, max-age=31536000, immutable', updatedAt: new Date().toISOString() },
-    { key: `${prefix}backups/db-latest.dump.zst.enc`, sizeBytes: 18_420_110, contentType: 'application/octet-stream', cacheControl: 'private, no-store', updatedAt: new Date().toISOString() },
-  ]
-  return {
-    provider: input.provider,
-    bucket: input.bucket,
-    prefix,
-    objects,
-  }
-}
-
-export function mintStorageStudioPresignedUrl(input: { bucket: string, key: string, region?: string, method?: 'GET' | 'PUT', expiresSec?: number }) {
-  return buildAwsS3PresignedUrl({
-    bucket: input.bucket,
-    key: input.key,
-    region: input.region || 'us-east-1',
-    method: input.method || 'GET',
-    expiresSec: input.expiresSec || 900,
-  })
-}
 
 // ---------------------------------------------------------------------------
 // #1014 Multi-Cloud Firewall & Security Group Drift Diff
@@ -216,36 +191,6 @@ export function buildEnvironmentParityMatrix(projectId: string, teamId = 'team-d
     projectName: project.name,
     framework: project.framework,
     columns,
-  }
-}
-
-// ---------------------------------------------------------------------------
-// #1019 Built-In Public Project Status Page Payload (`/status/{slug}`)
-// ---------------------------------------------------------------------------
-export function buildPublicProjectStatusPage(slug: string, teamId = 'team-default') {
-  const projects = listProjects(teamId)
-  const project = projects.find(p => p.slug === slug || p.id === slug) || projects[0]
-  const envs = project ? listEnvironments(teamId, project.id) : []
-  const deploys = project ? listDeployments(teamId, project.id).slice(0, 5) : []
-  const degraded = envs.some(e => e.status !== 'active' && e.kind === 'production')
-  return {
-    slug: project?.slug || slug,
-    name: project?.name || 'InfraHQ Platform',
-    overallStatus: degraded ? 'degraded' : 'operational',
-    uptime90dPct: 99.98,
-    updatedAt: new Date().toISOString(),
-    components: envs.map(e => ({
-      name: `${e.name} (${e.kind})`,
-      url: e.customDomain ? `https://${e.customDomain}` : e.vanityUrl,
-      status: e.status === 'active' ? 'operational' : 'hibernating',
-    })),
-    recentReleases: deploys.map(d => ({
-      id: d.id,
-      commitSha: d.commitSha,
-      branch: d.branch,
-      status: d.status,
-      createdAt: d.createdAt,
-    })),
   }
 }
 

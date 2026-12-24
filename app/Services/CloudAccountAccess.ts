@@ -1,5 +1,6 @@
 import { decryptSecretJson } from '../Support/crypto'
 import type { StoredAccountRecord } from '../Support/state-store'
+import { listStoredAccounts } from '../Support/state-store'
 
 export interface AwsKeys { accessKeyId: string, secretAccessKey: string, sessionToken?: string }
 
@@ -90,4 +91,19 @@ export function readCloudAccess(account: Pick<StoredAccountRecord, 'provider' | 
   }
 
   return { ok: false, error: `Provider "${account.provider}" has no live integration.` }
+}
+
+/**
+ * The credential of one of the team's own accounts: the one named, or its only
+ * one for the provider. The host's own keys are never used in its place.
+ */
+export function teamCloudAccess<P extends CloudAccess['provider']>(teamId: string, provider: P, accountId?: string):
+  { ok: true, access: Extract<CloudAccess, { provider: P }> } | { ok: false, error: string } {
+  const accounts = listStoredAccounts(teamId).filter(a => a.provider === provider && hasStoredCredential(a))
+  const account = accountId ? accounts.find(a => a.id === accountId) : accounts[0]
+  if (!account)
+    return { ok: false, error: accountId ? 'Account not found.' : `Connect a ${provider} account first.` }
+  if (!accountId && accounts.length > 1)
+    return { ok: false, error: `This workspace has ${accounts.length} ${provider} accounts. Name one with accountId.` }
+  return readCloudAccess(account) as ReturnType<typeof teamCloudAccess<P>>
 }

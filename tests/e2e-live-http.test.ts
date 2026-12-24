@@ -97,6 +97,9 @@ describe('Live HTTP E2E: Provisioning, Zero-Downtime Envoyer, Ops & Multi-Compat
     expect(installer.status).toBe(200)
     expect(installer.text).toContain('#!/usr/bin/env bash')
 
+    // Nothing is public until someone says so.
+    expect((await http('GET', '/status/infrahq-web')).status).toBe(404)
+    expect((await http('PUT', '/api/projects/infrahq-web/status-page', { enabled: true })).status).toBe(200)
     const statusPage = await http('GET', '/status/infrahq-web')
     expect(statusPage.status).toBe(200)
     expect(statusPage.text).toContain('InfraHQ')
