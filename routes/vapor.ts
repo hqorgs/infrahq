@@ -198,6 +198,9 @@ route.post('/teams', (request: any) => {
   const body = readCompatBody(request)
   if (!body.name)
     return compatValidationError('name', 'The team name is required.')
+  // A token belongs to one team. Whoever holds it would own the new one.
+  if (g.ctx.authMethod === 'api-token')
+    return compatJson({ message: 'Create teams from a signed-in session.' }, 403)
   return compatJson(createVaporTeam(String(body.name), g.ctx), 201)
 })
 

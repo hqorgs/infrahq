@@ -13,6 +13,10 @@ export interface ApiTokenInput {
   allowedProjects?: string[]
   allowedCidrs?: string[]
   expiryDays?: number
+  /** What the token starts with, for people to recognize it by. */
+  prefix?: string
+  /** Which sign-in made it, for the audit log. */
+  via?: string
 }
 
 type IssuedApiToken =
@@ -47,7 +51,7 @@ export function issueApiToken(ctx: AuthContext, input: ApiTokenInput): IssuedApi
   const expiresAt = new Date(Math.min(wanted, ctx.expiresAt ? Date.parse(ctx.expiresAt) : Infinity)).toISOString()
 
   const id = generateId('tok')
-  const token = generateOpaqueToken('ihq_pat')
+  const token = generateOpaqueToken(input.prefix ?? 'ihq_pat')
   insertApiToken({
     id,
     teamId: ctx.teamId,
@@ -60,7 +64,7 @@ export function issueApiToken(ctx: AuthContext, input: ApiTokenInput): IssuedApi
     expiresAt,
     createdAt: new Date().toISOString(),
   })
-  recordAuditLog({ teamId: ctx.teamId, actor: ctx.actorEmail, role: ctx.role, action: 'token.created', targetType: 'api_token', targetId: id, metadata: { role: grant.role, scopes: grant.scopes, allowedProjects, allowedCidrs, expiresAt } })
+  recordAuditLog({ teamId: ctx.teamId, actor: ctx.actorEmail, role: ctx.role, action: 'token.created', targetType: 'api_token', targetId: id, metadata: { via: input.via, role: grant.role, scopes: grant.scopes, allowedProjects, allowedCidrs, expiresAt } })
   return { ok: true, id, token, role: grant.role, scopes: grant.scopes, allowedProjects, allowedCidrs, expiresAt }
 }
 

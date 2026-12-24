@@ -25,11 +25,13 @@ describe('vapor login', () => {
 
   test('mints a token with every limit of the one it was asked for with', async () => {
     const expiresAt = new Date(Date.now() + 2 * DAY).toISOString()
-    const limited = tokenFor(ours, { role: 'admin', scopes: ['keys.manage', 'vapor:deploy'], allowedProjects: ['proj-1'], allowedCidrs: ['10.0.0.0/8'], expiresAt })
+    const limited = tokenFor(ours, { role: 'admin', scopes: ['keys.manage', 'vapor:deploy'], allowedCidrs: ['10.0.0.0/8'], expiresAt })
     const res = await call(limited, 'POST', '/api/vapor/login', { name: 'laptop' }, { 'x-forwarded-for': '10.1.2.3' })
     expect(res.status).toBe(200)
     expect(Object.keys(res.json).sort()).toEqual(['access_token', 'token_type', 'user'])
-    expect(stored(res.json.access_token)).toMatchObject({ teamId: ours, label: 'laptop', role: 'admin', scopes: ['keys.manage', 'vapor:deploy'], allowedProjects: ['proj-1'], allowedCidrs: ['10.0.0.0/8'], expiresAt })
+    expect(stored(res.json.access_token)).toMatchObject({ teamId: ours, label: 'laptop', role: 'admin', scopes: ['keys.manage', 'vapor:deploy'], allowedCidrs: ['10.0.0.0/8'], expiresAt })
+    // Signing in reaches the whole team, which a token kept to one project does not.
+    expect((await call(tokenFor(ours, { allowedProjects: ['proj-1'] }), 'POST', '/api/vapor/login', {})).status).toBe(403)
   })
 
   test('gives a token an expiry when the caller has none', async () => {

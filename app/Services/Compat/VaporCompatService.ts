@@ -8,11 +8,12 @@
  */
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import type { AuthContext } from '../../Support/team-permissions'
+import { listTeamsVisibleTo } from '../../Support/team-permissions'
 import { generateId, generateOpaqueToken, generateShortSha } from '../../Support/crypto'
 import { signCompatWebhookPayload } from './CompatHttp'
 import { PersistentCompatStore } from './CompatStore'
-import { canSeeTeam, teamsVisibleTo } from './CompatTeams'
-import { isLiveTeamToken, mintInheritedToken } from './CompatTokens'
+import { issueApiToken } from '../ApiTokenService'
+import { isLiveTeamToken } from './CompatTokens'
 import {
   createTeamRecord,
   deleteEnvironment,
@@ -284,7 +285,7 @@ export function vaporLogin(input: { email?: string, token?: string, name?: strin
       return { ok: false as const, status: 401, error: 'That API token is not valid for this team.' }
   }
   else {
-    const minted = mintInheritedToken(ctx, { label: input.name?.trim() || 'Laravel Vapor CLI', prefix: 'ihq_vapor', via: 'vapor.login' })
+    const minted = issueApiToken(ctx, { label: input.name?.trim() || 'Laravel Vapor CLI', role: ctx.role, prefix: 'ihq_vapor', via: 'vapor.login' })
     if (!minted.ok)
       return minted
     accessToken = minted.token
@@ -305,7 +306,7 @@ export function vaporLogin(input: { email?: string, token?: string, name?: strin
 }
 
 export function listVaporTeams(ctx: AuthContext) {
-  const teams = teamsVisibleTo(ctx)
+  const teams = listTeamsVisibleTo(ctx)
   if (teams.length === 0) {
     return [{
       id: ctx.teamId,
@@ -1034,6 +1035,10 @@ export function getVaporAuthenticatedUser(ctx: AuthContext) {
   }
 }
 
+function canSeeTeam(teamId: string, ctx: AuthContext): boolean {
+  return teamId === ctx.teamId || listTeamsVisibleTo(ctx).some(team => team.id === teamId)
+}
+
 export function switchVaporCurrentTeam(teamId: string, ctx: AuthContext) {
   if (!canSeeTeam(teamId, ctx))
     return null
@@ -1047,7 +1052,7 @@ export function createVaporTeam(name: string, ctx: AuthContext) {
   // second team called the same thing is created rather than refused.
   const team = createTeamRecord({
     name: clean,
-    createdBy: ctx.actorEmail,
+    createdBy: ctx.userId,
     ownerEmail: ctx.actorEmail,
   })
   return {

@@ -1156,6 +1156,7 @@ export function deleteCloudIpAllowlist(id: string, teamId: string): boolean {
 }
 
 /** A webhook as anyone but its creator sees it: `secretPrefix` tells secrets apart, and is all there is. */
+// eslint-disable-next-line pickier/no-unused-vars
 function publicWebhook({ secret: _secret, secretSealed: _sealed, ...webhook }: StoredCloudWebhook): CloudWebhookRecord {
   return webhook
 }
