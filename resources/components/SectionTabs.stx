@@ -1,11 +1,7 @@
 <script server>
 import { getBreadcrumbForPath, getSectionTabsForPath } from '../../resources/data/site'
 
-interface Props {
-  activePath?: string
-}
-
-const currentPath = typeof activePath !== 'undefined' && activePath ? activePath : '/dashboard'
+const currentPath = String($props.activePath || '/dashboard')
 const tabs = getSectionTabsForPath(currentPath)
 const crumb = getBreadcrumbForPath(currentPath)
 </script>
