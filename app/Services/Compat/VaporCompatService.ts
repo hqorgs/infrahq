@@ -6,11 +6,10 @@
  * networks, databases, DB users, backups, caches, balancers, DNS zones/records, TLS certs,
  * maintenance mode, metrics, and logs) directly onto InfraHQ's real persistent engines.
  */
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { AuthContext } from '../../Support/team-permissions'
 import { listTeamsVisibleTo } from '../../Support/team-permissions'
 import { generateId, generateOpaqueToken, generateShortSha } from '../../Support/crypto'
-import { signCompatWebhookPayload } from './CompatHttp'
 import { PersistentCompatStore } from './CompatStore'
 import { issueApiToken } from '../ApiTokenService'
 import type { CommandState } from '../ServerCommandService'
@@ -1118,8 +1117,8 @@ export function createVaporSignedStorageUrl(
   const key = `tmp/${uuid}`
   const expiresSec = Math.max(60, Math.min(3600, Number(input.expires || 300)))
   const expiresAt = Date.now() + expiresSec * 1000
-  const signingSecret = process.env.APP_KEY || 'infrahq-vapor-storage-key'
-  const sig = createHmac('sha256', signingSecret).update(`${uuid}:${bucket}:${key}:${expiresAt}`).digest('hex').slice(0, 32)
+  // Kept with the upload and compared there, so it only has to be impossible to guess.
+  const sig = randomBytes(24).toString('hex')
   signedStorageTokens.set(uuid, {
     uuid,
     teamId: ctx.teamId,
@@ -1672,7 +1671,6 @@ export function applyVaporManifestYaml(rawYaml: string, ctx: AuthContext) {
     project_name: project.name,
     separate_vendor: separateVendor,
     reconciled_environments: reconciledEnvs,
-    webhook_signature_sample: signCompatWebhookPayload(process.env.APP_KEY || 'vapor-secret', JSON.stringify({ event: 'vapor.manifest.applied', project_id: project.id })),
   }
 }
 

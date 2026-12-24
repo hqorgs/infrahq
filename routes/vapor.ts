@@ -1133,10 +1133,5 @@ route.post('/projects/{project}/environments/{environment}/queues/retry-failed',
   const g = guardCompat(request, 'deployments.create')
   if (g.denied)
     return g.denied
-  return compatJson({
-    project_id: readCompatParam(request, 'project'),
-    environment: readCompatParam(request, 'environment'),
-    retried: true,
-    retried_at: new Date().toISOString(),
-  })
+  return compatJson({ message: 'InfraHQ is not connected to the queues of this environment, so nothing was retried. Run `php artisan queue:retry all` in it instead.' }, 409)
 })
