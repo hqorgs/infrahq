@@ -178,17 +178,17 @@ describe('Laravel Cloud JSON:API 1.0 Compatibility Layer (/api/cloud)', () => {
     const cluster = createCloudDatabaseCluster({ name: 'cloud-pg-17', type: 'neon_serverless_postgres', storage: 50 }, CTX)
     expect(cluster.engine).toBe('postgres')
 
-    const sch = createCloudClusterSchema(cluster.id, 'analytics')
-    expect(listCloudClusterSchemas(cluster.id).some(s => s.name === 'analytics')).toBe(true)
-    expect(deleteCloudClusterSchema(cluster.id, sch.id)).toBe(true)
+    const sch = createCloudClusterSchema(cluster.id, 'analytics', CTX.teamId)!
+    expect(listCloudClusterSchemas(cluster.id, CTX.teamId)!.some(s => s.name === 'analytics')).toBe(true)
+    expect(deleteCloudClusterSchema(cluster.id, sch.id, CTX.teamId)).toBe(true)
 
-    const snap = createCloudClusterSnapshot(cluster.id, CTX)
+    const snap = createCloudClusterSnapshot(cluster.id, CTX)!
     expect(snap.status).toBe('verified')
-    expect(listCloudClusterSnapshots(cluster.id, CTX.teamId).length).toBeGreaterThanOrEqual(1)
+    expect(listCloudClusterSnapshots(cluster.id, CTX.teamId)!.length).toBeGreaterThanOrEqual(1)
 
-    const dbUser = createCloudClusterUser(cluster.id, 'readonly_bi', 'read_only')
+    const dbUser = createCloudClusterUser(cluster.id, 'readonly_bi', 'read_only', CTX.teamId)!
     expect(dbUser.password).toMatch(/^cdb_/)
-    expect(listCloudClusterUsers(cluster.id).length).toBe(1)
+    expect(listCloudClusterUsers(cluster.id, CTX.teamId)!.length).toBe(1)
 
     const cache = createCloudCache({ name: 'cloud-valkey', type: 'valkey', size: '512mb' }, CTX)
     expect(listCloudCaches(CTX.teamId).some(c => c.id === cache.id)).toBe(true)

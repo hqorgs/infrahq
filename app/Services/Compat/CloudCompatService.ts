@@ -16,7 +16,7 @@
  */
 import type { AuthContext } from '../../Support/team-permissions'
 import type { JsonApiResourceObject } from './CompatHttp'
-import { generateId, generateOpaqueToken, generateShortSha } from '../../Support/crypto'
+import { decryptString, encryptString, generateId, generateOpaqueToken, generateShortSha } from '../../Support/crypto'
 import { signCompatWebhookPayload } from './CompatHttp'
 import { PersistentCompatStore } from './CompatStore'
 import {
@@ -181,7 +181,10 @@ const cloudWsApps = new PersistentCompatStore<CloudWebsocketAppRecord>('cloud:ws
 const cloudDbSchemas = new PersistentCompatStore<Array<{ id: string, name: string, createdAt: string }>>('cloud:db_schemas')
 const cloudDbUsers = new PersistentCompatStore<Array<{ id: string, username: string, role: string, createdAt: string }>>('cloud:db_users')
 const cloudIpAllowlists = new PersistentCompatStore<CloudIpAllowlistRecord>('cloud:ip_allowlists')
-const cloudWebhooks = new PersistentCompatStore<CloudWebhookRecord & { secret?: string }>('cloud:webhooks')
+/** `secret` is how the signing secret was stored before it was sealed. */
+type StoredCloudWebhook = CloudWebhookRecord & { secretSealed?: string, secret?: string }
+
+const cloudWebhooks = new PersistentCompatStore<StoredCloudWebhook>('cloud:webhooks')
 const cloudEnvConfigMeta = new PersistentCompatStore<{
   phpVersion: string
   nodeVersion: string
@@ -275,12 +278,27 @@ export function resolveCloudApp(idOrSlug: string, teamId: string) {
   return listProjects(teamId).find(p => p.slug === idOrSlug || p.name.toLowerCase() === idOrSlug.toLowerCase()) || null
 }
 
+/** A name several applications use. Acting on whichever came first would touch the wrong one. */
+export class AmbiguousCloudEnvironmentError extends Error {
+  readonly status = 409
+
+  constructor(name: string, ids: string[]) {
+    super(`"${name}" is the name of ${ids.length} environments. Use one of their ids: ${ids.join(', ')}.`)
+  }
+}
+
+/**
+ * An environment by id, or by name when only one has it.
+ * @throws {AmbiguousCloudEnvironmentError} when several applications have an environment of that name.
+ */
 export function resolveCloudEnv(envIdOrName: string, teamId: string, appId?: string) {
   const direct = getEnvironment(envIdOrName, teamId)
   if (direct && (!appId || direct.projectId === appId))
     return direct
-  const list = listEnvironments(teamId, appId)
-  return list.find(e => e.id === envIdOrName || e.name === envIdOrName) || null
+  const named = listEnvironments(teamId, appId).filter(e => e.name === envIdOrName)
+  if (named.length > 1)
+    throw new AmbiguousCloudEnvironmentError(envIdOrName, named.map(e => e.id))
+  return named[0] ?? null
 }
 
 export function toCloudAppResource(project: ReturnType<typeof listProjects>[number], baseHost: string, teamId: string): JsonApiResourceObject {
@@ -907,48 +925,68 @@ export function createCloudDatabaseCluster(
   }, ctx)
 }
 
-export function listCloudClusterSchemas(clusterId: string) {
-  return cloudDbSchemas.get(clusterId) || [{ id: `sch-${clusterId}-main`, name: 'main', createdAt: new Date().toISOString() }]
+/** A database cluster of this team, by id or name. */
+function teamCluster(clusterIdOrName: string, teamId: string) {
+  return listManagedDatabases(teamId).find(d => d.id === clusterIdOrName || d.name === clusterIdOrName)
 }
 
-export function createCloudClusterSchema(clusterId: string, name: string) {
-  const cur = listCloudClusterSchemas(clusterId)
+const schemasOf = (clusterId: string) => cloudDbSchemas.get(clusterId) || [{ id: `sch-${clusterId}-main`, name: 'main', createdAt: new Date().toISOString() }]
+
+export function listCloudClusterSchemas(clusterId: string, teamId: string) {
+  const cluster = teamCluster(clusterId, teamId)
+  return cluster ? schemasOf(cluster.id) : null
+}
+
+export function createCloudClusterSchema(clusterId: string, name: string, teamId: string) {
+  const cluster = teamCluster(clusterId, teamId)
+  if (!cluster)
+    return null
   const next = { id: generateId('sch'), name: name.trim() || 'app', createdAt: new Date().toISOString() }
-  cloudDbSchemas.set(clusterId, [...cur, next])
+  cloudDbSchemas.set(cluster.id, [...schemasOf(cluster.id), next])
   return next
 }
 
-export function deleteCloudClusterSchema(clusterId: string, schemaIdOrName: string): boolean {
-  const cur = listCloudClusterSchemas(clusterId)
+export function deleteCloudClusterSchema(clusterId: string, schemaIdOrName: string, teamId: string): boolean {
+  const cluster = teamCluster(clusterId, teamId)
+  if (!cluster)
+    return false
+  const cur = schemasOf(cluster.id)
   const next = cur.filter(s => s.id !== schemaIdOrName && s.name !== schemaIdOrName)
   if (next.length === cur.length)
     return false
-  cloudDbSchemas.set(clusterId, next)
+  cloudDbSchemas.set(cluster.id, next)
   return true
 }
 
 export function listCloudClusterSnapshots(clusterId: string, teamId: string) {
-  return listBackupSnapshots(teamId).filter(b => b.targetId === clusterId)
+  const cluster = teamCluster(clusterId, teamId)
+  return cluster ? listBackupSnapshots(teamId).filter(b => b.targetId === cluster.id) : null
 }
 
 export function createCloudClusterSnapshot(clusterId: string, ctx: AuthContext) {
+  const cluster = teamCluster(clusterId, ctx.teamId)
+  if (!cluster)
+    return null
   return runEncryptedBackup({
     targetType: 'database',
-    targetId: clusterId,
-    targetName: clusterId,
+    targetId: cluster.id,
+    targetName: cluster.name,
     destination: 'r2',
     verifyRestore: true,
   }, ctx)
 }
 
-export function listCloudClusterUsers(clusterId: string) {
-  return cloudDbUsers.get(clusterId) || []
+export function listCloudClusterUsers(clusterId: string, teamId: string) {
+  const cluster = teamCluster(clusterId, teamId)
+  return cluster ? cloudDbUsers.get(cluster.id) || [] : null
 }
 
-export function createCloudClusterUser(clusterId: string, username: string, role = 'read_write') {
-  const cur = listCloudClusterUsers(clusterId)
+export function createCloudClusterUser(clusterId: string, username: string, role: string, teamId: string) {
+  const cluster = teamCluster(clusterId, teamId)
+  if (!cluster)
+    return null
   const next = { id: generateId('cdu'), username: username.trim() || 'cloud_app', role, createdAt: new Date().toISOString() }
-  cloudDbUsers.set(clusterId, [...cur, next])
+  cloudDbUsers.set(cluster.id, [...(cloudDbUsers.get(cluster.id) || []), next])
   return { ...next, password: generateOpaqueToken('cdb') }
 }
 
@@ -1117,14 +1155,29 @@ export function deleteCloudIpAllowlist(id: string, teamId: string): boolean {
   return true
 }
 
-export function listCloudWebhooks(teamId: string) {
-  return [...cloudWebhooks.values()].filter(w => w.teamId === teamId)
+/** A webhook as anyone but its creator sees it: `secretPrefix` tells secrets apart, and is all there is. */
+function publicWebhook({ secret: _secret, secretSealed: _sealed, ...webhook }: StoredCloudWebhook): CloudWebhookRecord {
+  return webhook
+}
+
+/** A webhook's signing secret, sealing one that was stored in the clear on the way. */
+function webhookSecret(webhook: StoredCloudWebhook): string | null {
+  if (webhook.secretSealed)
+    return decryptString(webhook.secretSealed)
+  if (!webhook.secret)
+    return null
+  cloudWebhooks.set(webhook.id, { ...publicWebhook(webhook), secretSealed: encryptString(webhook.secret) })
+  return webhook.secret
+}
+
+export function listCloudWebhooks(teamId: string): CloudWebhookRecord[] {
+  return cloudWebhooks.values().filter(w => w.teamId === teamId).map(publicWebhook)
 }
 
 export function createCloudWebhook(url: string, events: string[], ctx: AuthContext) {
   const id = generateId('cwh')
   const secret = generateOpaqueToken('whsec')
-  const rec: CloudWebhookRecord & { secret?: string } = {
+  const rec: CloudWebhookRecord = {
     id,
     teamId: ctx.teamId,
     url: url.trim(),
@@ -1132,10 +1185,10 @@ export function createCloudWebhook(url: string, events: string[], ctx: AuthConte
     secretPrefix: secret.slice(0, 12),
     active: true,
     createdAt: new Date().toISOString(),
-    secret,
   }
-  cloudWebhooks.set(id, rec)
+  cloudWebhooks.set(id, { ...rec, secretSealed: encryptString(secret) })
   recordAuditLog({ teamId: ctx.teamId, actor: ctx.actorEmail, role: ctx.role, action: 'cloud.webhook_created', targetType: 'webhook', targetId: id, metadata: { url: rec.url } })
+  // The only time the secret is shown.
   return { ...rec, secret }
 }
 
@@ -1147,8 +1200,11 @@ export function dispatchCloudSignedWebhook(teamId: string, event: string, data: 
   const deliveries: Array<{ id: string, webhookId: string, event: string, signature: string, status: 'dispatched' | 'signed-local', dispatchedAt: string }> = []
   const now = new Date().toISOString()
   for (const h of hooks) {
+    const secret = webhookSecret(h)
+    if (!secret)
+      continue
     const raw = JSON.stringify({ event, data, timestamp: now })
-    const signature = signCompatWebhookPayload(h.secret || h.secretPrefix, raw)
+    const signature = signCompatWebhookPayload(secret, raw)
     const entry = {
       id: generateId('cwd'),
       webhookId: h.id,

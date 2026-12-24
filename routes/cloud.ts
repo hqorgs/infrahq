@@ -6,7 +6,7 @@
  *   export LARAVEL_CLOUD_API_URL="https://infrahq.org/api/cloud"
  *   export LARAVEL_CLOUD_API_TOKEN="<your-infrahq-api-token>"
  */
-import { route } from '@stacksjs/router'
+import { route as router } from '@stacksjs/router'
 import type { JsonApiResourceObject } from '../app/Services/Compat/CompatHttp'
 import {
   applySortAndFilter,
@@ -26,6 +26,7 @@ import {
   withCompatIdempotency,
 } from '../app/Services/Compat/CompatHttp'
 import {
+  AmbiguousCloudEnvironmentError,
   buildCloudOpenApiSpec,
   cancelCloudDeployment,
   clearCloudEnvironmentCache,
@@ -107,6 +108,29 @@ import {
   verifyCloudDomain,
 } from '../app/Services/Compat/CloudCompatService'
 import { getDeployment, listDeployments, listEnvironments, listManagedDatabases, listProjects } from '../app/Support/state-store'
+
+/** Answers an environment name that several applications share as the conflict it is. */
+function answering(handler: (request: any) => any) {
+  return async (request: any) => {
+    try {
+      return await handler(request)
+    }
+    catch (error) {
+      if (error instanceof AmbiguousCloudEnvironmentError)
+        return jsonApiError(error.status, 'Conflict', error.message)
+      throw error
+    }
+  }
+}
+
+type Handler = (request: any) => any
+const route = {
+  get: (path: string, handler: Handler) => router.get(path, answering(handler)),
+  post: (path: string, handler: Handler) => router.post(path, answering(handler)),
+  put: (path: string, handler: Handler) => router.put(path, answering(handler)),
+  patch: (path: string, handler: Handler) => router.patch(path, answering(handler)),
+  delete: (path: string, handler: Handler) => router.delete(path, answering(handler)),
+}
 
 // --- Discovery & OpenAPI 3.1 Spec ---
 route.get('/', (request: any) => {
@@ -698,7 +722,9 @@ route.get('/databases/clusters/{cluster}/databases', (request: any) => {
   const g = guardCompat(request, 'inventory.view', 'cloud')
   if (g.denied)
     return g.denied
-  const list = listCloudClusterSchemas(readCompatParam(request, 'cluster'))
+  const list = listCloudClusterSchemas(readCompatParam(request, 'cluster'), g.ctx.teamId)
+  if (!list)
+    return jsonApiError(404, 'Not Found', 'Database cluster not found.')
   return jsonApiResponse({ data: list.map(s => ({ id: s.id, type: 'databases', attributes: s })) })
 })
 
@@ -708,7 +734,9 @@ route.post('/databases/clusters/{cluster}/databases', (request: any) => {
     return g.denied
   const body = readCompatBody(request)
   const attrs = body.data?.attributes || body
-  const s = createCloudClusterSchema(readCompatParam(request, 'cluster'), String(attrs.name || 'app'))
+  const s = createCloudClusterSchema(readCompatParam(request, 'cluster'), String(attrs.name || 'app'), g.ctx.teamId)
+  if (!s)
+    return jsonApiError(404, 'Not Found', 'Database cluster not found.')
   return jsonApiResponse({ data: { id: s.id, type: 'databases', attributes: s } }, 201)
 })
 
@@ -716,7 +744,7 @@ route.delete('/databases/clusters/{cluster}/databases/{database}', (request: any
   const g = guardCompat(request, 'databases.manage', 'cloud')
   if (g.denied)
     return g.denied
-  const ok = deleteCloudClusterSchema(readCompatParam(request, 'cluster'), readCompatParam(request, 'database'))
+  const ok = deleteCloudClusterSchema(readCompatParam(request, 'cluster'), readCompatParam(request, 'database'), g.ctx.teamId)
   return ok ? jsonApiResponse({ data: null, meta: { deleted: true } }) : jsonApiError(404, 'Not Found', 'Schema not found.')
 })
 
@@ -725,6 +753,8 @@ route.get('/databases/clusters/{cluster}/snapshots', (request: any) => {
   if (g.denied)
     return g.denied
   const snaps = listCloudClusterSnapshots(readCompatParam(request, 'cluster'), g.ctx.teamId)
+  if (!snaps)
+    return jsonApiError(404, 'Not Found', 'Database cluster not found.')
   return jsonApiResponse({ data: snaps.map(s => ({ id: s.id, type: 'database-snapshots', attributes: s })) })
 })
 
@@ -733,6 +763,8 @@ route.post('/databases/clusters/{cluster}/snapshots', (request: any) => {
   if (g.denied)
     return g.denied
   const snap = createCloudClusterSnapshot(readCompatParam(request, 'cluster'), g.ctx)
+  if (!snap)
+    return jsonApiError(404, 'Not Found', 'Database cluster not found.')
   return jsonApiResponse({ data: { id: snap.id, type: 'database-snapshots', attributes: snap } }, 201)
 })
 
@@ -740,6 +772,9 @@ route.post('/databases/clusters/{cluster}/snapshots/{snapshot}/restore', (reques
   const g = guardCompat(request, 'backups.manage', 'cloud')
   if (g.denied)
     return g.denied
+  const snapshots = listCloudClusterSnapshots(readCompatParam(request, 'cluster'), g.ctx.teamId)
+  if (!snapshots?.some(s => s.id === readCompatParam(request, 'snapshot')))
+    return jsonApiError(404, 'Not Found', 'Snapshot not found.')
   return jsonApiResponse({
     data: {
       id: readCompatParam(request, 'snapshot'),
@@ -757,7 +792,9 @@ route.get('/databases/clusters/{cluster}/users', (request: any) => {
   const g = guardCompat(request, 'inventory.view', 'cloud')
   if (g.denied)
     return g.denied
-  const list = listCloudClusterUsers(readCompatParam(request, 'cluster'))
+  const list = listCloudClusterUsers(readCompatParam(request, 'cluster'), g.ctx.teamId)
+  if (!list)
+    return jsonApiError(404, 'Not Found', 'Database cluster not found.')
   return jsonApiResponse({ data: list.map(u => ({ id: u.id, type: 'database-users', attributes: u })) })
 })
 
@@ -767,7 +804,9 @@ route.post('/databases/clusters/{cluster}/users', (request: any) => {
     return g.denied
   const body = readCompatBody(request)
   const attrs = body.data?.attributes || body
-  const u = createCloudClusterUser(readCompatParam(request, 'cluster'), String(attrs.username || attrs.name || 'cloud_app'), String(attrs.role || 'read_write'))
+  const u = createCloudClusterUser(readCompatParam(request, 'cluster'), String(attrs.username || attrs.name || 'cloud_app'), String(attrs.role || 'read_write'), g.ctx.teamId)
+  if (!u)
+    return jsonApiError(404, 'Not Found', 'Database cluster not found.')
   return jsonApiResponse({ data: { id: u.id, type: 'database-users', attributes: u } }, 201)
 })
 
