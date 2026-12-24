@@ -566,7 +566,7 @@ route.post('/tunnels', (request: any) => {
     slug: body.slug ? String(body.slug) : undefined,
     requireSso: body.requireSso !== false,
   }, g.ctx)
-  return response.json({ ok: true, data: tunnel }, 201)
+  return response.json({ ok: true, simulated: true, note: 'The address is reserved. InfraHQ does not run a tunnel server yet, so nothing answers there.', data: tunnel }, 201)
 })
 
 route.post('/tunnels/{id}/capture', (request: any) => {
@@ -627,6 +627,7 @@ route.post('/gpu', (request: any) => {
     return response.json({ ok: false, error: 'GPU node name is required' }, 400)
   return response.json({
     ok: true,
+    simulated: true,
     data: provisionGpuInferenceNode({
       provider: body.provider || 'hetzner',
       name: String(body.name),
