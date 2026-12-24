@@ -36,12 +36,19 @@ export interface NativeDeploymentItem {
   commitMessage: string
   author: string
   status: string
+  /** Recorded without a connected server: nothing was deployed. */
+  simulated?: boolean
   immutableUrl: string
   previewUrl?: string
   canaryPct: number
   durationMs: number
   buildLogs: string[]
   createdAt: string
+}
+
+/** What a list says about a deployment. One that reached no server is never "live". */
+export function shownStatus(deployment: Pick<NativeDeploymentItem, 'status' | 'simulated'>): string {
+  return deployment.simulated ? 'simulated' : deployment.status
 }
 
 export interface NativeServerItem {
@@ -422,7 +429,7 @@ export function buildFleetDigestMarkdown(input: {
 export function buildDeploysDigestMarkdown(workspaceName: string, deploys: NativeDeploymentItem[]): string {
   return [
     `# InfraHQ Deployments Digest (${workspaceName})`,
-    ...deploys.slice(0, 10).map(d => `- [${d.status.toUpperCase()}] ${d.branch} @ ${d.commitSha} - ${d.commitMessage} (${d.durationMs}ms)`),
+    ...deploys.slice(0, 10).map(d => `- [${shownStatus(d).toUpperCase()}] ${d.branch} @ ${d.commitSha} - ${d.commitMessage} (${d.durationMs}ms)`),
   ].join('\n')
 }
 

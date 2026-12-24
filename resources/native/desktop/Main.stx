@@ -19,6 +19,7 @@ import {
   launchSafeTerminal,
   loadWorkspaceProfiles,
   quickDeploy,
+  shownStatus,
   readEventText,
   rollBackTo,
   saveWorkspaceProfiles,
@@ -703,7 +704,7 @@ onMount(() => {
         <View class="flex-col gap-[6px] p-[12px]">
           <Pressable :for="d in deployments()" :key="d.id" @click="selectedDeployId.set(d.id)" class="flex-col gap-[3px] p-[10px] border rounded-[9px]" :style="selectedDeploy()?.id === d.id ? theme().selected : theme().card">
             <Text class="font-semibold text-[12px]" :style="theme().text" :numberOfLines="1" :text="d.commitMessage" />
-            <Text class="text-[11px]" :style="theme().secondary" :text="d.commitSha + ' · ' + d.branch + ' · ' + d.status" />
+            <Text class="text-[11px]" :style="theme().secondary" :text="d.commitSha + ' · ' + d.branch + ' · ' + shownStatus(d)" />
           </Pressable>
         </View>
       </ScrollView>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { findQuickDeployProject, quickDeploy, rollBackTo } from '../../resources/native/infra-client'
+import { findQuickDeployProject, quickDeploy, rollBackTo, shownStatus } from '../../resources/native/infra-client'
 
 const profile = { url: 'https://infra.example.com', token: 'ihq_live_x', readKey: '' }
 const shop = { id: 'p1', name: 'Shop' }
@@ -33,5 +33,12 @@ describe('deploying from a phone or the menu bar', () => {
     expect((await quickDeploy(profile, shop, 'x', answers({ ok: true, deployment: { id: 'd1', simulated: true } }).fetchImpl)).message).toContain('Recorded only')
     expect((await rollBackTo(profile, { id: 'd1', commitSha: 'abc1234' }, 'x', answers({ message: 'Not found' }, 404).fetchImpl))).toEqual({ ok: false, message: 'Not found' })
     expect(await rollBackTo(profile, { id: 'd1', commitSha: 'abc1234' }, 'x', offline)).toMatchObject({ ok: false, message: expect.stringContaining('did not answer') })
+  })
+})
+
+describe('a deployment in a list', () => {
+  it('is never called live when it reached no server', () => {
+    expect(shownStatus({ status: 'live', simulated: true })).toBe('simulated')
+    expect(shownStatus({ status: 'live' })).toBe('live')
   })
 })
