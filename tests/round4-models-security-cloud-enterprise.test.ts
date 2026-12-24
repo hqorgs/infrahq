@@ -34,12 +34,12 @@ import {
   clusterLogPatterns,
   diffEnvironmentsSideBySide,
   evaluatePolicyAdmission,
-  executeGuardedStudioQuery,
   meterAndGuardAiGateway,
   planExternalSecretsSync,
   signMaintenanceBypassCookie,
   verifyMaintenanceBypassCookie,
 } from '../app/Services/DevDatabaseAndAiService'
+import { executeGuardedStudioQuery } from '../app/Services/DatabaseStudioService'
 import {
   auditSbomLicenses,
   auditSshSessionRecording,
@@ -211,7 +211,8 @@ describe('Round 4 Model Migrations, Security Middleware, Disk Bugs, Cloud Runtim
     const blocked = executeGuardedStudioQuery({ sql: 'DROP TABLE projects' }, ownerCtx)
     expect(blocked.ok).toBe(false)
     const okQ = executeGuardedStudioQuery({ sql: 'SELECT id, email, password_hash FROM app_users' }, ownerCtx)
-    expect(okQ.ok).toBe(true)
+    expect(okQ.ok).toBe(false)
+    expect(executeGuardedStudioQuery({ sql: 'SELECT id, name FROM projects' }, ownerCtx).ok).toBe(true)
 
     const slow = analyzeSlowQueriesAndIndexes([{ sql: 'SELECT * FROM deployments WHERE project_id = ? AND status = ?', avgMs: 8, calls: 120 }])
     expect(slow[0]!.suspectedNPlusOne).toBe(true)

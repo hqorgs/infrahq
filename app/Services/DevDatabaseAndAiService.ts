@@ -3,63 +3,9 @@
  * PR Cost Bot, Drain3 AI Log Clustering, AI FinOps Gateway, Maintenance Windows,
  * Policy-as-Code Admission Engine & External Secrets Sync (`#446`-`#455`).
  */
-import type { AuthContext } from '../Support/team-permissions'
 import { createHmac, timingSafeEqual } from 'node:crypto'
-import { getStateDb, listEdgeRules, listEnvironments, listEnvSecrets, recordAuditLog } from '../Support/state-store'
+import { listEdgeRules, listEnvironments, listEnvSecrets } from '../Support/state-store'
 import { lintMigrationSafety } from './MigrationAndSecurityGateService'
-
-// ---------------------------------------------------------------------------
-// #446 Guarded Read-Only Database Studio & SQL Query Runner
-// ---------------------------------------------------------------------------
-const FORBIDDEN_SQL = /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|TRUNCATE|ATTACH|DETACH|PRAGMA|VACUUM|REINDEX|GRANT|REVOKE)\b/i
-const PII_COLUMNS = /(password|secret|token|hash|encrypted|totp|ssn|credit_card)/i
-
-export function executeGuardedStudioQuery(input: {
-  sql: string
-  maxRows?: number
-}, ctx: AuthContext): { ok: true, columns: string[], rows: Record<string, unknown>[], truncated: boolean, elapsedMs: number } | { ok: false, error: string } {
-  const raw = input.sql.trim().replace(/;+\s*$/, '')
-  if (!raw)
-    return { ok: false, error: 'SQL query is required' }
-  if (!/^(?:SELECT|EXPLAIN\s+QUERY\s+PLAN\s+SELECT)\b/i.test(raw))
-    return { ok: false, error: 'Database Studio only permits read-only SELECT or EXPLAIN QUERY PLAN SELECT statements' }
-  if (raw.includes(';') || FORBIDDEN_SQL.test(raw))
-    return { ok: false, error: 'Write, DDL, multi-statement, or PRAGMA queries are blocked in Database Studio' }
-
-  const maxRows = Math.min(200, Math.max(1, input.maxRows ?? 50))
-  const limitedSql = /\bLIMIT\s+\d+/i.test(raw) ? raw : `${raw} LIMIT ${maxRows + 1}`
-
-  const t0 = Date.now()
-  try {
-    const db = getStateDb()
-    const rawRows = db.query(limitedSql).all() as Record<string, unknown>[]
-    const truncated = rawRows.length > maxRows
-    const sliced = rawRows.slice(0, maxRows)
-    const columns = sliced.length > 0 ? Object.keys(sliced[0]!) : []
-    const maskedRows = sliced.map((row) => {
-      const next: Record<string, unknown> = {}
-      for (const [k, v] of Object.entries(row)) {
-        next[k] = PII_COLUMNS.test(k) && v !== null && v !== undefined ? '<masked>' : v
-      }
-      return next
-    })
-
-    recordAuditLog({
-      teamId: ctx.teamId,
-      actor: ctx.actorEmail,
-      role: ctx.role,
-      action: 'database.studio.query',
-      targetType: 'database',
-      targetId: 'infrahq-state',
-      metadata: { rowsReturned: maskedRows.length, elapsedMs: Date.now() - t0 },
-    })
-
-    return { ok: true, columns, rows: maskedRows, truncated, elapsedMs: Date.now() - t0 }
-  }
-  catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : 'Query execution failed' }
-  }
-}
 
 // ---------------------------------------------------------------------------
 // #447 Slow Query & N+1 Index Advisor
@@ -116,7 +62,7 @@ export function diffEnvironmentsSideBySide(input: {
     onlyInLeftEnvKeys: [...leftKeys].filter(k => !rightKeys.has(k)).sort(),
     onlyInRightEnvKeys: [...rightKeys].filter(k => !leftKeys.has(k)).sort(),
     sharedEnvKeys: [...leftKeys].filter(k => rightKeys.has(k)).sort(),
-    edgeRulesCount: listEdgeRules(input.teamId, input.projectId).length,
+    edgeRulesCount: listEdgeRules(input.projectId, input.teamId).length,
   }
 }
 

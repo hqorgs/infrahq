@@ -33,10 +33,10 @@ import {
   clusterLogPatterns,
   diffEnvironmentsSideBySide,
   evaluatePolicyAdmission,
-  executeGuardedStudioQuery,
   meterAndGuardAiGateway,
   planExternalSecretsSync,
 } from '../app/Services/DevDatabaseAndAiService'
+import { executeGuardedStudioQuery } from '../app/Services/DatabaseStudioService'
 import {
   auditSbomLicenses,
   buildChatOpsApprovalPayload,
@@ -251,13 +251,13 @@ route.get('/v8/artifacts/{hash}', (request: any) => {
 // Database Studio, Environment Diff, AI Gateway, Policy-as-Code, OSCAL & Marketplace
 // ---------------------------------------------------------------------------
 route.post('/api/database/studio/query', (request: any) => {
-  const auth = authorizeRequest(request, 'inventory.view')
+  const auth = authorizeRequest(request, 'databases.manage')
   if (!auth.ok)
     return jsonRes({ error: auth.error }, auth.status)
   const b = getBody(request)
   const out = executeGuardedStudioQuery({ sql: String(b.sql || ''), maxRows: Number(b.maxRows || 50) }, auth.ctx)
   return jsonRes(out, out.ok ? 200 : 400)
-}).skipCsrf()
+})
 
 route.post('/api/database/slow-query-advisor', (request: any) => {
   const auth = authorizeRequest(request, 'inventory.view')

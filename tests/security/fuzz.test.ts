@@ -14,7 +14,7 @@
 import { describe, expect, test } from 'bun:test'
 import crypto from 'node:crypto'
 import { guardJsonBody } from '../../app/Middleware/PlatformSecurityMiddleware'
-import { executeGuardedStudioQuery } from '../../app/Services/DevDatabaseAndAiService'
+import { executeGuardedStudioQuery } from '../../app/Services/DatabaseStudioService'
 import { computeCronNextRuns, isIpAllowedByCidrList } from '../../app/Services/EnterpriseAndEcosystemService'
 import { decryptSecretJson, encryptSecretJson, validateSafeExternalHttpsUrl } from '../../app/Support/crypto'
 import type { AuthContext } from '../../app/Support/team-permissions'

@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { secureJsonResponse } from '../app/Middleware/PlatformSecurityMiddleware'
-import { executeGuardedStudioQuery } from '../app/Services/DevDatabaseAndAiService'
+import { executeGuardedStudioQuery } from '../app/Services/DatabaseStudioService'
 import {
   buildUnifiedWarRoomTimeline,
   computeDoraMetrics,
