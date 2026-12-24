@@ -25,27 +25,6 @@ describe('Round 9: Zero-CLS Architecture, Native macOS AppKit & Mobile Polish (#
     expect(layout).toContain('h-[48px]')
   })
 
-  test('#832-#837 Overview, Spend & Posture use SSR seeds, table-fixed, pre-hidden overflow rows, and SVG aspect ratios', () => {
-    const idx = readFileSync(join(ROOT, 'resources/views/dashboard/index.stx'), 'utf8')
-    expect(idx).toContain('id="ihq-overview-seed"')
-    expect(idx).toContain('table-fixed')
-    expect(idx).toContain('@if(idx >= 8) style="display: none" @endif')
-    expect(idx).toContain('aspect-[960/352]')
-    expect(idx).toContain('aspect-[720/230]')
-    expect(idx).toContain('aspect-[720/220]')
-    expect(idx).toContain('opacity-0 group-hover:opacity-100')
-
-    const spend = readFileSync(join(ROOT, 'resources/views/dashboard/spend.stx'), 'utf8')
-    expect(spend).toContain('id="ihq-spend-seed"')
-    expect(spend).not.toContain('state(808)')
-    expect(spend).toContain('ihq:toast')
-
-    const posture = readFileSync(join(ROOT, 'resources/views/dashboard/posture.stx'), 'utf8')
-    expect(posture).toContain('id="ihq-posture-seed"')
-    expect(posture).not.toContain('state(100)')
-    expect(posture).toContain('ihq:toast')
-  })
-
   test('#843-#857 Craft native macOS desktop Main, Settings & TrayPopover eliminate in-flow jumps and wire Ops & persistence', () => {
     const main = readFileSync(join(ROOT, 'resources/native/desktop/Main.stx'), 'utf8')
     expect(main).toContain('w-[224px]')

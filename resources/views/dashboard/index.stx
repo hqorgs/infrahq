@@ -46,13 +46,15 @@ const uniqueRegionsCount = new Set(rows.map(r => r.region)).size
 const totalCount = Math.max(1, snap.totals.resources)
 const awsPct = Math.round((snap.byProvider.aws.resources / totalCount) * 100)
 const gcpPct = Math.round((snap.byProvider.gcp.resources / totalCount) * 100)
-const hetznerPct = Math.max(0, 100 - awsPct - gcpPct)
+const hetznerPct = snap.totals.resources ? Math.max(0, 100 - awsPct - gcpPct) : 0
 const runningPct = ((snap.totals.running / totalCount) * 100).toFixed(1)
 const budgetCapUsd = Math.max(1, Number(budget.monthlyBudgetUsd || 1000))
 const budgetPct = Math.min(100, Math.round((snap.totals.projectedSpendCents / 100 / budgetCapUsd) * 100))
-const postureSegments = Math.max(1, Math.min(5, Math.round(snap.totals.postureScore / 20)))
+const postureSegments = snap.source === 'empty' ? 0 : Math.max(1, Math.min(5, Math.round(snap.totals.postureScore / 20)))
+// With nothing connected there is nothing to score, chart or rank.
+const hasFleet = snap.source !== 'empty'
 const overviewSeedJson = JSON.stringify({
-  resources: snap.resources.map(r => ({
+  resources: rows.map(r => ({
     id: r.id,
     name: r.name,
     provider: r.provider,
@@ -61,6 +63,8 @@ const overviewSeedJson = JSON.stringify({
     region: r.region,
     city: r.city,
     ipv4: r.ipv4,
+    connectCmd: r.sshCommand ? r.connectCmd : '',
+    monthlyLabel: r.monthlyLabel,
     instanceType: r.instanceType,
     diskGb: r.diskGb,
     vcpus: r.vcpus,
@@ -103,38 +107,30 @@ async function runDrawerLifecycle(action: 'snapshot' | 'reboot' | 'poweroff' | '
   const node = inspectedNode()
   if (!node || drawerActionBusy())
     return
-  if (action === 'delete' && deleteConfirmText().trim() !== node.name) {
-    drawerActionMsg.set(`Type "${node.name}" to confirm deletion.`)
-    return
+  const questions: Record<string, string> = {
+    reboot: `Restart ${node.name}? Its connections drop while it restarts.`,
+    poweroff: `Turn ${node.name} off? Whatever runs on it stops until you turn it on again.`,
   }
+  if (questions[action] && !await stxConfirm(questions[action]))
+    return
   drawerActionBusy.set(true)
   drawerActionMsg.set('')
-  try {
-    const res = await apiFetch(`/api/resources/${encodeURIComponent(node.id)}/action`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action, confirmName: action === 'delete' ? deleteConfirmText().trim() : undefined }),
-    })
-    const body = await res.json()
-    if (!res.ok || !body.ok) {
-      drawerActionMsg.set(body.error || `Action ${action} failed`)
-      return
-    }
-    const msg = body.receipt?.detail || `${action} ${body.receipt?.status || 'queued'} for ${node.name}`
-    drawerActionMsg.set(msg)
-    try {
-      (globalThis as any).window?.dispatchEvent?.(new CustomEvent('ihq:toast', { detail: { text: msg } }))
-    }
-    catch {}
-    if (action === 'delete') {
-      resources.set(resources().filter(r => r.id !== node.id))
-      showDeleteConfirm.set(false)
-      deleteConfirmText.set('')
-      inspectedId.set('')
-    }
+  const res = await apiAction(`/api/resources/${encodeURIComponent(node.id)}/action`, {
+    body: { action, confirmName: action === 'delete' ? deleteConfirmText().trim() : undefined },
+  })
+  drawerActionBusy.set(false)
+  if (!res.ok) {
+    drawerActionMsg.set(res.error)
+    return
   }
-  finally {
-    drawerActionBusy.set(false)
+  const done = res.body.receipt?.detail || `${node.name}: ${action} ${res.body.receipt?.status || 'queued'}`
+  drawerActionMsg.set(done)
+  showToast(done)
+  if (action === 'delete') {
+    resources.set(resources().filter(r => r.id !== node.id))
+    showDeleteConfirm.set(false)
+    deleteConfirmText.set('')
+    inspectedId.set('')
   }
 }
 
@@ -217,7 +213,23 @@ const filteredClientResources = derived(() => {
   })
 })
 
+const providerLabels: Record<string, string> = { aws: 'AWS', gcp: 'GCP', hetzner: 'Hetzner' }
+const providerDots: Record<string, string> = { aws: 'bg-amber-500', gcp: 'bg-blue-500', hetzner: 'bg-red-500' }
+const providerColors: Record<string, string> = { aws: '#f59e0b', gcp: '#3b82f6', hetzner: '#ef4444' }
+const showsCpu = (r: any) => r.kind === 'compute' && r.status === 'running' && (r.cpuHistory || []).length > 0
+
+/** The points of the small CPU line, in a 108 by 28 box. */
+function sparkPoints(values: number[]): string {
+  const max = Math.max(100, ...values)
+  return values.map((v, i) => `${((i / Math.max(1, values.length - 1)) * 102 + 3).toFixed(1)},${(25 - (v / max) * 22).toFixed(1)}`).join(' ')
+}
+
+/** What a screen reader hears for a column that can be sorted. */
+const sortState = (col: string) => sortBy() !== col ? 'none' : sortDir() === 'asc' ? 'ascending' : 'descending'
+const sortMark = (col: string) => sortBy() !== col ? '' : sortDir() === 'asc' ? ' ↑' : ' ↓'
+
 const visibleLimit = derived(() => (showAllRows() || hasActiveFilter() ? 9999 : 8))
+const shownResources = derived(() => filteredClientResources().slice(0, visibleLimit()))
 
 function exportFilteredCsv() {
   const list = filteredClientResources()
@@ -302,7 +314,10 @@ useEventListener('keydown', (e: KeyboardEvent) => {
     return
   if (e.metaKey || e.ctrlKey || e.altKey)
     return
-  const list = filteredClientResources().slice(0, visibleLimit())
+  const list = shownResources()
+  // Enter on a button or link belongs to that button or link.
+  if (e.key === 'Enter' && target && ['BUTTON', 'A'].includes(target.tagName))
+    return
   if (e.key === 'j' && list.length) {
     e.preventDefault()
     focusedRowIndex.set((focusedRowIndex() + 1) % list.length)
@@ -315,10 +330,10 @@ useEventListener('keydown', (e: KeyboardEvent) => {
     e.preventDefault()
     inspectedId.set(list[focusedRowIndex()].id)
   }
-  else if (e.key === 'c' && focusedRowIndex() >= 0 && list[focusedRowIndex()]?.sshCommand) {
+  else if (e.key === 'c' && focusedRowIndex() >= 0 && list[focusedRowIndex()]?.connectCmd) {
     e.preventDefault()
     const node = list[focusedRowIndex()]
-    void copyConnectCommand(node.sshCommand, node.id)
+    void copyConnectCommand(node.connectCmd, node.id)
   }
   else if (e.key === 'Escape' && inspectedId()) {
     inspectedId.set('')
@@ -362,14 +377,11 @@ async function copyConnectCommand(cmd: string, id: string, ev?: MouseEvent) {
 
 async function actOnAlert(id: string, action: 'ack' | 'resolve') {
   alertBusyId.set(id)
-  try {
-    const res = await apiFetch(`/api/alerts/${encodeURIComponent(id)}/${action}`, { method: 'POST' })
-    if (res.ok)
-      alerts.set(alerts().map(a => a.id === id ? { ...a, status: action === 'ack' ? 'acknowledged' : 'resolved' } : a))
-  }
-  finally {
-    alertBusyId.set('')
-  }
+  const url = `/api/alerts/${encodeURIComponent(id)}`
+  const done = action === 'ack' ? await apiDo(`${url}/ack`) : await apiDo(`${url}/resolve`)
+  alertBusyId.set('')
+  if (done)
+    alerts.set(alerts().map(a => a.id === id ? { ...a, status: action === 'ack' ? 'acknowledged' : 'resolved' } : a))
 }
 
 function compareHrefFor(node: any): string {
@@ -386,14 +398,14 @@ function compareHrefFor(node: any): string {
   <!-- Balanced 4-Up KPI Strip (right half filled with crisp micro-visuals, zero dead space!) -->
   <div class="grid gap-3 grid-cols-2 lg:grid-cols-4 select-none">
     <!-- KPI 1: Fleet + 3-Cloud Proportion Bar -->
-    <div class="flex gap-3 items-center justify-between p-3.5 bg-panel border border-line rounded-panel">
+    <div class="flex flex-wrap gap-x-3 gap-y-1.5 items-center justify-between p-3.5 bg-panel border border-line rounded-panel">
       <div class="min-w-0">
         <p class="font-medium text-[10px] text-fg-muted tracking-[0.06em] uppercase">Fleet</p>
         <p class="mt-0.5 font-bold leading-tight tabular-nums text-2xl text-fg-strong">{{ snap.totals.resources }}</p>
         <p class="mt-0.5 text-[11px] text-fg-muted whitespace-nowrap">{{ snap.totals.running }} running</p>
       </div>
       <div class="flex flex-col gap-1 items-end shrink-0 w-20">
-        <span class="font-mono tabular-nums text-[10px] text-success whitespace-nowrap">{{ runningPct }}% running</span>
+        <span class="font-mono tabular-nums text-[10px] text-success whitespace-nowrap">{{ snap.totals.resources ? `${runningPct}% running` : '' }}</span>
         <div class="flex overflow-hidden gap-px h-1.5 w-full bg-surface rounded-pill">
           <div class="h-full bg-amber-500" style="width: {{ awsPct }}%"></div>
           <div class="h-full bg-blue-500" style="width: {{ gcpPct }}%"></div>
@@ -403,7 +415,7 @@ function compareHrefFor(node: any): string {
     </div>
 
     <!-- KPI 2: Est. Monthly (Net after Credits) + Budget Bar -->
-    <a href="/dashboard/spend" class="flex gap-3 items-center justify-between p-3.5 bg-panel hover:bg-surface/40 border border-line rounded-panel transition-colors" title="{{ snap.totals.creditAppliedProjectedCents > 0 ? `Gross ${formatUsdCents(snap.totals.grossProjectedSpendCents)} - ${formatUsdCents(snap.totals.creditAppliedProjectedCents)} cloud credits = ${formatUsdCents(snap.totals.projectedSpendCents)} net out-of-pocket` : 'Estimated monthly cloud spend' }}">
+    <a href="/dashboard/spend" class="flex flex-wrap gap-x-3 gap-y-1.5 items-center justify-between p-3.5 bg-panel hover:bg-surface/40 border border-line rounded-panel transition-colors" title="{{ snap.totals.creditAppliedProjectedCents > 0 ? `Gross ${formatUsdCents(snap.totals.grossProjectedSpendCents)} - ${formatUsdCents(snap.totals.creditAppliedProjectedCents)} cloud credits = ${formatUsdCents(snap.totals.projectedSpendCents)} net out-of-pocket` : 'Estimated monthly cloud spend' }}">
       <div class="min-w-0">
         <p class="font-medium text-[10px] text-fg-muted tracking-[0.06em] uppercase">{{ snap.totals.creditAppliedProjectedCents > 0 ? 'Net Monthly' : 'Est. Monthly' }}</p>
         <p class="mt-0.5 font-bold leading-tight tabular-nums text-2xl text-fg-strong">{{ formatUsdCents(snap.totals.projectedSpendCents) }}</p>
@@ -420,7 +432,7 @@ function compareHrefFor(node: any): string {
     </a>
 
     <!-- KPI 3: Savings + Optimization Chip -->
-    <a href="/dashboard/spend" class="flex gap-3 items-center justify-between p-3.5 bg-panel hover:bg-surface/40 border border-line rounded-panel transition-colors group">
+    <a href="/dashboard/spend" class="flex flex-wrap gap-x-3 gap-y-1.5 items-center justify-between p-3.5 bg-panel hover:bg-surface/40 border border-line rounded-panel transition-colors group">
       <div class="min-w-0">
         <p class="font-medium text-[10px] text-fg-muted tracking-[0.06em] uppercase">Savings</p>
         <p class="mt-0.5 font-bold leading-tight tabular-nums text-2xl text-success">{{ formatUsdCents(snap.totals.potentialSavingsCents) }}</p>
@@ -430,11 +442,15 @@ function compareHrefFor(node: any): string {
     </a>
 
     <!-- KPI 4: Posture + 5-Segment Health Gauge -->
-    <a href="/dashboard/posture" class="flex gap-3 items-center justify-between p-3.5 bg-panel hover:bg-surface/40 border border-line rounded-panel transition-colors group">
+    <a href="/dashboard/posture" class="flex flex-wrap gap-x-3 gap-y-1.5 items-center justify-between p-3.5 bg-panel hover:bg-surface/40 border border-line rounded-panel transition-colors group">
       <div class="min-w-0">
         <p class="font-medium text-[10px] text-fg-muted tracking-[0.06em] uppercase">Posture</p>
-        <p class="mt-0.5 font-bold leading-tight tabular-nums text-2xl text-fg-strong">{{ snap.totals.postureScore }}<span class="font-medium text-fg-muted text-sm">/100</span></p>
-        <p class="mt-0.5 text-[11px] text-danger whitespace-nowrap"><span :text="openAlertsCount()">{{ snap.totals.openAlerts }}</span> open alerts</p>
+        @if(hasFleet)
+          <p class="mt-0.5 font-bold leading-tight tabular-nums text-2xl text-fg-strong">{{ snap.totals.postureScore }}<span class="font-medium text-fg-muted text-sm">/100</span></p>
+        @else
+          <p class="mt-0.5 font-semibold text-fg-muted text-sm">Not checked yet</p>
+        @endif
+        <p class="mt-0.5 text-[11px] whitespace-nowrap" :class="openAlertsCount() > 0 ? 'text-danger' : 'text-fg-muted'"><span :text="openAlertsCount()">{{ snap.totals.openAlerts }}</span> open alerts</p>
       </div>
       <div class="flex gap-1 items-center shrink-0" aria-hidden="true">
         <span class="h-4 w-1.5 rounded-sm {{ postureSegments >= 1 ? (snap.totals.postureScore >= 80 ? 'bg-success' : 'bg-amber-500') : 'bg-surface' }}"></span>
@@ -446,6 +462,13 @@ function compareHrefFor(node: any): string {
     </a>
   </div>
 
+  @if(!hasFleet)
+    <section class="flex flex-col gap-3 items-start p-6 bg-panel border border-line rounded-panel">
+      <h2 class="font-semibold text-base text-fg-strong">Connect a cloud to see your servers here</h2>
+      <p class="max-w-prose text-fg-muted text-sm">InfraHQ reads your AWS, Google Cloud and Hetzner accounts and shows what runs, what it costs and what is exposed. It starts read-only.</p>
+      <a href="/dashboard/accounts" class="px-3.5 py-2 font-semibold text-accent-ink text-sm bg-accent-solid hover:bg-accent-solid-hover rounded-control">Connect a cloud</a>
+    </section>
+  @else
   <!-- Primary Fleet Table (Unified Toolbar, Balanced Columns, Honest CPU%, Hover SSH, No Nested Scroll Trap) -->
   <div class="overflow-hidden bg-panel border border-line rounded-panel">
     <div class="flex flex-wrap gap-2 items-center justify-between px-3.5 py-2.5 border-b border-line">
@@ -478,7 +501,7 @@ function compareHrefFor(node: any): string {
       <!-- Search + Clear + Density + CSV Export -->
       <div class="flex gap-1.5 items-center">
         <div class="flex relative items-center">
-          <input
+          <input aria-label="Filter"
             type="text"
             placeholder="Filter..."
             :value="searchQuery()"
@@ -520,64 +543,75 @@ function compareHrefFor(node: any): string {
       <table class="w-full text-left text-xs table-fixed">
         <thead class="text-[10px] text-fg-muted tracking-[0.06em] uppercase bg-surface/60 border-b border-line select-none">
           <tr>
-            <th class="px-4 py-2 w-[32%] hover:text-fg-strong cursor-pointer" @click="toggleSort('name')">Resource</th>
-            <th class="px-3 py-2 w-[11%] hover:text-fg-strong cursor-pointer" @click="toggleSort('provider')">Cloud</th>
-            <th class="px-3 py-2 w-[14%] hover:text-fg-strong cursor-pointer" @click="toggleSort('region')">Region</th>
+            <th class="px-4 py-2 w-[32%]" :aria-sort="sortState('name')"><button type="button" @click="toggleSort('name')" class="uppercase tracking-[0.06em] whitespace-nowrap hover:text-fg-strong">Resource<span aria-hidden="true" :text="sortMark('name')"></span></button></th>
+            <th class="px-3 py-2 w-[11%]" :aria-sort="sortState('provider')"><button type="button" @click="toggleSort('provider')" class="uppercase tracking-[0.06em] whitespace-nowrap hover:text-fg-strong">Cloud<span aria-hidden="true" :text="sortMark('provider')"></span></button></th>
+            <th class="px-3 py-2 w-[14%]" :aria-sort="sortState('region')"><button type="button" @click="toggleSort('region')" class="uppercase tracking-[0.06em] whitespace-nowrap hover:text-fg-strong">Region<span aria-hidden="true" :text="sortMark('region')"></span></button></th>
             <th class="px-3 py-2 w-[18%]">Spec / IP</th>
-            <th class="px-3 py-2 w-[13%] hover:text-fg-strong cursor-pointer" @click="toggleSort('cpu')">CPU</th>
-            <th class="px-4 py-2 w-[12%] text-right hover:text-fg-strong cursor-pointer" @click="toggleSort('monthly')">Monthly</th>
+            <th class="px-3 py-2 w-[13%]" :aria-sort="sortState('cpu')"><button type="button" @click="toggleSort('cpu')" class="uppercase tracking-[0.06em] whitespace-nowrap hover:text-fg-strong">CPU<span aria-hidden="true" :text="sortMark('cpu')"></span></button></th>
+            <th class="px-4 py-2 w-[12%] text-right" :aria-sort="sortState('monthly')"><button type="button" @click="toggleSort('monthly')" class="uppercase tracking-[0.06em] whitespace-nowrap hover:text-fg-strong">Monthly<span aria-hidden="true" :text="sortMark('monthly')"></span></button></th>
           </tr>
         </thead>
-        <tbody class="divide-line divide-y">
-          @foreach(rows as r, idx)
-            <tr
-              @if(idx >= 8) style="display: none" @endif
-              @click="inspectNode('{{ r.id }}')"
-              :show="({{ idx }} < visibleLimit()) && (providerFilter() === 'all' || providerFilter() === '{{ r.provider }}') && matchesKindGroup('{{ r.kind }}', kindGroup()) && (regionFilter() === 'all' || regionFilter() === '{{ r.region }}') && (statusFilter() === 'all' || statusFilter() === '{{ r.status }}') && (!searchQuery().trim() || '{{ r.name }} {{ r.provider }} {{ r.kind }} {{ r.region }} {{ r.city }} {{ r.ipv4 }} {{ r.instanceType }}'.toLowerCase().includes(searchQuery().trim().toLowerCase()))"
-              class="hover:bg-surface/60 transition-colors cursor-pointer group"
-              :class="inspectedId() === '{{ r.id }}' ? 'bg-accent-soft/40' : ''"
-            >
-              <td class="px-4" :class="compactMode() ? 'py-1.5' : 'py-2'">
-                <div class="flex relative gap-2 items-center pr-12 min-w-0">
+        <!-- Drawn by the server for the first moment, then replaced by rows that sort and filter. -->
+        <tbody :show="resources().length === 0" class="divide-line divide-y">
+          @foreach(rows.slice(0, 8) as r)
+            <tr>
+              <td class="px-4 py-2">
+                <div class="flex gap-2 items-center min-w-0">
                   <span class="h-1.5 w-1.5 rounded-full shrink-0 {{ r.status === 'running' ? 'bg-success' : r.status === 'degraded' ? 'bg-danger' : 'bg-fg-subtle' }}"></span>
                   <span class="font-medium text-fg-strong truncate">{{ r.name }}</span>
-                  @if(r.sshCommand)
-                    <button
-                      type="button"
-                      @click="copyConnectCommand('{{ r.connectCmd }}', '{{ r.id }}', $event)"
-                      class="inline-flex absolute right-0 px-1.5 py-0.5 font-mono text-[10px] text-fg-muted hover:text-fg-strong bg-panel border border-line rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none group-hover:pointer-events-auto"
-                      :text="copiedId() === '{{ r.id }}' ? '✓ Copied' : 'SSH'"
-                    >SSH</button>
-                  @endif
                 </div>
                 <div class="pl-3.5 font-mono text-[10px] text-fg-muted">{{ r.kind }} · {{ r.status }}</div>
               </td>
-              <td class="px-3 whitespace-nowrap" :class="compactMode() ? 'py-1.5' : 'py-2'"><ProviderBadge :provider="r.provider" /></td>
-              <td class="px-3 font-mono text-fg-muted whitespace-nowrap" :class="compactMode() ? 'py-1.5' : 'py-2'">{{ r.region }}</td>
-              <td class="px-3 font-mono whitespace-nowrap" :class="compactMode() ? 'py-1.5' : 'py-2'">
-                <div class="text-fg-strong">{{ r.instanceType || (r.diskGb ? r.diskGb + ' GB' : '-') }}</div>
-                @if(r.ipv4)
-                  <div class="text-[10px] text-fg-muted">{{ r.ipv4 }}</div>
-                @endif
-              </td>
-              <td class="px-3 whitespace-nowrap" :class="compactMode() ? 'py-1.5' : 'py-2'">
-                @if(r.hasLiveSpark)
-                  <div class="flex gap-2 items-center">
-                    {!! r.sparkSvg !!}
-                    <span class="font-mono tabular-nums text-[11px] text-fg-muted">{{ r.cpuPct }}%</span>
-                  </div>
-                @else
-                  <span class="font-mono text-fg-subtle">-</span>
-                @endif
-              </td>
-              <td class="px-4 font-mono tabular-nums text-right whitespace-nowrap" :class="compactMode() ? 'py-1.5' : 'py-2'">
-                <span class="{{ r.status === 'stopped' ? 'text-fg-muted' : 'font-medium text-fg-strong' }}">{{ r.monthlyLabel }}</span>
-                @if(r.status === 'stopped' && r.monthlyCents > 0)
-                  <span class="block text-[9px] text-fg-subtle">disk/IP</span>
-                @endif
-              </td>
+              <td class="px-3 py-2 whitespace-nowrap"><ProviderBadge :provider="r.provider" /></td>
+              <td class="px-3 py-2 font-mono text-fg-muted whitespace-nowrap">{{ r.region }}</td>
+              <td class="px-3 py-2 font-mono text-fg-strong whitespace-nowrap">{{ r.instanceType || (r.diskGb ? r.diskGb + ' GB' : '-') }}</td>
+              <td class="px-3 py-2 font-mono text-fg-muted whitespace-nowrap">{{ r.hasLiveSpark ? r.cpuPct + '%' : '-' }}</td>
+              <td class="px-4 py-2 font-mono tabular-nums text-right text-fg-strong whitespace-nowrap">{{ r.monthlyLabel }}</td>
             </tr>
           @endforeach
+        </tbody>
+        <tbody :show="resources().length > 0" class="divide-line divide-y">
+          <template :for="(r, idx) in shownResources()" :key="r.id">
+            <tr
+              @click="inspectNode(r.id)"
+              class="hover:bg-surface/60 transition-colors cursor-pointer group"
+              :class="inspectedId() === r.id ? 'bg-accent-soft/40' : focusedRowIndex() === idx ? 'bg-accent-soft/60' : ''"
+            >
+              <td class="px-4" :class="compactMode() ? 'py-1.5' : 'py-2'">
+                <div class="flex relative gap-2 items-center pr-12 min-w-0">
+                  <span class="h-1.5 w-1.5 rounded-full shrink-0" :class="r.status === 'running' ? 'bg-success' : r.status === 'degraded' ? 'bg-danger' : 'bg-fg-subtle'"></span>
+                  <button type="button" @click.stop="inspectNode(r.id)" class="font-medium text-left text-fg-strong truncate" :text="r.name"></button>
+                  <button
+                    type="button"
+                    :show="!!r.connectCmd"
+                    @click="copyConnectCommand(r.connectCmd, r.id, $event)"
+                    :aria-label="`Copy the SSH command for ${r.name}`"
+                    class="inline-flex absolute right-0 px-1.5 py-0.5 font-mono text-[10px] text-fg-muted hover:text-fg-strong bg-panel border border-line rounded opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                    :text="copiedId() === r.id ? 'Copied' : 'SSH'"
+                  ></button>
+                </div>
+                <div class="pl-3.5 font-mono text-[10px] text-fg-muted" :text="`${r.kind} · ${r.status}`"></div>
+              </td>
+              <td class="px-3 whitespace-nowrap" :class="compactMode() ? 'py-1.5' : 'py-2'">
+                <span class="inline-flex gap-1.5 items-center px-2 py-0.5 font-medium text-[11px] text-fg-strong bg-surface rounded-pill"><span class="h-1.5 w-1.5 rounded-full" :class="providerDots[r.provider]"></span><span :text="providerLabels[r.provider] || r.provider"></span></span>
+              </td>
+              <td class="px-3 font-mono text-fg-muted whitespace-nowrap" :class="compactMode() ? 'py-1.5' : 'py-2'" :text="r.region"></td>
+              <td class="px-3 font-mono whitespace-nowrap" :class="compactMode() ? 'py-1.5' : 'py-2'">
+                <div class="text-fg-strong" :text="r.instanceType || (r.diskGb ? `${r.diskGb} GB` : '-')"></div>
+                <div :show="!!r.ipv4" class="text-[10px] text-fg-muted" :text="r.ipv4 || ''"></div>
+              </td>
+              <td class="px-3 whitespace-nowrap" :class="compactMode() ? 'py-1.5' : 'py-2'">
+                <div class="flex gap-2 items-center">
+                  <svg :show="showsCpu(r)" width="72" height="19" viewBox="0 0 108 28" aria-hidden="true"><polyline fill="none" :stroke="providerColors[r.provider]" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" :points="sparkPoints(r.cpuHistory || [])" /></svg>
+                  <span class="font-mono tabular-nums text-[11px] text-fg-muted" :text="showsCpu(r) ? `${r.cpuPct}%` : '-'"></span>
+                </div>
+              </td>
+              <td class="px-4 font-mono tabular-nums text-right whitespace-nowrap" :class="compactMode() ? 'py-1.5' : 'py-2'">
+                <span :class="r.status === 'stopped' ? 'text-fg-muted' : 'font-medium text-fg-strong'" :text="r.monthlyLabel"></span>
+                <span :show="r.status === 'stopped' && r.monthlyCents > 0" class="block text-[9px] text-fg-subtle">disk/IP</span>
+              </td>
+            </tr>
+          </template>
         </tbody>
       </table>
     </div>
@@ -648,6 +682,7 @@ function compareHrefFor(node: any): string {
         <span class="px-2 py-0.5 font-mono tabular-nums text-[11px] text-fg-muted bg-surface rounded-pill" :text="`${openAlertsCount()} open`">{{ snap.totals.openAlerts }} open</span>
       </div>
       <div class="flex flex-col gap-1.5">
+        <p :show="alerts().length === 0" class="text-fg-muted text-xs">{{ snap.alerts.length === 0 ? 'No alerts.' : '' }}</p>
         <div :show="alerts().length === 0" class="flex flex-col gap-1.5">
           @foreach(snap.alerts as a)
             <div class="flex gap-3 items-start justify-between p-2.5 bg-surface/60 rounded-control">
@@ -685,6 +720,8 @@ function compareHrefFor(node: any): string {
       </div>
     </div>
   </div>
+
+  @endif
 
   <!-- Enhanced Slide-Over Resource Detail Drawer (with Console Deep Link + Related Security Findings) -->
   <div :show="inspectedNode() !== null" class="flex fixed inset-0 z-40 justify-end bg-black/40 backdrop-blur-[1px]" @click.self="inspectedId.set('')">
@@ -740,7 +777,7 @@ function compareHrefFor(node: any): string {
             <button type="button" :disabled="drawerActionBusy()" @click="showDeleteConfirm.set(!showDeleteConfirm()); deleteConfirmText.set('')" class="px-2.5 py-1 font-medium text-danger text-xs bg-danger/10 hover:bg-danger/15 border border-danger/30 rounded-control ihq-btn">Delete...</button>
           </div>
           <div :show="showDeleteConfirm()" class="flex gap-1.5 pt-2 border-t border-line">
-            <input type="text" :placeholder="`Type ${inspectedNode().name} to delete`" :value="deleteConfirmText()" @input="deleteConfirmText.set($event.target.value)" class="flex-1 min-w-0 px-2 py-1 font-mono text-fg-strong text-xs bg-panel border border-danger/40 rounded-control" />
+            <input aria-label="Type the name to confirm" type="text" :placeholder="`Type ${inspectedNode().name} to delete`" :value="deleteConfirmText()" @input="deleteConfirmText.set($event.target.value)" class="flex-1 min-w-0 px-2 py-1 font-mono text-fg-strong text-xs bg-panel border border-danger/40 rounded-control" />
             <button type="button" :disabled="drawerActionBusy() || deleteConfirmText().trim() !== inspectedNode().name" @click="runDrawerLifecycle('delete')" class="px-2.5 py-1 font-semibold text-white text-xs bg-danger disabled:opacity-40 rounded-control ihq-btn">Confirm</button>
           </div>
           <p :show="drawerActionMsg() !== ''" class="font-mono text-[11px] text-fg-muted" :text="drawerActionMsg()"></p>
