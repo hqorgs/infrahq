@@ -1,3 +1,4 @@
+import { Schedule } from '@stacksjs/scheduler'
 import { emitInfraEvent } from './Listeners/InfraEventListener'
 import { evaluatePolicyRunbooks } from './Services/AdvancedOpsService'
 import { purgeExpiredPasskeyChallenges } from './Services/PasskeyService'
@@ -5,7 +6,9 @@ import { getFleetSnapshot } from './Services/InfraInventoryService'
 import { sendOwnStatusHeartbeat, shipOwnStructuredLog } from './Services/SelfTelemetryService'
 import { enforceBudgetCircuitBreaker } from './Services/ServerlessAndAiService'
 import { broadcastTeamWebhookEvent } from './Services/WebhookService'
+import { newAlerts } from './Support/alert-state'
 import { publishRealtimeEvent } from './Support/realtime-bus'
+import { pruneExpiredRecords } from './Support/retention'
 import { recordDailySpend } from './Support/spend-history'
 import { appendMetricSamples, listAlertRules, listAllTeamIds, listCronJobs, purgeExpiredCliConnectSessions, reapExpiredDemoSandboxes, runSqliteMaintenanceCheckpoint } from './Support/state-store'
 
@@ -44,7 +47,7 @@ export async function runFleetPollCycle(teamId = 'team-default') {
 
   // 2. Evaluate alert rules
   const rules = listAlertRules(teamId).filter(r => r.enabled)
-  const triggeredAlerts: Array<{ ruleId: string, resourceName: string, metric: string, value: number }> = []
+  const triggeredAlerts: Array<{ ruleId: string, resourceId: string, resourceName: string, metric: string, value: number }> = []
   for (const rule of rules) {
     for (const { resource: res, metric, value: val } of readings) {
       if (metric !== rule.metric || (rule.provider !== 'all' && rule.provider !== res.provider))
@@ -57,7 +60,7 @@ export async function runFleetPollCycle(teamId = 'team-default') {
             ? val < rule.threshold
             : val <= rule.threshold
       if (hit) {
-        triggeredAlerts.push({ ruleId: rule.id, resourceName: res.name, metric: rule.metric, value: val })
+        triggeredAlerts.push({ ruleId: rule.id, resourceId: res.id, resourceName: res.name, metric: rule.metric, value: val })
       }
     }
   }
@@ -78,13 +81,19 @@ export async function runFleetPollCycle(teamId = 'team-default') {
     return Date.now() - Date.parse(c.lastRunAt) > 2 * 3_600_000
   })
 
-  if (triggeredAlerts.length > 0) {
+  // Without a reading nothing is known to have started or ended.
+  const keyOf = (alert: { ruleId: string, resourceId: string }) => `${alert.ruleId}:${alert.resourceId}`
+  const started = observed ? newAlerts(teamId, 'threshold', triggeredAlerts.map(keyOf)) : new Set<string>()
+  const startedAlerts = triggeredAlerts.filter(alert => started.has(keyOf(alert)))
+  const budgetReached = observed && newAlerts(teamId, 'budget', breaker.triggered ? [now.slice(0, 7)] : []).size > 0
+
+  if (startedAlerts.length > 0) {
     await broadcastTeamWebhookEvent(teamId, 'alert.critical', {
-      summary: `${triggeredAlerts.length} threshold alert(s) triggered (top: ${triggeredAlerts[0]!.resourceName} ${triggeredAlerts[0]!.metric}=${triggeredAlerts[0]!.value}%)`,
-      alerts: triggeredAlerts,
+      summary: `${startedAlerts.length} threshold alert(s) triggered (top: ${startedAlerts[0]!.resourceName} ${startedAlerts[0]!.metric}=${startedAlerts[0]!.value}%)`,
+      alerts: startedAlerts,
     })
   }
-  if (breaker.triggered) {
+  if (budgetReached) {
     await emitInfraEvent('budget:threshold_crossed', teamId, { usagePct: breaker.usagePct, hibernated: breaker.hibernatedEnvironmentIds })
     await broadcastTeamWebhookEvent(teamId, 'budget.80pct', {
       summary: breaker.message,
@@ -110,6 +119,8 @@ export async function runFleetPollCycle(teamId = 'team-default') {
   return {
     sampledCount: samples.length,
     triggeredAlerts,
+    startedAlerts,
+    budgetReached,
     breaker,
     purgedCliSessions,
     purgedPasskeyChallenges,
@@ -163,12 +174,14 @@ export const scheduledJobs = [
       for (const tid of listAllTeamIds()) {
         try {
           const snap = await getFleetSnapshot({ teamId: tid })
-          if (snap.source === 'stale')
+          if (snap.source !== 'live' && snap.source !== 'baseline')
             continue
-          const critical = snap.posture.filter(p => p.severity === 'critical')
+          const holding = snap.posture.filter(p => p.severity === 'critical')
+          const started = newAlerts(tid, 'posture', holding.map(p => p.id))
+          const critical = holding.filter(p => started.has(p.id))
           if (critical.length > 0) {
             await broadcastTeamWebhookEvent(tid, 'alert.critical', {
-              summary: `${critical.length} critical posture finding(s) open (e.g. ${critical[0]!.title})`,
+              summary: `${critical.length} new critical posture finding(s) (e.g. ${critical[0]!.title})`,
               findings: critical.map(c => c.id),
             })
           }
@@ -179,8 +192,18 @@ export const scheduledJobs = [
       }
     },
   },
+  {
+    name: 'infrahq:prune-records',
+    schedule: '20 3 * * *',
+    description: 'Delete expired sessions and metrics, deliveries and job records past their retention',
+    handler: async () => {
+      pruneExpiredRecords()
+    },
+  },
 ]
 
+/** Called by `buddy schedule:run`, which runs what is registered here. */
 export default function registerInfraSchedule(): void {
-  // Registered cleanly by Stacks scheduler without warning; jobs remain exposed via `scheduledJobs`.
+  for (const job of scheduledJobs)
+    new Schedule(job.handler).cron(job.schedule).withName(job.name).withoutOverlapping(30)
 }
