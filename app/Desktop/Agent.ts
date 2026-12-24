@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import process from 'node:process'
 import { response, route } from '@stacksjs/router'
+import { APP_VERSION } from '../Support/version'
 import { detectLocalCapabilities, discoverLocalCloudProfiles, discoverLocalStacksProjects } from './local-discovery'
 import { buildSafeRemoteConnectCommand, guardDesktopRequest, launchInTerminal, type StructuredConnectRequest, type SupportedTerminal } from './terminal-helpers'
 
@@ -15,7 +16,7 @@ route.get('/api/desktop/status', (request: any) => {
     return response.json({ ok: false, error: g.error }, g.status)
   return response.json({
     app: 'InfraHQ',
-    version: '1.1.0',
+    version: APP_VERSION,
     ok: true,
     host: 'craft-native-appkit',
     profiles: discoverLocalCloudProfiles().length,

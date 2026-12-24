@@ -9,6 +9,7 @@
 import * as crypto from 'node:crypto'
 import type { AuthContext } from '../Support/team-permissions'
 import { getOverrideMap, recordAuditLog, setOverride } from '../Support/state-store'
+import { APP_VERSION } from '../Support/version'
 
 export interface MigrationLintIssue {
   severity: 'error' | 'warning'
@@ -134,7 +135,7 @@ export function generateCycloneDxSbom(input: {
         name: input.projectName,
         version: input.version,
       },
-      tools: [{ vendor: 'InfraHQ', name: 'infrahq-sbom', version: '1.1.0' }],
+      tools: [{ vendor: 'InfraHQ', name: 'infrahq-sbom', version: APP_VERSION }],
     },
     components: Object.entries(input.dependencies).map(([name, version]) => ({
       type: 'library',
