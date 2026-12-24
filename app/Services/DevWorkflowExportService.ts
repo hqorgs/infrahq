@@ -180,7 +180,7 @@ export function generateSelfHostInstallScript(baseUrl = 'https://infrahq.org'): 
     'pantry install bun sqlite3 valkey caddy',
     'mkdir -p /opt/infrahq && cd /opt/infrahq',
     `echo "[infrahq] Downloading InfraHQ control plane from ${baseUrl}..."`,
-    'git clone --depth 1 https://github.com/stacksjs/infrahq.git . || git pull --ff-only',
+    'git clone --depth 1 https://github.com/hqorgs/infrahq.git . || git pull --ff-only',
     'bun install --frozen-lockfile',
     'cp -n .env.example .env || true',
     'pantry enable valkey caddy || true',

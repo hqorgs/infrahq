@@ -721,8 +721,16 @@ export function generatePantryAtomicDeployScript(input: {
   commitSha: string
   buildCmd?: string
 }): string {
+  // These end up between double quotes in a script that runs as root.
+  if (!/^\/[\w./-]+$/.test(input.rootPath) || !/^[\w.*-]+$/.test(input.domain) || !/^[\w.-]+$/.test(input.commitSha))
+    throw new Error('The path, domain or commit holds characters a deploy script cannot carry.')
   const baseDir = input.rootPath.replace(/\/current$/, '')
   const releaseDir = `${baseDir}/releases/${input.commitSha}`
+  // A shallow clone only has the newest commit, so ask for the one to deploy by name.
+  const checkout = [
+    `git init --quiet "${releaseDir}" && cd "${releaseDir}"`,
+    `git fetch --quiet --depth 1 "$REPO_URL" "${input.commitSha}" && git checkout --quiet --detach FETCH_HEAD`,
+  ]
   const unitSlug = input.domain.replace(/[^a-z0-9]+/gi, '-')
 
   if (input.framework === 'laravel') {
@@ -731,8 +739,7 @@ export function generatePantryAtomicDeployScript(input: {
       `# InfraHQ + Pantry Zero-Downtime Atomic Laravel Deploy (${input.domain})`,
       'set -euo pipefail',
       `mkdir -p "${baseDir}/releases" "${baseDir}/shared/storage/framework/cache" "${baseDir}/shared/storage/framework/sessions" "${baseDir}/shared/storage/framework/views" "${baseDir}/shared/storage/logs"`,
-      `git clone --depth 1 "$REPO_URL" "${releaseDir}"`,
-      `cd "${releaseDir}" && git checkout "${input.commitSha}"`,
+      ...checkout,
       `ln -sfn "${baseDir}/shared/.env" "${releaseDir}/.env"`,
       `rm -rf "${releaseDir}/storage" && ln -sfn "${baseDir}/shared/storage" "${releaseDir}/storage"`,
       'pantry install',
@@ -755,8 +762,7 @@ export function generatePantryAtomicDeployScript(input: {
       `# InfraHQ + Pantry Zero-Downtime Atomic WordPress Deploy (${input.domain})`,
       'set -euo pipefail',
       `mkdir -p "${baseDir}/releases" "${baseDir}/shared/uploads"`,
-      `git clone --depth 1 "$REPO_URL" "${releaseDir}"`,
-      `cd "${releaseDir}" && git checkout "${input.commitSha}"`,
+      ...checkout,
       `ln -sfn "${baseDir}/shared/wp-config.php" "${releaseDir}/wp-config.php"`,
       `mkdir -p "${releaseDir}/wp-content" && rm -rf "${releaseDir}/wp-content/uploads" && ln -sfn "${baseDir}/shared/uploads" "${releaseDir}/wp-content/uploads"`,
       'pantry install',
@@ -780,8 +786,7 @@ export function generatePantryAtomicDeployScript(input: {
       'set -euo pipefail',
       'export RUBY_YJIT_ENABLE=1 MALLOC_ARENA_MAX=2 RAILS_ENV=production',
       `mkdir -p "${baseDir}/releases" "${baseDir}/shared/config" "${baseDir}/shared/storage" "${baseDir}/shared/log" "${baseDir}/shared/tmp/pids"`,
-      `git clone --depth 1 "$REPO_URL" "${releaseDir}"`,
-      `cd "${releaseDir}" && git checkout "${input.commitSha}"`,
+      ...checkout,
       `ln -sfn "${baseDir}/shared/.env" "${releaseDir}/.env"`,
       `if [ -f "${baseDir}/shared/config/master.key" ]; then ln -sfn "${baseDir}/shared/config/master.key" "${releaseDir}/config/master.key"; fi`,
       `rm -rf "${releaseDir}/storage" "${releaseDir}/log" && ln -sfn "${baseDir}/shared/storage" "${releaseDir}/storage" && ln -sfn "${baseDir}/shared/log" "${releaseDir}/log"`,
@@ -803,8 +808,7 @@ export function generatePantryAtomicDeployScript(input: {
     `# InfraHQ + Pantry Zero-Downtime Atomic Deploy (${input.framework} · ${input.domain})`,
     'set -euo pipefail',
     `mkdir -p "${baseDir}/releases" "${baseDir}/shared/storage"`,
-    `git clone --depth 1 "$REPO_URL" "${releaseDir}"`,
-    `cd "${releaseDir}" && git checkout "${input.commitSha}"`,
+    ...checkout,
     `ln -sfn "${baseDir}/shared/.env" "${releaseDir}/.env"`,
     `ln -sfn "${baseDir}/shared/storage" "${releaseDir}/storage"`,
     'pantry install',
