@@ -392,7 +392,10 @@ describe('Round 10 Pillars 2-6: Cloud Execution, Pantry Polyglot, Security, FinO
     expect(arb.totalPotentialSavingsUsd).toBeGreaterThan(100)
     expect(detectSpendAnomaly([1000, 1020, 990, 1600]).anomalyDetected).toBe(true)
     expect(buildStandardCostAttributionTags({ teamId: 't1', projectId: 'p1', environment: 'prod' })['infrahq:project']).toBe('p1')
-    expect(buildStagingSleepSchedule({ environmentId: 'e1', estimatedMonthlyCents: 5000 }).estimatedSavingsPct).toBe(68)
+    // Awake 13 hours on 5 days is 65 of the 168 hours in a week.
+    expect(buildStagingSleepSchedule({ environmentId: 'e1', estimatedMonthlyCents: 5000 })).toMatchObject({ estimatedSavingsPct: 61, estimatedMonthlySavingsUsd: 30.65 })
+    expect(buildStagingSleepSchedule({ environmentId: 'e1', sleepCron: '0 0 * * *', wakeCron: '0 12 * * *', estimatedMonthlyCents: 5000 }).estimatedSavingsPct).toBe(50)
+    expect(buildStagingSleepSchedule({ environmentId: 'e1', sleepCron: 'nonsense', estimatedMonthlyCents: 5000 }).estimatedMonthlySavingsUsd).toBe(0)
     expect(generatePostmortemDraft({ incidentTitle: 'API 502', durationMinutes: 3, rollbackToSha: 'abc1234' }).timeline.length).toBe(3)
     expect(simulateMultiRegionFailoverDrill([{ region: 'us-east-1', provider: 'aws', latencyMs: 15, healthy: false }, { region: 'fsn1', provider: 'hetzner', latencyMs: 22, healthy: true }]).passed).toBe(true)
 

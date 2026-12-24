@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import { route } from '@stacksjs/router'
 import { evaluateAiGatewayBudgetGuardrail, investigateDeploymentOrCrashIncident } from '../app/Services/AiCopilotService'
 import { inspectLocalCredentialHealth } from '../app/Desktop/local-discovery'
+import { isCron } from '../app/Support/cron'
 import { publicStatusPage, renderStatusPage, setPublicStatusPage } from '../app/Services/PublicStatusService'
 import { teamCloudAccess } from '../app/Services/CloudAccountAccess'
 import { buildAwsS3PresignedUrl,
@@ -445,6 +446,8 @@ route.post('/api/finops/staging-sleep', (request: any) => {
   const env = getEnvironment(String(body.environmentId), g.ctx.teamId)
   if (!env)
     return compatJson({ message: 'Environment not found' }, 404)
+  if ([body.sleepCron, body.wakeCron].some(cron => cron && !isCron(String(cron))))
+    return compatValidationError('sleepCron', 'Write both times as cron expressions, such as 0 20 * * 1-5.')
   return compatJson(buildStagingSleepSchedule({
     environmentId: env.id,
     sleepCron: body.sleepCron ? String(body.sleepCron) : undefined,

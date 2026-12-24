@@ -19,6 +19,7 @@
  *   - `#682` Engineering Velocity & DORA Metrics Engine
  *   - `#683` Issue-to-Deploy-to-Trace Cross-Linking (GitHub/Linear -> InfraHQ -> BugHQ)
  */
+import { nextRun } from '../Support/cron'
 import crypto from 'node:crypto'
 
 // ---------------------------------------------------------------------------
@@ -855,6 +856,28 @@ export function buildStandardCostAttributionTags(input: { teamId: string, projec
   }
 }
 
+/** The part of a week between a sleep time and the wake time after it, from 0 to 1. */
+function shareAsleep(sleepCron: string, wakeCron: string): number {
+  // A Monday, and the same for everyone, so that the answer never changes.
+  const start = Date.UTC(2024, 0, 1)
+  const end = start + 7 * 86_400_000
+  let asleep = 0
+  // From the minute before, since the next run is always a later one.
+  let at = start - 60_000
+  while (true) {
+    const sleep = nextRun(sleepCron, new Date(at))
+    if (!sleep || Date.parse(sleep) >= end)
+      break
+    const wake = nextRun(wakeCron, new Date(sleep))
+    if (!wake)
+      break
+    // The week repeats, so a sleep that runs past its end counts in full.
+    asleep += Date.parse(wake) - Date.parse(sleep)
+    at = Date.parse(wake)
+  }
+  return Math.min(1, asleep / (end - start))
+}
+
 export function buildStagingSleepSchedule(input: {
   environmentId: string
   sleepCron?: string
@@ -862,13 +885,16 @@ export function buildStagingSleepSchedule(input: {
   wakeOnHttpRequest?: boolean
   estimatedMonthlyCents: number
 }) {
+  const sleepCron = input.sleepCron || '0 20 * * 1-5'
+  const wakeCron = input.wakeCron || '0 7 * * 1-5'
+  const asleep = shareAsleep(sleepCron, wakeCron)
   return {
     environmentId: input.environmentId,
-    sleepCron: input.sleepCron || '0 20 * * 1-5',
-    wakeCron: input.wakeCron || '0 7 * * 1-5',
+    sleepCron,
+    wakeCron,
     wakeOnHttpRequest: input.wakeOnHttpRequest !== false,
-    estimatedSavingsPct: 68,
-    estimatedMonthlySavingsUsd: Number(((input.estimatedMonthlyCents * 0.68) / 100).toFixed(2)),
+    estimatedSavingsPct: Math.round(asleep * 100),
+    estimatedMonthlySavingsUsd: Number(((input.estimatedMonthlyCents * asleep) / 100).toFixed(2)),
   }
 }
 
