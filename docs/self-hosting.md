@@ -100,8 +100,8 @@ The Mac app is signed and notarized with keys kept encrypted in `.env.production
 | Setting | What it is |
 | --- | --- |
 | `APPLE_APPLICATION_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` | The Developer ID certificate as a base64 `.p12`, and its password |
-| `APP_STORE_CONNECT_API_KEY_ID`, `APP_STORE_CONNECT_API_ISSUER_ID`, `APP_STORE_CONNECT_API_KEY` | The App Store Connect key that notarizes. A GitHub secret is used for any that is missing |
-| `PANTRY_TOKEN` | Publishes to Pantry. A GitHub secret is used when it is missing |
+| `APP_STORE_CONNECT_API_KEY_ID`, `APP_STORE_CONNECT_API_ISSUER_ID`, `APP_STORE_CONNECT_API_KEY` | The App Store Connect key that notarizes |
+| `PANTRY_TOKEN` | Publishes to Pantry |
 
 To replace one, pipe it in, so that it stays out of your shell's history:
 

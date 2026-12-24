@@ -50,7 +50,7 @@ jobs:
         uses: pantry-pm/pantry/packages/action@9e6a393563af8988046dba268ed1f28d36fc0818
         with:
           install: 'false'
-          token: ${{ steps.keys.outputs.PANTRY_TOKEN || secrets.PANTRY_TOKEN }}
+          token: ${{ steps.keys.outputs.PANTRY_TOKEN }}
           apple-signing: 'true'
           apple-signing-application-certificate: ${{ steps.keys.outputs.APPLE_APPLICATION_CERTIFICATE }}
           apple-signing-certificate-password: ${{ steps.keys.outputs.APPLE_CERTIFICATE_PASSWORD }}
@@ -60,9 +60,9 @@ jobs:
         env:
           VERSION: ${{ github.event.inputs.version || '' }}
           SIGN_ID: ${{ steps.pantry.outputs.apple-signing-identity || '' }}
-          ASC_KEY_ID: ${{ steps.keys.outputs.APP_STORE_CONNECT_API_KEY_ID || secrets.APP_STORE_CONNECT_API_KEY_ID }}
-          ASC_ISSUER_ID: ${{ steps.keys.outputs.APP_STORE_CONNECT_API_ISSUER_ID || secrets.APP_STORE_CONNECT_ISSUER_ID }}
-          ASC_PRIVATE_KEY: ${{ steps.keys.outputs.APP_STORE_CONNECT_API_KEY || secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+          ASC_KEY_ID: ${{ steps.keys.outputs.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ steps.keys.outputs.APP_STORE_CONNECT_API_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ steps.keys.outputs.APP_STORE_CONNECT_API_KEY }}
           CRAFT_MACOS_SRC: ${{ github.workspace }}/node_modules/craft-native/dist/macos/src/index.js
         run: |
           set -euo pipefail
@@ -118,7 +118,7 @@ jobs:
         uses: pantry-pm/pantry/packages/action@9e6a393563af8988046dba268ed1f28d36fc0818
         with:
           install: 'false'
-          token: ${{ steps.keys.outputs.PANTRY_TOKEN || secrets.PANTRY_TOKEN }}
+          token: ${{ steps.keys.outputs.PANTRY_TOKEN }}
           release: 'true'
           release-tag: v${{ steps.build.outputs.version }}
           release-prerelease: auto
@@ -127,7 +127,7 @@ jobs:
           release-checksums: 'true'
           release-changelog: auto
           release-token: ${{ secrets.GITHUB_TOKEN }}
-          release-pantry: ${{ (steps.keys.outputs.PANTRY_TOKEN || secrets.PANTRY_TOKEN) != '' }}
+          release-pantry: 'true'
           release-pantry-domain: infrahq.org
           release-pantry-artifact: ${{ steps.build.outputs.dmg }}
           release-pantry-version: ${{ steps.build.outputs.version }}

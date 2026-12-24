@@ -7,10 +7,15 @@ import { randomUUID } from 'node:crypto'
 import process from 'node:process'
 import { getEnv } from '@stacksjs/env'
 
-/** No Mac app can be signed without these. */
-export const REQUIRED_KEYS = ['APPLE_APPLICATION_CERTIFICATE', 'APPLE_CERTIFICATE_PASSWORD'] as const
-/** The workflow falls back to a GitHub secret for any of these that is not in the file. */
-export const OPTIONAL_KEYS = ['APP_STORE_CONNECT_API_KEY_ID', 'APP_STORE_CONNECT_API_ISSUER_ID', 'APP_STORE_CONNECT_API_KEY', 'PANTRY_TOKEN'] as const
+/** The first two sign the app, the next three have Apple notarize it, and the last publishes it to Pantry. */
+export const RELEASE_KEYS = [
+  'APPLE_APPLICATION_CERTIFICATE',
+  'APPLE_CERTIFICATE_PASSWORD',
+  'APP_STORE_CONNECT_API_KEY_ID',
+  'APP_STORE_CONNECT_API_ISSUER_ID',
+  'APP_STORE_CONNECT_API_KEY',
+  'PANTRY_TOKEN',
+] as const
 
 type Values = Record<string, string>
 
@@ -20,7 +25,7 @@ export function readReleaseKeys(file = '.env.production', cwd?: string): Values 
     throw new Error(`${file} cannot be read. DOTENV_PRIVATE_KEY_PRODUCTION has to be the key in .env.keys.`)
   const values = JSON.parse(all.output) as Values
   const found: Values = {}
-  for (const name of [...REQUIRED_KEYS, ...OPTIONAL_KEYS]) {
+  for (const name of RELEASE_KEYS) {
     // A key that went through a dotenv file may have its line breaks written out.
     const value = values[name]?.replaceAll('\\n', '\n').trim()
     if (value?.startsWith('encrypted:'))
@@ -28,9 +33,9 @@ export function readReleaseKeys(file = '.env.production', cwd?: string): Values 
     if (value)
       found[name] = value
   }
-  const missing = REQUIRED_KEYS.filter(name => !found[name])
+  const missing = RELEASE_KEYS.filter(name => !found[name])
   if (missing.length)
-    throw new Error(`${file} has no ${missing.join(' and no ')}.`)
+    throw new Error(`${file} has no ${missing.join(', ')}.`)
   return found
 }
 
