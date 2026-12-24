@@ -418,6 +418,22 @@ export async function resolveAndValidateSafeUrl(
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>
 
 /**
+ * The request sent to the very address that was checked. Asking for the name
+ * again could get a different answer, which is how DNS rebinding reaches a
+ * private address. The certificate is still checked against the name.
+ */
+function pinnedTo(check: { url: URL, resolvedIps?: string[] }, init: RequestInit): { url: string, init: RequestInit } {
+  const ip = check.resolvedIps?.find(address => !address.includes(':')) ?? check.resolvedIps?.[0]
+  if (!ip || ip === check.url.hostname)
+    return { url: check.url.toString(), init }
+  const url = new URL(check.url)
+  url.hostname = ip.includes(':') ? `[${ip}]` : ip
+  const headers = new Headers(init.headers)
+  headers.set('host', check.url.host)
+  return { url: url.toString(), init: { ...init, headers, tls: { serverName: check.url.hostname } } as RequestInit }
+}
+
+/**
  * SSRF-safe outbound HTTPS fetch: validates DNS before every hop, uses
  * `redirect: 'manual'`, and re-validates every 3xx redirect target (max 3 hops).
  */
@@ -436,6 +452,7 @@ export async function safeExternalFetch(
   const maxRedirects = options.maxRedirects ?? 3
   const timeoutMs = options.timeoutMs ?? 8000
   let currentUrl = rawUrl
+  let request = init
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
     const check = options.skipDnsInCustomFetch
@@ -445,8 +462,9 @@ export async function safeExternalFetch(
       throw new Error(check.error)
     }
 
-    const res = await fetchImpl(check.url.toString(), {
-      ...init,
+    const target = fetchImpl !== fetch ? { url: check.url.toString(), init: request } : pinnedTo(check, request)
+    const res = await fetchImpl(target.url, {
+      ...target.init,
       redirect: 'manual',
       signal: init.signal ?? AbortSignal.timeout(timeoutMs),
     })
@@ -458,7 +476,15 @@ export async function safeExternalFetch(
       if (hop === maxRedirects) {
         throw new Error(`Too many redirects (max ${maxRedirects})`)
       }
-      currentUrl = new URL(location, check.url).toString()
+      const next = new URL(location, check.url)
+      // Credentials were meant for the first host, not for wherever it points.
+      if (next.origin !== check.url.origin) {
+        const headers = new Headers(request.headers)
+        for (const name of ['authorization', 'cookie', 'x-api-key', 'x-auth-token'])
+          headers.delete(name)
+        request = { ...request, headers }
+      }
+      currentUrl = next.toString()
       continue
     }
 
