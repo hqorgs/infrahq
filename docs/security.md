@@ -10,7 +10,8 @@ InfraHQ is designed from the ground up as a security-first multi-cloud PaaS cont
 
 ## 2. Authentication, Sessions & Access Control
 
-- **Passkeys, Magic Links, OIDC SSO & SCIM:** Passwordless sign-in backed by `AuthSessionService`, hardware passkey step-up (`WebAuthn`), and enterprise OIDC/SAML SSO with SCIM directory provisioning.
+- **Passwords, Passkeys & Two-Factor Codes:** Sessions are opened by `AuthSessionService`. A reset link works once, for 30 minutes, and signs the account out everywhere.
+- **Single Sign-On (OpenID Connect):** A workspace signs its people in through its own provider once DNS shows the email domain is its own. Such a session is good for that workspace alone, lasts 12 hours, and cannot change the account's second factors. Only owners can change the settings, and owners keep their password when passwords are otherwise refused. SAML and SCIM are not supported.
 - **Fine-Grained RBAC & Custom Roles:** Built-in roles (`owner`, `admin`, `developer`, `viewer`) plus custom permission grants enforced via `app/Support/team-permissions.ts`.
 - **Break-Glass Access & Production Approval Gates:** High-risk actions (production rollbacks, secret reveals, destructive deletes) enforce dual-approval policies and immutable audit logs.
 - **IP Allowlists & Per-Token Rate Limits:** Team CIDR allowlists (`ipInRanges`) and sliding-window rate limiting protect every API route.

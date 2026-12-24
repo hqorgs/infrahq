@@ -33,6 +33,16 @@ Open `/auth/register` to create the first account.
 
 Back up the SQLite file and `APP_KEY`, apart from each other. The stored cloud credentials are encrypted with the key and cannot be read without it. `./buddy infra:rotate-key` moves them to a new one. `./buddy infra:upgrade` shows how to update each kind of install.
 
+## Signing in
+
+Someone who forgot their password asks for a link on the sign-in page. It is mailed when `COMMSHQ_KEY` is set. Otherwise make one yourself:
+
+```bash
+./buddy infra:reset-password --email you@example.com
+```
+
+To use your company's identity provider, open Governance, then Firewall, sign-on & secrets. It works with any OpenID Connect provider on a public https address.
+
 ## Settings
 
 | Variable | Meaning |
@@ -49,6 +59,8 @@ Back up the SQLite file and `APP_KEY`, apart from each other. The stored cloud c
 | `INFRAHQ_DEMO_DATA` | `1` fills the first workspace with samples. Not for a real install |
 | `GITHUB_WEBHOOK_SECRET`, `GITLAB_WEBHOOK_SECRET`, `BITBUCKET_WEBHOOK_SECRET` | Push webhooks are refused without the secret of their host |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Paid plans. Without them no plan can be changed |
+| `INFRAHQ_CANCELED_PLAN` | The plan a workspace gets when it stops paying you, such as `pro`. Without it that is Open Source, which has no limits |
+| `COMMSHQ_KEY` | Sends mail through CommsHQ. Without it no mail is sent |
 | `HQORGS_TOKEN` | Lets `./buddy hq:setup-self` create keys at the HQ services |
 
 A server that is backed up needs `INFRAHQ_BACKUP_KEY` in the environment of its backup job. The archive is encrypted with it.
