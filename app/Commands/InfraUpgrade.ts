@@ -1,28 +1,22 @@
-/**
- * Self-Hosted Blue/Green Updater (`buddy infra:upgrade`, `#641`).
- */
 import { defineCommand, log } from '@stacksjs/cli'
-import { verifyGeneratedModelMigrations } from '../Support/model-schema-runner'
+import { APP_VERSION } from '../Support/version'
 
-export function planSelfHostedUpgrade(targetVersion = '1.4.0') {
-  const migrationCheck = verifyGeneratedModelMigrations()
-  return {
-    ok: migrationCheck.ok,
-    targetVersion,
-    steps: [
-      'Create pre-upgrade encrypted SQLite/Postgres backup snapshot to StorageHQ/R2',
-      'Verify 100% model-driven migrations match app/Models/*.ts',
-      `Download & verify Cosign + SHA-256 checksum for InfraHQ v${targetVersion}`,
-      'Run atomic blue/green swap and probe /api/health (auto-revert on failure)',
-    ],
-    migrationCheck,
-  }
-}
+/** What to do to update each kind of install. Nothing here is done for you. */
+export const UPGRADE_STEPS = {
+  server: [
+    'cp -a /var/lib/infrahq /var/lib/infrahq.before-upgrade',
+    'curl -fsSL https://infrahq.org/install.sh | sudo bash',
+  ],
+  docker: ['docker compose pull', 'docker compose up -d'],
+  kubernetes: ['helm upgrade infrahq oci://ghcr.io/hqorgs/charts/infrahq --reuse-values'],
+} as const
 
 export default defineCommand({
   name: 'infra:upgrade',
-  description: 'Run zero-downtime blue/green self-hosted InfraHQ upgrade with automatic pre-backup and rollback',
+  description: 'Show how to update this InfraHQ install',
   handle() {
-    log.info(JSON.stringify(planSelfHostedUpgrade(), null, 2))
+    log.info(`This is InfraHQ ${APP_VERSION}. Back up its data and APP_KEY, then run:`)
+    for (const [kind, steps] of Object.entries(UPGRADE_STEPS))
+      log.info(`${kind}:\n${steps.map(step => `  ${step}`).join('\n')}`)
   },
 })

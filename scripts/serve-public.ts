@@ -10,6 +10,7 @@ const files = new Map([
   ['/favicon.ico', 'favicon.ico'],
   ['/og-image.svg', 'og-image.svg'],
   ['/robots.txt', 'robots.txt'],
+  ['/install.sh', 'install.sh'],
   ['/sitemap.xml', 'sitemap.xml'],
   ['/llms.txt', 'llms.txt'],
   ['/map.svg', 'map.svg'],

@@ -166,29 +166,6 @@ export function exportWorkspaceTerraformHcl(teamId: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// #970 1-Command Pantry-Powered Self-Host Installer
-// ---------------------------------------------------------------------------
-export function generateSelfHostInstallScript(baseUrl = 'https://infrahq.org'): string {
-  return [
-    '#!/usr/bin/env bash',
-    '# InfraHQ Self-Host Installer (Powered by Pantry + Bun + Caddy)',
-    'set -euo pipefail',
-    'echo "[infrahq] Installing Pantry package & service manager..."',
-    'curl -fsSL https://pantry.dev | bash',
-    'export PATH="$HOME/.pantry/bin:$HOME/.local/bin:$PATH"',
-    'echo "[infrahq] Provisioning Bun, SQLite3, Valkey, and Caddy via Pantry..."',
-    'pantry install bun sqlite3 valkey caddy',
-    'mkdir -p /opt/infrahq && cd /opt/infrahq',
-    `echo "[infrahq] Downloading InfraHQ control plane from ${baseUrl}..."`,
-    'git clone --depth 1 https://github.com/hqorgs/infrahq.git . || git pull --ff-only',
-    'bun install --frozen-lockfile',
-    'cp -n .env.example .env || true',
-    'pantry enable valkey caddy || true',
-    'echo "[infrahq] Ready! Run: bun run dev  (or configure systemd unit via buddy infra:upgrade)"',
-  ].join('\n')
-}
-
-// ---------------------------------------------------------------------------
 // #971 Typed TypeScript & PHP SDK Spec Manifest
 // ---------------------------------------------------------------------------
 export function buildSdkGeneratorManifest(baseHost: string) {

@@ -8,6 +8,8 @@
  *   - HQ Release Markers, BugHQ Regression Guard, AI Incident Investigator & Support Ticket (#959-#966)
  *   - Terraform HCL Export, CI/CD OIDC Workflows, Self-Host `install.sh` & SDK Manifest (#968-#971)
  */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { route } from '@stacksjs/router'
 import { evaluateAiGatewayBudgetGuardrail, investigateDeploymentOrCrashIncident } from '../app/Services/AiCopilotService'
 import { inspectLocalCredentialHealth } from '../app/Desktop/local-discovery'
@@ -24,7 +26,7 @@ import {
   evaluateDeploymentCostPreFlight,
   planPrEphemeralDbBranch,
 } from '../app/Services/NextGenPaaSService'
-import { buildSdkGeneratorManifest, exportWorkspaceTerraformHcl, generateGitHubActionsOidcWorkflow, generateGitLabCiOidcPipeline, generateSelfHostInstallScript } from '../app/Services/DevWorkflowExportService'
+import { buildSdkGeneratorManifest, exportWorkspaceTerraformHcl, generateGitHubActionsOidcWorkflow, generateGitLabCiOidcPipeline } from '../app/Services/DevWorkflowExportService'
 import { auditDomainCertificatesExpiry, MAX_AUDITED_DOMAINS } from '../app/Services/DnsProviderService'
 import {
   buildExternalSecretsSyncPlan,
@@ -593,9 +595,8 @@ route.get('/api/export/workflow', (request: any) => {
   })
 })
 
-route.get('/install.sh', (request: any) => new Response(generateSelfHostInstallScript(normalizeBaseHost(request)), {
-  status: 200,
-  headers: { 'content-type': 'text/x-shellscript; charset=utf-8' },
+route.get('/install.sh', () => new Response(readFileSync(join(import.meta.dir, '../scripts/install.sh'), 'utf8'), {
+  headers: { 'content-type': 'text/x-shellscript; charset=utf-8', 'cache-control': 'public, max-age=300' },
 }))
 
 route.get('/api/sdk/manifest', (request: any) => conditionalJsonResponse(request, buildSdkGeneratorManifest(normalizeBaseHost(request))))

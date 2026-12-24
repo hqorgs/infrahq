@@ -54,7 +54,6 @@ import {
   exportWorkspaceTerraformHcl,
   generateGitHubActionsOidcWorkflow,
   generateGitLabCiOidcPipeline,
-  generateSelfHostInstallScript,
 } from '../app/Services/DevWorkflowExportService'
 import { auditDomainCertificatesExpiry } from '../app/Services/DnsProviderService'
 import {
@@ -407,7 +406,6 @@ describe('Round 10 Pillars 2-6: Cloud Execution, Pantry Polyglot, Security, FinO
     expect(generateGitLabCiOidcPipeline({ projectSlug: 'shop' })).toContain('INFRAHQ_ID_TOKEN')
     provisionServer({ name: 'tf-eu-01', provider: 'hetzner', region: 'fsn1' }, CTX_A)
     expect(exportWorkspaceTerraformHcl(CTX_A.teamId)).toContain('resource "infrahq_server"')
-    expect(generateSelfHostInstallScript()).toContain('https://pantry.dev')
     expect(buildSdkGeneratorManifest('https://infrahq.org').specs.laravelCloud).toContain('/api/cloud/openapi.json')
 
     expect(await runInfraCompatCliAction('ssh', 'no-such-server')).toMatchObject({ ok: false })

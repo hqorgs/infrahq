@@ -8,8 +8,6 @@
  *   - 30-App Self-Hosted Marketplace Blueprints, Multi-Framework OSCAL Export, MCP OAuth 2.1 Discovery
  *   - Public /docs and /changelog routes
  */
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import type { HqServiceSlug } from '../app/Support/state-store'
 import { secureJsonResponse } from '../app/Middleware/PlatformSecurityMiddleware'
 import { route } from '@stacksjs/router'
@@ -108,17 +106,6 @@ route.view('/compare/railway', 'compare/railway')
 route.view('/compare/coolify', 'compare/coolify')
 route.view('/compare/render', 'compare/render')
 route.view('/compare/fly-io', 'compare/fly-io')
-
-route.get('/install.sh', () => {
-  const scriptPath = join(process.cwd(), 'scripts', 'install.sh')
-  const body = existsSync(scriptPath)
-    ? readFileSync(scriptPath, 'utf8')
-    : '#!/usr/bin/env bash\necho "InfraHQ installer not found"\nexit 1\n'
-  return new Response(body, {
-    status: 200,
-    headers: { 'content-type': 'text/x-shellscript; charset=utf-8', 'cache-control': 'public, max-age=300' },
-  })
-})
 
 // ---------------------------------------------------------------------------
 // Deep 1-Click HQ Provisioning & Self-Dogfooding Telemetry

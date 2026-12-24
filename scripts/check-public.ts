@@ -6,7 +6,7 @@ const dir = join(import.meta.dir, '../storage/framework/runtime/public-release')
 const entry = await import(join(dir, 'serve-public.ts'))
 const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: entry.servePublic })
 try {
-  for (const path of ['/', '/pricing', '/pricing/', '/site.css', '/map.svg', '/spend.svg', '/telemetry.svg', '/sankey.svg', '/favicon.svg', '/og-image.svg', '/robots.txt']) {
+  for (const path of ['/', '/pricing', '/pricing/', '/site.css', '/map.svg', '/spend.svg', '/telemetry.svg', '/sankey.svg', '/favicon.svg', '/og-image.svg', '/robots.txt', '/install.sh']) {
     const res = await fetch(new URL(path, server.url))
     assert.equal(res.status, 200, path)
     const body = await res.text()

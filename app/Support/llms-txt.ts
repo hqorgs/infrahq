@@ -7,7 +7,7 @@ export function buildLlmsTxt(): string {
     '',
     '## Install Native macOS App & Self-Host',
     '- Pantry macOS App: `pantry install infrahq.org`',
-    '- 1-Command Self-Host: `curl -fsSL https://infrahq.org/install.sh | sh`',
+    '- 1-Command Self-Host: `curl -fsSL https://infrahq.org/install.sh | sudo bash`',
     '- GitHub Releases: https://github.com/hqorgs/infrahq/releases',
     '',
     '## Key Endpoints',

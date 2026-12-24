@@ -132,8 +132,8 @@ const faqs = [
     a: 'In the self-hosted web app, credentials are encrypted at rest with HKDF-SHA256 and AES-256-GCM envelope encryption. In the native macOS app, InfraHQ reads ~/.aws/credentials, ~/.config/gcloud, and ~/.config/hcloud/cli.toml locally without uploading raw secrets.',
   },
   {
-    q: 'How do hard spend caps stop viral bandwidth bills?',
-    a: 'When projected spend hits 100% of a workspace budget cap, InfraHQ automatically hibernates non-production preview environments and fires webhook alerts instead of letting metered serverless egress run unchecked.',
+    q: 'What happens when I reach my spend cap?',
+    a: 'When projected spend hits 100% of a workspace budget cap, InfraHQ sends a webhook alert and sets your preview environments to hibernating. It does not switch off machines, and production is left alone.',
   },
   {
     q: 'Does InfraHQ replace Vercel, Laravel Forge, or Datadog?',
@@ -171,6 +171,7 @@ await Bun.write(`${target}/favicon.svg`, Bun.file('public/favicon.svg'))
 await Bun.write(`${target}/favicon.ico`, Bun.file('public/favicon.ico'))
 await Bun.write(`${target}/og-image.svg`, Bun.file('public/og-image.svg'))
 await Bun.write(`${target}/robots.txt`, Bun.file('public/robots.txt'))
+await Bun.write(`${target}/install.sh`, Bun.file('scripts/install.sh'))
 await Bun.write(`${target}/map.svg`, map)
 await Bun.write(`${target}/spend.svg`, spend)
 await Bun.write(`${target}/telemetry.svg`, telemetry)
@@ -221,6 +222,7 @@ if (process.env.HQ_PUBLIC_SITE_ONLY === '1') {
     'favicon.ico',
     'og-image.svg',
     'robots.txt',
+    'install.sh',
     'map.svg',
     'spend.svg',
     'telemetry.svg',
