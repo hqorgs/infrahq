@@ -50,10 +50,14 @@ on:
         type: boolean
 
 env:
-  # The built-in token is enough for commits, pull requests and issues.
+  # The built-in token is enough for commits and issues. It may open pull
+  # requests only when the repository allows that (Settings > Actions > General).
+  # Without it, set BUDDY_TOKEN: a token with contents, pull requests and
+  # workflows write access.
   # BUDDY_BOT_TOKEN (a PAT with `repo` and `workflow` scope) is only needed if
   # you want buddy-bot to update workflow files themselves.
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  BUDDY_TOKEN: ${{ secrets.BUDDY_TOKEN }}
   BUDDY_BOT_TOKEN: ${{ secrets.BUDDY_BOT_TOKEN }}
 
 permissions:
