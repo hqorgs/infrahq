@@ -107,6 +107,7 @@ import {
   upsertCloudEnvVariables,
   verifyCloudDomain,
 } from '../app/Services/Compat/CloudCompatService'
+import { eventStreamResponse } from '../app/Support/event-stream'
 import { getDeployment, listDeployments, listEnvironments, listManagedDatabases, listProjects } from '../app/Support/state-store'
 
 /** Answers an environment name that several applications share as the conflict it is. */
@@ -1149,19 +1150,9 @@ route.get('/deployments/{deployment}/logs/stream', (request: any) => {
   const dep = getDeployment(readCompatParam(request, 'deployment'), g.ctx.teamId)
   if (!dep)
     return jsonApiError(404, 'Not Found', 'Deployment not found.')
-  const enc = new TextEncoder()
-  const lines = dep.buildLogs?.length ? dep.buildLogs : ['[cloud] Cloned repository', '[cloud] Pantry dependencies installed', '[cloud] Atomic zero-downtime cutover complete']
-  const stream = new ReadableStream({
-    start(controller) {
-      for (let i = 0; i < lines.length; i++) {
-        controller.enqueue(enc.encode(`id: ${dep.id}-${i}\nevent: log\ndata: ${JSON.stringify({ line: lines[i], deployment_id: dep.id })}\n\n`))
-      }
-      controller.enqueue(enc.encode(`event: done\ndata: ${JSON.stringify({ status: dep.status, deployment_id: dep.id })}\n\n`))
-      controller.close()
-    },
-  })
-  return new Response(stream, {
-    status: 200,
-    headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' },
+  return eventStreamResponse((stream) => {
+    dep.buildLogs.forEach((line, i) => stream.send('log', { line, deployment_id: dep.id }, `${dep.id}-${i}`))
+    stream.send('done', { status: dep.status, deployment_id: dep.id })
+    stream.close()
   })
 })

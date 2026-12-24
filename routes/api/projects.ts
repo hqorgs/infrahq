@@ -27,6 +27,7 @@ import { receiveGitWebhook } from '../../app/Services/GitWebhookService'
 import { getPreviewAllowedIps, setPreviewAllowedIps } from '../../app/Services/PreviewAuthService'
 import { diagnoseDeploymentById } from '../../app/Services/ServerlessAndAiService'
 import { guard, jsonStatus, readBody, readParam, readRawBody } from '../../app/Support/http'
+import { eventStreamResponse } from '../../app/Support/event-stream'
 import { getRealtimeChannelHistory, subscribeRealtimeChannel } from '../../app/Support/realtime-bus'
 import {
   findProjectByDeployHook,
@@ -165,52 +166,27 @@ route.get('/deployments/{id}/logs/stream', (request: any) => {
     return response.json({ ok: false, error: 'Deployment not found' }, 404)
 
   const lastEventId = readRequestHeader(request, 'last-event-id') || undefined
-  const encoder = new TextEncoder()
   const channel = `deploy:${dep.id}:logs`
   const terminal = dep.status === 'live' || dep.status === 'failed' || dep.status === 'rolled_back' || dep.status === 'cancelled'
 
-  const stream = new ReadableStream({
-    start(controller) {
-      const history = getRealtimeChannelHistory(channel, lastEventId)
-      if (history.length > 0) {
-        for (const msg of history) {
-          controller.enqueue(encoder.encode(`id: ${msg.id}\nevent: ${msg.event}\ndata: ${JSON.stringify(msg.data)}\n\n`))
-        }
-      }
-      else {
-        dep.buildLogs.forEach((line, i) => {
-          controller.enqueue(encoder.encode(`id: ${i + 1}\nevent: log\ndata: ${JSON.stringify({ line, status: dep.status })}\n\n`))
-        })
-      }
+  return eventStreamResponse((stream) => {
+    const history = getRealtimeChannelHistory(channel, lastEventId)
+    if (history.length > 0)
+      history.forEach(message => stream.send(message.event, message.data, message.id))
+    else if (!lastEventId)
+      dep.buildLogs.forEach(line => stream.send('log', { line, status: dep.status }))
 
-      if (terminal) {
-        controller.enqueue(encoder.encode(`event: done\ndata: ${JSON.stringify({ id: dep.id, status: dep.status, durationMs: dep.durationMs })}\n\n`))
-        controller.close()
-        return
-      }
-
-      const unsubscribe = subscribeRealtimeChannel(channel, (msg) => {
-        try {
-          controller.enqueue(encoder.encode(`id: ${msg.id}\nevent: ${msg.event}\ndata: ${JSON.stringify(msg.data)}\n\n`))
-          if (msg.event === 'done') {
-            unsubscribe()
-            controller.close()
-          }
-        }
-        catch {
-          unsubscribe()
-        }
-      })
-    },
-  })
-
-  return new Response(stream, {
-    status: 200,
-    headers: {
-      'content-type': 'text/event-stream; charset=utf-8',
-      'cache-control': 'no-cache, no-transform',
-      'x-accel-buffering': 'no',
-    },
+    if (terminal) {
+      if (history.at(-1)?.event !== 'done')
+        stream.send('done', { id: dep.id, status: dep.status, durationMs: dep.durationMs })
+      stream.close()
+      return
+    }
+    stream.onClose(subscribeRealtimeChannel(channel, (message) => {
+      stream.send(message.event, message.data, message.id)
+      if (message.event === 'done')
+        stream.close()
+    }))
   })
 })
 

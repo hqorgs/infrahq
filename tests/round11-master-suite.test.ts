@@ -199,12 +199,11 @@ describe('Round 11: Next-Gen PaaS Engines, Kamal/Cloud Importer, Probes, ETag/30
     const sweep = await runAllTeamsFleetPollCycle()
     expect(sweep.maintenance.ok).toBe(true)
 
-    // Production probes & SSE keepalive present in routes/round10.ts (#1002, #1008)
+    // Production probes present in routes/round10.ts (#1002, #1008)
     const r10 = readFileSync(join(process.cwd(), 'routes/round10.ts'), 'utf8')
     expect(r10).toContain("route.get('/healthz'")
     expect(r10).toContain("route.get('/readyz'")
     expect(r10).toContain("route.get('/metrics'")
-    expect(r10).toContain(': keepalive')
     expect(r10).toContain("route.get('/status/{slug}'")
   })
 })

@@ -15,6 +15,7 @@ import {
   readCompatQuery,
 } from '../app/Services/Compat/CompatHttp'
 import type { EnvoyerHeartbeat, EnvoyerProjectRecord } from '../app/Services/EnvoyerDeploymentService'
+import { eventStreamResponse } from '../app/Support/event-stream'
 import { roleCan } from '../app/Support/team-permissions'
 import {
   addEnvoyerDeploymentHook,
@@ -353,17 +354,12 @@ route.get('/deployments/{deployment}/stream', (request: any) => {
   const dep = getEnvoyerDeployment(readCompatParam(request, 'deployment'), g.ctx.teamId)
   if (!dep)
     return compatJson({ message: 'Deployment not found' }, 404)
-  const enc = new TextEncoder()
-  const stream = new ReadableStream({
-    start(controller) {
-      for (const s of dep.steps) {
-        controller.enqueue(enc.encode(`event: step\ndata: ${JSON.stringify({ id: s.id, name: s.name, stage: s.stage, server: s.serverName, status: s.status, output: s.output, durationMs: s.durationMs })}\n\n`))
-      }
-      controller.enqueue(enc.encode(`event: done\ndata: ${JSON.stringify({ id: dep.id, status: dep.status, activeSymlinkPath: dep.activeSymlinkPath, durationMs: dep.durationMs })}\n\n`))
-      controller.close()
-    },
+  return eventStreamResponse((stream) => {
+    for (const s of dep.steps)
+      stream.send('step', { id: s.id, name: s.name, stage: s.stage, server: s.serverName, status: s.status, output: s.output, durationMs: s.durationMs })
+    stream.send('done', { id: dep.id, status: dep.status, activeSymlinkPath: dep.activeSymlinkPath, durationMs: dep.durationMs })
+    stream.close()
   })
-  return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' } })
 })
 
 // Secret Push-to-Deploy Webhook Trigger

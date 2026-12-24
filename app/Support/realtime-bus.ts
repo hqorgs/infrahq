@@ -68,12 +68,27 @@ export function subscribeRealtimeChannel(
   }
 }
 
+/** Ids sort by when they were made, across channels and across restarts. */
+function parsePosition(id: string): [ms: number, seq: number] | null {
+  const match = /^([0-9a-z]{8,9})-(\d+)$/.exec(id)
+  return match ? [Number.parseInt(match[1]!, 36), Number(match[2])] : null
+}
+
+/** An id that stands for this moment, for a listener that has received nothing yet. */
+export function currentRealtimePosition(): string {
+  return `${Date.now().toString(36)}-${seq}`
+}
+
+/** What a channel said after `afterId`, which may be an id from another channel. */
 export function getRealtimeChannelHistory(channel: string, afterId?: string): RealtimeChannelMessage[] {
   const hist = ringHistory.get(channel) ?? []
-  if (!afterId)
+  const after = afterId ? parsePosition(afterId) : null
+  if (!after)
     return [...hist]
-  const idx = hist.findIndex(m => m.id === afterId)
-  return idx === -1 ? [...hist] : hist.slice(idx + 1)
+  return hist.filter((message) => {
+    const [ms, number] = parsePosition(message.id)!
+    return ms > after[0] || (ms === after[0] && number > after[1])
+  })
 }
 
 export function activeRealtimeChannelStats(): { channels: number, subscribers: number } {

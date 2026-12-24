@@ -56,7 +56,8 @@ import {
   simulateMultiRegionFailoverDrill,
 } from '../app/Services/ReliabilityFinOpsMoatService'
 import { buildDatabaseBackupAndRestoreDrill, listSshSessionRecordings, recordSshSessionCast } from '../app/Services/SshExecutorService'
-import { activeRealtimeChannelStats, getRealtimeChannelHistory, subscribeRealtimeChannel } from '../app/Support/realtime-bus'
+import { eventStreamResponse } from '../app/Support/event-stream'
+import { activeRealtimeChannelStats, currentRealtimePosition, getRealtimeChannelHistory, subscribeRealtimeChannel } from '../app/Support/realtime-bus'
 import { getStateDb, listEnvironments, listEnvSecrets, listServers, recordAuditLog } from '../app/Support/state-store'
 import { globalShutdownController } from '../app/Middleware/PlatformSecurityMiddleware'
 import { readRequestHeader } from '../app/Support/team-permissions'
@@ -122,62 +123,22 @@ route.get('/api/events/stream', (request: any) => {
     `private-team.${g.ctx.teamId}.jobs`,
   ]
   const lastEventId = readRequestHeader(request, 'last-event-id') || readCompatQuery(request, 'lastEventId') || undefined
-  const encoder = new TextEncoder()
   const oneshot = readCompatQuery(request, 'oneshot') === '1'
-  const unsubs: Array<() => void> = []
-  let keepaliveTimer: ReturnType<typeof setInterval> | undefined
-
-  const stream = new ReadableStream({
-    start(controller) {
-      const send = (event: string, data: unknown, id?: string) => {
-        const lines: string[] = []
-        if (id)
-          lines.push(`id: ${id}`)
-        lines.push(`event: ${event}`)
-        lines.push(`data: ${JSON.stringify(data)}`)
-        lines.push('', '')
-        controller.enqueue(encoder.encode(lines.join('\n')))
-      }
-      send('connected', { teamId: g.ctx.teamId, channels, resumedAfter: lastEventId || null, ts: new Date().toISOString() }, `init-${Date.now()}`)
-      for (const ch of channels) {
-        for (const msg of getRealtimeChannelHistory(ch, lastEventId).slice(-10)) {
-          send(msg.event, msg.data, msg.id)
-        }
-      }
-      if (oneshot) {
-        controller.close()
-        return
-      }
-      for (const ch of channels) {
-        unsubs.push(subscribeRealtimeChannel(ch, (msg) => {
-          try {
-            send(msg.event, msg.data, msg.id)
-          }
-          catch {}
-        }))
-      }
-      keepaliveTimer = setInterval(() => {
-        try {
-          controller.enqueue(encoder.encode(': keepalive\n\n'))
-        }
-        catch {}
-      }, 25_000)
-    },
-    cancel() {
-      if (keepaliveTimer)
-        clearInterval(keepaliveTimer)
-      for (const fn of unsubs)
-        fn()
-    },
-  })
-
-  return new Response(stream, {
-    status: 200,
-    headers: {
-      'content-type': 'text/event-stream; charset=utf-8',
-      'cache-control': 'no-cache, no-transform',
-      connection: 'keep-alive',
-    },
+  return eventStreamResponse((stream) => {
+    // The id lets a browser that reconnects ask for what it missed and nothing else.
+    stream.send('connected', { teamId: g.ctx.teamId, channels, resumedAfter: lastEventId || null, ts: new Date().toISOString() }, currentRealtimePosition())
+    if (lastEventId || oneshot) {
+      channels
+        .flatMap(channel => getRealtimeChannelHistory(channel, lastEventId))
+        .sort((a, b) => a.timestamp.localeCompare(b.timestamp))
+        .forEach(message => stream.send(message.event, message.data, message.id))
+    }
+    if (oneshot) {
+      stream.close()
+      return
+    }
+    for (const channel of channels)
+      stream.onClose(subscribeRealtimeChannel(channel, message => stream.send(message.event, message.data, message.id)))
   })
 })
 
