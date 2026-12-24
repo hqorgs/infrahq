@@ -35,7 +35,7 @@ const target = 'storage/framework/runtime/public-site'
 if (process.env.HETZNER_API_TOKEN || process.env.GCP_SERVICE_ACCOUNT_JSON || process.env.INFRAHQ_LIVE_AWS === '1')
   throw new Error('Build the public site without cloud credentials')
 
-const fleet = await getFleetSnapshot()
+const fleet = await getFleetSnapshot({ sample: true })
 if (fleet.source !== 'baseline')
   throw new Error('Refusing to publish live inventory')
 

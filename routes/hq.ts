@@ -82,7 +82,7 @@ route.post('/api/public/mcp-demo', async (request: any) => {
   if (!allowedTools.has(toolName)) {
     return jsonNoStore({ jsonrpc: '2.0', id: body?.id ?? 1, error: { code: -32601, message: `Public demo allows read-only showcase tools only (${[...allowedTools].join(', ')})` } }, 400)
   }
-  const snap = await getFleetSnapshot({ teamId: 'team-default' })
+  const snap = await getFleetSnapshot({ sample: true })
   const demoPayloads: Record<string, unknown> = {
     infrahq_fleet_overview: { demo: true, totals: snap.totals, providers: Object.keys(snap.byProvider), sampleResources: snap.resources.slice(0, 3).map(r => ({ name: r.name, provider: r.provider, region: r.region, status: r.status })) },
     infrahq_spend_breakdown: { demo: true, mtdSpendCents: snap.totals.mtdSpendCents, projectedSpendCents: snap.totals.projectedSpendCents, potentialSavingsCents: snap.totals.potentialSavingsCents },

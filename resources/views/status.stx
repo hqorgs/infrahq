@@ -1,7 +1,7 @@
 @extends('layouts/default')
 
 <script server>
-import { buildPublicProjectStatusPage } from '../app/Services/NextGenPaaSService'
+import { buildPublicProjectStatusPage } from '../../app/Services/NextGenPaaSService'
 
 const statusData = buildPublicProjectStatusPage('infrahq-web')
 const pageTitle = `${statusData.name} Status`

@@ -16,7 +16,7 @@ const pageDescription = site.description
 const canonicalPath = '/'
 const navActive = '/'
 
-const snap = await getFleetSnapshot()
+const snap = await getFleetSnapshot({ sample: true })
 const worldMapSvg = renderFleetWorldMap(snap)
 const spendChartSvg = renderDailySpendChart(snap)
 const telemetrySvg = renderFleetTelemetryChart(snap)
