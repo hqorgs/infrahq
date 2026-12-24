@@ -3,7 +3,11 @@
 <script server>
 import { computePgTuneConfig } from '../../../app/Services/CloudRuntimeEngineService'
 import { getStorageDialectInfo } from '../../../app/Support/storage-dialect'
+import { pageWorkspace } from '../../../app/Support/page-context'
 
+definePageMeta({ middleware: ['workspace'] })
+
+pageWorkspace()
 const pageTitle = 'Database Studio, pgtune & PITR'
 const navActive = '/dashboard/studio'
 const dialectInfo = getStorageDialectInfo()

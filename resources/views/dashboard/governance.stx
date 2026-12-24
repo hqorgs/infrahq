@@ -3,7 +3,11 @@
 <script server>
 import { evaluatePolicyAdmission } from '../../../app/Services/DevDatabaseAndAiService'
 import { getEnterpriseSsoConfig, listWafRulePacks } from '../../../app/Services/EnterpriseSecurityService'
+import { pageWorkspace } from '../../../app/Support/page-context'
 
+definePageMeta({ middleware: ['workspace'] })
+
+const { teamId } = pageWorkspace()
 const pageTitle = 'Enterprise Governance, Policy-as-Code & OSCAL Compliance'
 const navActive = '/dashboard/governance'
 const govSeedJson = JSON.stringify({
@@ -17,8 +21,8 @@ const govSeedJson = JSON.stringify({
     region: 'us-east-1',
     estimatedMonthlyUsd: 120,
   }),
-  wafPacks: listWafRulePacks('team-default'),
-  sso: getEnterpriseSsoConfig('team-default'),
+  wafPacks: listWafRulePacks(teamId),
+  sso: getEnterpriseSsoConfig(teamId),
 }).replace(/</g, '\\u003c')
 </script>
 

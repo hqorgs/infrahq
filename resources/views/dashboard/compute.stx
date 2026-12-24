@@ -4,10 +4,14 @@
 import { formatUsdCents } from '../../../app/Billing/limits'
 import { renderFleetSparkline } from '../../../app/Services/ChartsAndMapsService'
 import { getFleetSnapshot } from '../../../app/Services/InfraInventoryService'
+import { pageWorkspace } from '../../../app/Support/page-context'
 
+definePageMeta({ middleware: ['workspace'] })
+
+const { teamId } = pageWorkspace()
 const pageTitle = 'Compute & Nodes'
 const navActive = '/dashboard/compute'
-const snap = await getFleetSnapshot()
+const snap = await getFleetSnapshot({ teamId })
 const providerColor: Record<string, string> = { aws: '#f59e0b', gcp: '#3b82f6', hetzner: '#ef4444' }
 const computeNodes = snap.resources
   .filter(r => ['compute', 'database', 'serverless', 'kubernetes'].includes(r.kind))

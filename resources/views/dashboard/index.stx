@@ -5,11 +5,15 @@ import { formatUsdCents } from '../../../app/Billing/limits'
 import { renderDailySpendChart, renderFleetSparkline, renderFleetTelemetryChart, renderFleetWorldMap } from '../../../app/Services/ChartsAndMapsService'
 import { analyzeArm64SpotSavings, getFleetSnapshot } from '../../../app/Services/InfraInventoryService'
 import { getBudgetSettings } from '../../../app/Support/state-store'
+import { pageWorkspace } from '../../../app/Support/page-context'
 
+definePageMeta({ middleware: ['workspace'] })
+
+const { teamId } = pageWorkspace()
 const pageTitle = 'Overview'
 const navActive = '/dashboard'
-const snap = await getFleetSnapshot()
-const budget = getBudgetSettings()
+const snap = await getFleetSnapshot({ teamId })
+const budget = getBudgetSettings(teamId)
 const armTipsCount = analyzeArm64SpotSavings(snap).recommendations.length
 const worldMapSvg = renderFleetWorldMap(snap)
 const dailySpendSvg = renderDailySpendChart(snap)

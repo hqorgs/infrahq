@@ -2,10 +2,14 @@
 
 <script server>
 import { getFleetSnapshot } from '../../../app/Services/InfraInventoryService'
+import { pageWorkspace } from '../../../app/Support/page-context'
 
+definePageMeta({ middleware: ['workspace'] })
+
+const { teamId } = pageWorkspace()
 const pageTitle = 'Agency & MSP Multi-Client Portal'
 const navActive = '/dashboard/agency'
-const agencySnap = await getFleetSnapshot()
+const agencySnap = await getFleetSnapshot({ teamId })
 const agencySeedJson = JSON.stringify({
   baseCloudUsd: Math.max(50, Math.round((agencySnap.totals.projectedSpendCents || 42000) / 100)),
   markupPct: 25,

@@ -3,13 +3,17 @@
 <script server>
 import { verifyAuditLogHashChain } from '../../../app/Services/EnterpriseSecurityService'
 import { listApiTokens, listAuditLogs } from '../../../app/Support/state-store'
+import { pageWorkspace } from '../../../app/Support/page-context'
 
+definePageMeta({ middleware: ['workspace'] })
+
+const { teamId, can } = pageWorkspace()
 const pageTitle = 'Immutable Audit Trail & API / MCP Tokens'
 const navActive = '/dashboard/audit'
-const chain = verifyAuditLogHashChain('team-default')
+const chain = verifyAuditLogHashChain(teamId)
 const auditSeedJson = JSON.stringify({
-  tokens: listApiTokens('team-default'),
-  auditLogs: listAuditLogs('team-default', 100),
+  tokens: can('keys.manage') ? listApiTokens(teamId) : [],
+  auditLogs: can('audit.view') ? listAuditLogs(teamId, 100) : [],
   auditChain: { valid: chain.valid, checked: chain.checkedCount, latestHash: chain.headHash },
 }).replace(/</g, '\\u003c')
 </script>

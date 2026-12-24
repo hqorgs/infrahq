@@ -5,17 +5,21 @@ import { formatUsdCents } from '../../../app/Billing/limits'
 import { renderDailySpendChart, renderSpendSankey } from '../../../app/Services/ChartsAndMapsService'
 import { computeFinOpsUnitEconomics, getArm64SpotRecommendations, getFleetSnapshot, getUpstreamProviderStatuses } from '../../../app/Services/InfraInventoryService'
 import { getBudgetSettings, getCloudCredits, listGpuNodes } from '../../../app/Support/state-store'
+import { pageWorkspace } from '../../../app/Support/page-context'
 
+definePageMeta({ middleware: ['workspace'] })
+
+const { teamId } = pageWorkspace()
 const pageTitle = 'Spend & FinOps Guardrails'
 const navActive = '/dashboard/spend'
-const snap = await getFleetSnapshot()
-const budget = getBudgetSettings()
-const cloudCredits = getCloudCredits()
+const snap = await getFleetSnapshot({ teamId })
+const budget = getBudgetSettings(teamId)
+const cloudCredits = getCloudCredits(teamId)
 const unitEconomics = computeFinOpsUnitEconomics(snap)
 const armSpotAdvisor = getArm64SpotRecommendations(snap)
 const armSpotSavingsLabel = formatUsdCents(armSpotAdvisor.reduce((s, r) => s + r.monthlySavingsCents, 0))
 const upstreamStatuses = getUpstreamProviderStatuses()
-const gpuNodes = listGpuNodes('team-default')
+const gpuNodes = listGpuNodes(teamId)
 const gpuHourlyCents = gpuNodes.filter(g => g.status === 'running').reduce((s, g) => s + g.hourlyCents, 0)
 const dailyChartSvg = renderDailySpendChart(snap)
 const sankeySvg = renderSpendSankey(snap)

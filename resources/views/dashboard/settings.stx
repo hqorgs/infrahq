@@ -2,10 +2,14 @@
 
 <script server>
 import { getLocalCloudDiscoveryStatus } from '../../../app/Services/InfraInventoryService'
+import { pageWorkspace } from '../../../app/Support/page-context'
 
+definePageMeta({ middleware: ['workspace'] })
+
+const { teamId } = pageWorkspace()
 const pageTitle = 'Settings'
 const navActive = '/dashboard/settings'
-const initialLocalStatus = getLocalCloudDiscoveryStatus('team-default')
+const initialLocalStatus = getLocalCloudDiscoveryStatus(teamId)
 const settingsSeedJson = JSON.stringify(initialLocalStatus).replace(/</g, '\\u003c')
 </script>
 

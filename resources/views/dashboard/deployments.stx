@@ -3,18 +3,22 @@
 <script server>
 import { getDeploymentHubSnapshot } from '../../../app/Services/DeploymentEngineService'
 import { listEnvoyerDeployments, listEnvoyerProjects } from '../../../app/Services/EnvoyerDeploymentService'
+import { pageWorkspace } from '../../../app/Support/page-context'
 
+definePageMeta({ middleware: ['workspace'] })
+
+const { teamId } = pageWorkspace()
 const pageTitle = 'Deployments'
 const navActive = '/dashboard/deployments'
-const initialHub = getDeploymentHubSnapshot()
-const initialEnvoyerProjects = listEnvoyerProjects('team-default')
-const initialEnvoyerDeploys = initialEnvoyerProjects[0] ? listEnvoyerDeployments(initialEnvoyerProjects[0].id, 'team-default') : []
+const initialHub = getDeploymentHubSnapshot(teamId)
+const initialEnvoyerProjects = listEnvoyerProjects(teamId)
+const initialEnvoyerDeploys = initialEnvoyerProjects[0] ? listEnvoyerDeployments(initialEnvoyerProjects[0].id, teamId) : []
 const deploymentsSeedJson = JSON.stringify({
   projects: initialHub.projects,
   environments: initialHub.environments,
   deployments: initialHub.deployments,
   freezes: initialHub.freezes,
-  envoyerProjects: initialEnvoyerProjects.map(p => ({ ...p, encryptedEnv: undefined })),
+  envoyerProjects: initialEnvoyerProjects.map(p => ({ ...p, encryptedEnv: undefined, deployToken: undefined })),
   envoyerDeployments: initialEnvoyerDeploys,
 }).replace(/</g, '\\u003c')
 </script>

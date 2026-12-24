@@ -3,10 +3,14 @@
 <script server>
 import { INFRA_PLAN_LIST } from '../../../app/Billing/limits'
 import { getWorkspaceBillingSnapshot } from '../../../app/Services/BillingService'
+import { pageWorkspace } from '../../../app/Support/page-context'
 
+definePageMeta({ middleware: ['workspace'] })
+
+const { teamId } = pageWorkspace()
 const pageTitle = 'Billing, Quotas & Subscriptions'
 const navActive = '/dashboard/billing'
-const initialBilling = getWorkspaceBillingSnapshot('team-default')
+const initialBilling = getWorkspaceBillingSnapshot(teamId)
 const billingSeedJson = JSON.stringify({
   billing: initialBilling,
   plans: INFRA_PLAN_LIST,

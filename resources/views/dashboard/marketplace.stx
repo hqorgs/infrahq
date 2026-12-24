@@ -2,7 +2,11 @@
 
 <script server>
 import { SELF_HOSTED_MARKETPLACE_BLUEPRINTS } from '../../../app/Services/EnterpriseAndEcosystemService'
+import { pageWorkspace } from '../../../app/Support/page-context'
 
+definePageMeta({ middleware: ['workspace'] })
+
+pageWorkspace()
 const pageTitle = 'Apps'
 const navActive = '/dashboard/marketplace'
 const marketplaceSeedJson = JSON.stringify(SELF_HOSTED_MARKETPLACE_BLUEPRINTS).replace(/</g, '\\u003c')

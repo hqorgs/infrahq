@@ -4,10 +4,14 @@
 import { estimateRegionCarbonFootprint } from '../../../app/Services/EnterpriseAndEcosystemService'
 import { computeDoraMetrics } from '../../../app/Services/ReliabilityFinOpsMoatService'
 import { listDeployments } from '../../../app/Support/state-store'
+import { pageWorkspace } from '../../../app/Support/page-context'
 
+definePageMeta({ middleware: ['workspace'] })
+
+const { teamId } = pageWorkspace()
 const pageTitle = 'AI FinOps Gateway, Log Clustering, DORA & Carbon'
 const navActive = '/dashboard/ai-gateway'
-const initialDeps = listDeployments('team-default')
+const initialDeps = listDeployments(teamId)
 const aiGatewaySeedJson = JSON.stringify({
   dora: computeDoraMetrics(initialDeps.map(d => ({ createdAt: d.createdAt, status: d.status, durationSec: d.durationSec }))),
   carbon: estimateRegionCarbonFootprint('fsn1', 4),

@@ -2,10 +2,14 @@
 
 <script server>
 import { getForgeInventory } from '../../../app/Services/ForgeServerService'
+import { pageWorkspace } from '../../../app/Support/page-context'
 
+definePageMeta({ middleware: ['workspace'] })
+
+const { teamId } = pageWorkspace()
 const pageTitle = 'Servers, Sites, Daemons & Databases (Forge)'
 const navActive = '/dashboard/servers'
-const initialForge = getForgeInventory()
+const initialForge = getForgeInventory(teamId)
 const serversSeedJson = JSON.stringify({
   servers: initialForge.servers,
   sites: initialForge.sites,

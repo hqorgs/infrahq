@@ -2,10 +2,14 @@
 
 <script server>
 import { buildServiceTopologyGraph } from '../../../app/Services/InfraInventoryService'
+import { pageWorkspace } from '../../../app/Support/page-context'
 
+definePageMeta({ middleware: ['workspace'] })
+
+const { teamId } = pageWorkspace()
 const pageTitle = 'Service & Infrastructure Topology'
 const navActive = '/dashboard/topology'
-const initialTopology = await buildServiceTopologyGraph('team-default')
+const initialTopology = await buildServiceTopologyGraph(teamId)
 const topologySeedJson = JSON.stringify(initialTopology).replace(/</g, '\\u003c')
 </script>
 

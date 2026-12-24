@@ -2,12 +2,16 @@
 
 <script server>
 import { getTeamJobsOverview } from '../../../app/Jobs/JobDispatcher'
+import { pageWorkspace } from '../../../app/Support/page-context'
 
+definePageMeta({ middleware: ['workspace'] })
+
+const { teamId, can } = pageWorkspace()
 const pageTitle = 'Background Jobs & Dead-Letter Queue'
 const navActive = '/dashboard/jobs'
-const initialJobs = getTeamJobsOverview('team-default')
+const initialJobs = getTeamJobsOverview(teamId)
 const jobsSeedJson = JSON.stringify({
-  jobs: initialJobs.jobs || [],
+  jobs: can('audit.view') ? initialJobs.jobs || [] : [],
   counts: initialJobs.counts || { queued: 0, running: 0, completed: 0, dlq: 0 },
 }).replace(/</g, '\\u003c')
 </script>

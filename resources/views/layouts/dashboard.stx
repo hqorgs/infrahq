@@ -1,5 +1,6 @@
 <script server>
 import { getFleetSnapshot } from '../../../app/Services/InfraInventoryService'
+import { pageWorkspace } from '../../../app/Support/page-context'
 import { getBudgetSettings } from '../../../app/Support/state-store'
 import {
   dashboardNav,
@@ -14,8 +15,9 @@ interface InheritedContext {
 
 const activePath = typeof navActive !== 'undefined' && navActive ? navActive : '/dashboard'
 const activeSectionId = getActiveSectionId(activePath)
-const layoutSnap = await getFleetSnapshot()
-const layoutBudget = getBudgetSettings()
+const { teamId: layoutTeamId } = pageWorkspace()
+const layoutSnap = await getFleetSnapshot({ teamId: layoutTeamId })
+const layoutBudget = getBudgetSettings(layoutTeamId)
 const layoutProjectedUsd = Number(((layoutSnap.totals.projectedSpendCents || 0) / 100).toFixed(2))
 const layoutBudgetUsd = Math.max(1, Number(layoutBudget.monthlyBudgetUsd || 1000))
 const layoutBudgetPct = Math.min(100, Math.round((layoutProjectedUsd / layoutBudgetUsd) * 100))

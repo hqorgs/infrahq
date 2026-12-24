@@ -3,12 +3,15 @@
 <script server>
 import { getFleetSnapshot } from '../../../app/Services/InfraInventoryService'
 import { getOverrideMap } from '../../../app/Support/state-store'
+import { pageWorkspace } from '../../../app/Support/page-context'
 
+definePageMeta({ middleware: ['workspace'] })
+
+const { teamId } = pageWorkspace()
 const pageTitle = 'Security Posture & SOC 2 Compliance'
 const navActive = '/dashboard/posture'
-const snap = await getFleetSnapshot()
-const activeTeamId = 'team-default'
-const overrides = getOverrideMap('posture', activeTeamId)
+const snap = await getFleetSnapshot({ teamId })
+const overrides = getOverrideMap('posture', teamId)
 const mergedFindings = snap.posture.map(f => ({
   ...f,
   status: overrides.get(f.id) ?? 'open',

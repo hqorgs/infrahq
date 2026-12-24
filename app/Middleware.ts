@@ -49,5 +49,6 @@ export default defineMiddleware({
   'verified': 'EnsureEmailIsVerified',
   'csrf': 'Csrf',
   'compress': 'Compress',
+  'workspace': 'Workspace' as never,
   'platform-security': 'PlatformSecurityMiddleware' as never,
 })

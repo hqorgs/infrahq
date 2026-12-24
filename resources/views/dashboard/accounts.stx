@@ -4,19 +4,23 @@
 import { formatUsdCents } from '../../../app/Billing/limits'
 import { getFleetSnapshot, getLocalCloudDiscoveryStatus } from '../../../app/Services/InfraInventoryService'
 import { getCloudCredits, listApiTokens, listStoredAccounts, listWebhookDeliveries, listWebhooks } from '../../../app/Support/state-store'
+import { pageWorkspace } from '../../../app/Support/page-context'
 
+definePageMeta({ middleware: ['workspace'] })
+
+const { teamId, can } = pageWorkspace()
 const pageTitle = 'Cloud Accounts & Alerts'
 const navActive = '/dashboard/accounts'
-const localClouds = getLocalCloudDiscoveryStatus('team-default')
-const liveSnap = await getFleetSnapshot({ teamId: 'team-default' })
-const cloudCredits = getCloudCredits('team-default')
+const localClouds = getLocalCloudDiscoveryStatus(teamId)
+const liveSnap = await getFleetSnapshot({ teamId })
+const cloudCredits = getCloudCredits(teamId)
 const activeAwsLabel = localClouds.selected.awsProfiles.join(', ') || 'Not selected'
 const activeGcpLabel = localClouds.selected.gcpProjects.join(', ') || 'Not selected'
 const accountsSeedJson = JSON.stringify({
-  accounts: listStoredAccounts('team-default').map(a => ({ id: a.id, provider: a.provider, label: a.label, region: a.region, status: a.status, allowWriteActions: a.allowWriteActions })),
-  webhooks: listWebhooks('team-default'),
-  deliveries: listWebhookDeliveries('team-default', 25),
-  tokens: listApiTokens('team-default'),
+  accounts: listStoredAccounts(teamId).map(a => ({ id: a.id, provider: a.provider, label: a.label, region: a.region, status: a.status, allowWriteActions: a.allowWriteActions })),
+  webhooks: listWebhooks(teamId),
+  deliveries: listWebhookDeliveries(teamId, 25),
+  tokens: can('keys.manage') ? listApiTokens(teamId) : [],
 }).replace(/</g, '\\u003c')
 </script>
 

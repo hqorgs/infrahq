@@ -1,21 +1,27 @@
 @extends('layouts/dashboard')
 
 <script server>
-import { listTeamInvites, listTeamMembers, listTeams } from '../../../app/Support/state-store'
+import { listTeamInvites, listTeamMembers } from '../../../app/Support/state-store'
+import { listTeamsVisibleTo } from '../../../app/Support/team-permissions'
+import { pageWorkspace } from '../../../app/Support/page-context'
 
+definePageMeta({ middleware: ['workspace'] })
+
+const workspace = pageWorkspace()
+const { teamId } = workspace
 const pageTitle = 'Team & RBAC Access'
 const navActive = '/dashboard/team'
 const teamSeedJson = JSON.stringify({
-  teams: listTeams(),
-  activeTeamId: 'team-default',
-  members: listTeamMembers('team-default'),
-  invites: listTeamInvites('team-default'),
+  teams: listTeamsVisibleTo(workspace),
+  activeTeamId: teamId,
+  members: listTeamMembers(teamId),
+  invites: listTeamInvites(teamId),
 }).replace(/</g, '\\u003c')
 </script>
 
 <script client>
 const teams = state<any[]>([])
-const activeTeamId = state('team-default')
+const activeTeamId = state('')
 const members = state<any[]>([])
 const invites = state<any[]>([])
 const inviteEmail = state('')
@@ -31,7 +37,7 @@ async function loadTeamData() {
     if (tRes.ok) {
       const tBody = await tRes.json()
       teams.set(tBody.data || [])
-      activeTeamId.set(tBody.activeTeamId || 'team-default')
+      activeTeamId.set(tBody.activeTeamId || '')
     }
     if (mRes.ok) {
       const mBody = await mRes.json()
@@ -131,7 +137,7 @@ onMount(() => {
     if (raw) {
       const seed = JSON.parse(raw)
       teams.set(seed.teams || [])
-      activeTeamId.set(seed.activeTeamId || 'team-default')
+      activeTeamId.set(seed.activeTeamId || '')
       members.set(seed.members || [])
       invites.set(seed.invites || [])
       return

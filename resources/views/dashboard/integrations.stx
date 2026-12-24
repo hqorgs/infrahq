@@ -2,11 +2,15 @@
 
 <script server>
 import { listHqEcosystemCatalog } from '../../../app/Services/ServerlessAndAiService'
+import { pageWorkspace } from '../../../app/Support/page-context'
 
+definePageMeta({ middleware: ['workspace'] })
+
+const { teamId } = pageWorkspace()
 const pageTitle = 'HQ Suite Federation & Add-Ons'
 const navActive = '/dashboard/integrations'
 const integrationsSeedJson = JSON.stringify({
-  catalog: listHqEcosystemCatalog('team-default'),
+  catalog: listHqEcosystemCatalog(teamId),
 }).replace(/</g, '\\u003c')
 </script>
 

@@ -2,14 +2,18 @@
 
 <script server>
 import { listDevTunnels, listGpuNodes, listPolicyRunbooks, listPostmortems } from '../../../app/Support/state-store'
+import { pageWorkspace } from '../../../app/Support/page-context'
 
+definePageMeta({ middleware: ['workspace'] })
+
+const { teamId, can } = pageWorkspace()
 const pageTitle = 'SRE Automation, GPU Fleet, Edge KV & Sovereign Cloud'
 const navActive = '/dashboard/ops'
 const opsSeedJson = JSON.stringify({
-  gpuFleet: listGpuNodes('team-default'),
-  runbooks: listPolicyRunbooks('team-default'),
-  tunnels: listDevTunnels('team-default'),
-  postmortems: listPostmortems('team-default'),
+  gpuFleet: listGpuNodes(teamId),
+  runbooks: listPolicyRunbooks(teamId),
+  tunnels: listDevTunnels(teamId),
+  postmortems: can('audit.view') ? listPostmortems(teamId) : [],
 }).replace(/</g, '\\u003c')
 </script>
 
