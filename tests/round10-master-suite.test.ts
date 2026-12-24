@@ -90,7 +90,7 @@ import {
 } from '../app/Services/ReliabilityFinOpsMoatService'
 import { buildDatabaseBackupAndRestoreDrill, listSshSessionRecordings, recordSshSessionCast } from '../app/Services/SshExecutorService'
 import { generateOpaqueToken, hashApiToken } from '../app/Support/crypto'
-import { insertApiToken, withStateTransaction } from '../app/Support/state-store'
+import { insertApiToken, listServers, withStateTransaction } from '../app/Support/state-store'
 import { authorizeRequest } from '../app/Support/team-permissions'
 import {
   buildNativeTerminalLaunchCommand,
@@ -411,7 +411,7 @@ describe('Round 10 Pillars 2-6: Cloud Execution, Pantry Polyglot, Security, FinO
     expect(buildSdkGeneratorManifest('https://infrahq.org').specs.laravelCloud).toContain('/api/cloud/openapi.json')
 
     expect(await runInfraCompatCliAction('ssh', 'no-such-server')).toMatchObject({ ok: false })
-    expect(await runInfraCompatCliAction('ssh', 'forge-eu-01', '/nowhere/id.pub')).toMatchObject({ ok: false, error: expect.stringContaining('/nowhere/id.pub') })
+    expect(await runInfraCompatCliAction('ssh', listServers('team-default')[0]!.id, '/nowhere/id.pub')).toMatchObject({ ok: false, error: expect.stringContaining('/nowhere/id.pub') })
 
     // Craft native helpers (#929, #933, #934, #937)
     expect(buildNativeTerminalLaunchCommand('ssh root@1.2.3.4', 'rex')).toContain('rex tab new')

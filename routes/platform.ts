@@ -72,6 +72,7 @@ import {
 } from '../app/Services/PreviewAuthService'
 import { publicStatusPage } from '../app/Services/PublicStatusService'
 import { requestIp } from '../app/Support/client-ip'
+import { guard, jsonStatus, readBody, readParam } from '../app/Support/http'
 import { activeRealtimeChannelStats } from '../app/Support/realtime-bus'
 import {
   getDeployment,
@@ -85,33 +86,7 @@ import {
   listTeamsForUser,
   listTunnelRequests,
 } from '../app/Support/state-store'
-import { authorizeRequest, type InfraPermission, readRequestHeader } from '../app/Support/team-permissions'
-
-function readBody(request: any): Record<string, any> {
-  if (typeof request?.all === 'function')
-    return request.all() as Record<string, any>
-  if (request?.jsonBody && typeof request.jsonBody === 'object')
-    return request.jsonBody as Record<string, any>
-  return {}
-}
-
-function readParam(request: any, key: string): string {
-  return decodeURIComponent(String(request?.param?.(key) || request?.params?.[key] || ''))
-}
-
-function jsonWithStatus(body: unknown, status: number, extraHeaders: Record<string, string> = {}): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'content-type': 'application/json; charset=utf-8', ...extraHeaders },
-  })
-}
-
-function guard(request: any, permission: InfraPermission) {
-  const res = authorizeRequest(request, permission)
-  if (!res.ok)
-    return { denied: jsonWithStatus({ ok: false, error: res.error }, res.status), ctx: null }
-  return { denied: null, ctx: res.ctx }
-}
+import { readRequestHeader } from '../app/Support/team-permissions'
 
 // --- Accounts, Sessions, Second Factors & Temporary Elevation ---
 
@@ -121,7 +96,7 @@ function readSession(request: any): SessionAuth | null {
 }
 
 function signInRequired(): Response {
-  return jsonWithStatus({ ok: false, error: 'Sign in first.' }, 401)
+  return jsonStatus({ ok: false, error: 'Sign in first.' }, 401)
 }
 
 function text(value: unknown): string | undefined {
@@ -130,8 +105,8 @@ function text(value: unknown): string | undefined {
 
 function answerSignIn(res: ReturnType<typeof authenticateUser>, status = 200): Response {
   if (!res.ok)
-    return jsonWithStatus({ ok: false, error: res.error, mfaRequired: res.mfaRequired }, res.status)
-  return jsonWithStatus(
+    return jsonStatus({ ok: false, error: res.error, mfaRequired: res.mfaRequired }, res.status)
+  return jsonStatus(
     { ok: true, user: res.user, teamId: res.teamId, role: res.role },
     status,
     { 'set-cookie': res.setCookie, 'cache-control': 'no-store' },
@@ -162,7 +137,7 @@ route.post('/auth/login', (request: any) => {
 
 route.post('/auth/logout', (request: any) => {
   const clearCookie = logoutSessionCookie(readRequestHeader(request, 'cookie'))
-  return jsonWithStatus({ ok: true }, 200, { 'set-cookie': clearCookie })
+  return jsonStatus({ ok: true }, 200, { 'set-cookie': clearCookie })
 }).skipCsrf()
 
 route.get('/auth/me', (request: any) => {
@@ -183,7 +158,7 @@ route.get('/auth/me', (request: any) => {
 
 route.post('/auth/switch-team', (request: any) => {
   const res = switchSessionTeam(readRequestHeader(request, 'cookie'), String(readBody(request).teamId || ''))
-  return jsonWithStatus(res, res.ok ? 200 : res.status)
+  return jsonStatus(res, res.ok ? 200 : res.status)
 })
 
 route.post('/auth/invites/accept', (request: any) => {
@@ -193,7 +168,7 @@ route.post('/auth/invites/accept', (request: any) => {
   const res = acceptInvite(String(readBody(request).inviteToken || ''), { id: sess.userId, email: sess.email })
   if (res.ok)
     switchSessionTeam(readRequestHeader(request, 'cookie'), res.teamId)
-  return jsonWithStatus(res, res.ok ? 200 : res.status)
+  return jsonStatus(res, res.ok ? 200 : res.status)
 }).rateLimit(20, 'minute')
 
 route.post('/auth/step-up', (request: any) => {
@@ -202,7 +177,7 @@ route.post('/auth/step-up', (request: any) => {
     return signInRequired()
   const body = readBody(request)
   const res = stepUpSession(sess, { code: text(body.code), password: text(body.password) })
-  return jsonWithStatus(res, res.ok ? 200 : res.status)
+  return jsonStatus(res, res.ok ? 200 : res.status)
 }).rateLimit(10, 'minute')
 
 route.post('/auth/totp/setup', (request: any) => {
@@ -212,9 +187,9 @@ route.post('/auth/totp/setup', (request: any) => {
   // Someone who walked up to an open browser must not be able to lock its owner out.
   const confirmed = stepUpSession(sess, { password: text(readBody(request).password) })
   if (!sess.mfaEnabled && !confirmed.ok)
-    return jsonWithStatus(confirmed, confirmed.status)
+    return jsonStatus(confirmed, confirmed.status)
   const res = beginTotpEnrollment(sess)
-  return jsonWithStatus(res, res.ok ? 200 : res.status, { 'cache-control': 'no-store' })
+  return jsonStatus(res, res.ok ? 200 : res.status, { 'cache-control': 'no-store' })
 }).rateLimit(10, 'minute')
 
 route.post('/auth/totp/confirm', (request: any) => {
@@ -222,7 +197,7 @@ route.post('/auth/totp/confirm', (request: any) => {
   if (!sess)
     return signInRequired()
   const res = confirmTotpEnrollment(sess, String(readBody(request).code || ''))
-  return jsonWithStatus(res, res.ok ? 200 : res.status, { 'cache-control': 'no-store' })
+  return jsonStatus(res, res.ok ? 200 : res.status, { 'cache-control': 'no-store' })
 }).rateLimit(10, 'minute')
 
 route.post('/auth/totp/disable', (request: any) => {
@@ -230,7 +205,7 @@ route.post('/auth/totp/disable', (request: any) => {
   if (!sess)
     return signInRequired()
   const res = disableTotp(sess, String(readBody(request).code || ''))
-  return jsonWithStatus(res, res.ok ? 200 : res.status)
+  return jsonStatus(res, res.ok ? 200 : res.status)
 }).rateLimit(10, 'minute')
 
 route.post('/auth/passkeys/setup', (request: any) => {
@@ -241,7 +216,7 @@ route.post('/auth/passkeys/setup', (request: any) => {
   if (!sess.stepUpRecent) {
     const confirmed = stepUpSession(sess, { code: text(body.code), password: text(body.password) })
     if (!confirmed.ok)
-      return jsonWithStatus(confirmed, confirmed.status)
+      return jsonStatus(confirmed, confirmed.status)
   }
   return response.json({ ok: true, data: beginPasskeyRegistration(sess) })
 }).rateLimit(10, 'minute')
@@ -252,7 +227,7 @@ route.post('/auth/passkeys', async (request: any) => {
     return signInRequired()
   const body = readBody(request)
   const res = await finishPasskeyRegistration(sess, { challengeId: String(body.challengeId || ''), credential: body.credential, label: text(body.label) })
-  return jsonWithStatus(res, res.ok ? 201 : res.status)
+  return jsonStatus(res, res.ok ? 201 : res.status)
 }).rateLimit(10, 'minute')
 
 route.delete('/auth/passkeys/{id}', (request: any) => {
@@ -261,7 +236,7 @@ route.delete('/auth/passkeys/{id}', (request: any) => {
     return signInRequired()
   return removePasskey(sess, readParam(request, 'id'))
     ? response.json({ ok: true })
-    : jsonWithStatus({ ok: false, error: 'Passkey not found' }, 404)
+    : jsonStatus({ ok: false, error: 'Passkey not found' }, 404)
 })
 
 route.post('/auth/passkey/challenge', () => response.json({ ok: true, data: beginPasskeyLogin() }))
@@ -272,7 +247,7 @@ route.post('/auth/passkey/login', async (request: any) => {
   const body = readBody(request)
   const verified = await verifyPasskeyLogin({ challengeId: String(body.challengeId || ''), credential: body.credential })
   if (!verified.ok)
-    return jsonWithStatus(verified, verified.status)
+    return jsonStatus(verified, verified.status)
   return answerSignIn(signInVerifiedUser(verified.userId, { teamId: text(body.teamId), inviteToken: text(body.inviteToken) }))
 }).skipCsrf().rateLimit(20, 'minute')
 
@@ -306,7 +281,7 @@ route.post('/access/jit/{id}/decide', (request: any) => {
   const decision = body.decision === 'rejected' ? 'rejected' : 'approved'
   const res = decideJitElevation(readParam(request, 'id'), decision, g.ctx)
   if (!res.ok)
-    return jsonWithStatus(res, res.status)
+    return jsonStatus(res, res.status)
   return response.json(res)
 })
 
@@ -359,7 +334,7 @@ route.get('/internal/preview-auth', (request: any) => {
     authenticatedTeamId: authSess?.teamId,
     clientIp: requestIp(request),
   })
-  return jsonWithStatus(res, res.status)
+  return jsonStatus(res, res.status)
 })
 
 route.post('/previews/{envId}/unlock-token', (request: any) => {
@@ -368,7 +343,7 @@ route.post('/previews/{envId}/unlock-token', (request: any) => {
     return g.denied
   const envId = readParam(request, 'envId')
   if (!getEnvironment(envId, g.ctx.teamId))
-    return jsonWithStatus({ ok: false, error: 'Preview environment not found' }, 404)
+    return jsonStatus({ ok: false, error: 'Preview environment not found' }, 404)
   const token = signPreviewUnlockToken(envId, g.ctx.actorEmail)
   return response.json({ ok: true, token })
 })
@@ -383,7 +358,7 @@ route.get('/projects/{id}/skew-resolve', (request: any) => {
     teamId: g.ctx.teamId,
     requestedDeploymentId: requestedDepId,
   })
-  return jsonWithStatus({ ok: true, data: res }, 200, res.headers)
+  return jsonStatus({ ok: true, data: res }, 200, res.headers)
 })
 
 route.post('/webhooks/gitlab', async (request: any) => {
@@ -394,7 +369,7 @@ route.post('/webhooks/gitlab', async (request: any) => {
     secret: process.env.GITLAB_WEBHOOK_SECRET || process.env.GITHUB_WEBHOOK_SECRET || '',
     event: readRequestHeader(request, 'x-gitlab-event'),
   })
-  return jsonWithStatus(result, result.status)
+  return jsonStatus(result, result.status)
 }).skipCsrf().rateLimit(120, 'minute')
 
 // --- Supply-Chain Gates: SQL Linter, Secret Scanner, Guardian Malware, SBOM/SLSA, Bundle Budget, Sovereign EU ---
@@ -732,7 +707,7 @@ route.post('/dr/failover', (request: any) => {
     return g.denied
   const body = readBody(request)
   const res = planMultiCloudFailover({
-    projectId: String(body.projectId || 'proj-infrahq-web'),
+    projectId: String(body.projectId || ''),
     targetProvider: body.targetProvider || 'hetzner',
     targetRegion: String(body.targetRegion || 'fsn1'),
   }, g.ctx)
@@ -777,7 +752,7 @@ route.post('/sandboxes', (request: any) => {
     return g.denied
   const body = readBody(request)
   const res = createEphemeralDemoSandbox({
-    projectId: String(body.projectId || 'proj-infrahq-web'),
+    projectId: String(body.projectId || ''),
     name: String(body.name || 'Sales Demo'),
     branch: body.branch ? String(body.branch) : undefined,
     ttlHours: body.ttlHours !== undefined ? Number(body.ttlHours) : 48,

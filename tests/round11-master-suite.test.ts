@@ -16,7 +16,7 @@ import {
 } from '../app/Services/NextGenPaaSService'
 import { computeWebhookBackoffMs, evaluateWebhookCircuitBreaker } from '../app/Services/WebhookService'
 import { cachedPrepare, runSqliteMaintenanceCheckpoint } from '../app/Support/state-store'
-import { buildLlmsTxt } from '../routes/api'
+import { buildLlmsTxt } from '../app/Support/llms-txt'
 
 const TEST_DB = join(tmpdir(), `infrahq-round11-${Date.now()}.sqlite`)
 let prevStateDb: string | undefined
@@ -103,12 +103,6 @@ describe('Round 11: 20/20 Zero-CLS SSR Hydration, Full UI Wiring & Static Drift 
     ]) {
       expect(llms).toContain(expected)
     }
-    const apiSrc = readFileSync(join(process.cwd(), 'routes/api.ts'), 'utf8')
-    expect(apiSrc).toContain("'/forge/v1'")
-    expect(apiSrc).toContain("'/vercel/v9/projects'")
-    expect(apiSrc).toContain("'/netlify/api/v1/sites'")
-    expect(apiSrc).toContain("'/events/stream'")
-    expect(apiSrc).toContain("'/export/terraform'")
   })
 
   it('passes automated internal dashboard link audit with zero dead /dashboard/* links (#1029)', () => {

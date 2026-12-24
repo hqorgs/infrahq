@@ -27,7 +27,7 @@ import {
   recordAuditLog,
 } from '../app/Support/state-store'
 import { authorizeRequest } from '../app/Support/team-permissions'
-import { buildLlmsTxt } from './api'
+import { buildLlmsTxt } from '../app/Support/llms-txt'
 
 function jsonNoStore(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {

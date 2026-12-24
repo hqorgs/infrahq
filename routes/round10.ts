@@ -57,7 +57,7 @@ import {
 } from '../app/Services/ReliabilityFinOpsMoatService'
 import { buildDatabaseBackupAndRestoreDrill, listSshSessionRecordings, recordSshSessionCast } from '../app/Services/SshExecutorService'
 import { activeRealtimeChannelStats, getRealtimeChannelHistory, subscribeRealtimeChannel } from '../app/Support/realtime-bus'
-import { getStateDb, listEnvironments, listEnvSecrets, recordAuditLog } from '../app/Support/state-store'
+import { getStateDb, listEnvironments, listEnvSecrets, listServers, recordAuditLog } from '../app/Support/state-store'
 import { globalShutdownController } from '../app/Middleware/PlatformSecurityMiddleware'
 import { readRequestHeader } from '../app/Support/team-permissions'
 
@@ -261,10 +261,10 @@ route.post('/api/security/external-secrets/plan', (request: any) => {
   const body = readCompatBody(request)
   const localKeys = Array.isArray(body.localKeys)
     ? body.localKeys.map(String)
-    : listEnvSecrets(String(body.projectId || 'proj-infrahq-web'), g.ctx.teamId).map(s => s.key)
+    : listEnvSecrets(String(body.projectId || ''), g.ctx.teamId).map(s => s.key)
   return compatJson(buildExternalSecretsSyncPlan({
     provider: (body.provider || 'aws-secrets-manager') as any,
-    projectId: String(body.projectId || 'proj-infrahq-web'),
+    projectId: String(body.projectId || ''),
     environment: String(body.environment || 'production'),
     direction: (body.direction || 'bidirectional') as any,
     localKeys,
@@ -399,15 +399,17 @@ route.post('/api/ssh/recordings', (request: any) => {
   if (g.denied)
     return g.denied
   const body = readCompatBody(request)
+  if (!body.command || !listServers(g.ctx.teamId).some(server => server.id === body.serverId))
+    return compatValidationError('serverId', 'Name the server and the command that was run.')
   return compatJson({
     recording: recordSshSessionCast({
       teamId: g.ctx.teamId,
-      serverId: String(body.serverId || 'srv-1'),
+      serverId: String(body.serverId),
       actorEmail: g.ctx.actorEmail,
-      command: String(body.command || 'uptime'),
-      stdout: String(body.stdout || 'up 14 days'),
+      command: String(body.command),
+      stdout: String(body.stdout || ''),
       stderr: body.stderr ? String(body.stderr) : undefined,
-      durationMs: Number(body.durationMs || 120),
+      durationMs: Number(body.durationMs || 0),
     }),
   }, 201)
 })
@@ -547,7 +549,7 @@ route.post('/api/ai-gateway/guardrail', (request: any) => {
     return g.denied
   const body = readCompatBody(request)
   return compatJson(evaluateAiGatewayBudgetGuardrail({
-    projectId: String(body.projectId || 'proj-infrahq-web'),
+    projectId: String(body.projectId || ''),
     spentUsd: Number(body.spentUsd ?? 0),
     monthlyCapUsd: Number(body.monthlyCapUsd ?? 100),
     primaryProvider: (body.primaryProvider || 'anthropic') as any,

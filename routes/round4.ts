@@ -310,7 +310,7 @@ route.post('/api/environments/diff', (request: any) => {
     ok: true,
     data: diffEnvironmentsSideBySide({
       teamId: auth.ctx.teamId,
-      projectId: String(b.projectId || 'proj-infrahq-web'),
+      projectId: String(b.projectId || ''),
       leftEnvName: String(b.leftEnvName || 'staging'),
       rightEnvName: String(b.rightEnvName || 'production'),
     }),
@@ -331,7 +331,7 @@ route.post('/api/ai-gateway/meter', (request: any) => {
     return jsonRes({ error: auth.error }, auth.status)
   const b = getBody(request)
   const out = meterAndGuardAiGateway({
-    projectId: String(b.projectId || 'proj-infrahq-web'),
+    projectId: String(b.projectId || ''),
     provider: b.provider || 'anthropic',
     model: String(b.model || 'claude-3-7-sonnet'),
     inputTokens: Number(b.inputTokens || 1000),

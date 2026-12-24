@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'bun:test'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import { buildLlmsTxt } from '../routes/api'
+import { buildLlmsTxt } from '../app/Support/llms-txt'
 import {
   approveCliConnectSession,
   consumeCliConnectKeys,

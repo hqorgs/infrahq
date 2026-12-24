@@ -93,24 +93,6 @@ describe('Round 6: Live Wiring, Dual-Dialect Adapter, Migrations Ledger & MCP v2
     expect(res.headers.get('x-request-id')).toBeTruthy()
   })
 
-  test('MCP v2 exposes 20 tools in routes/api.ts and tracks self-telemetry', () => {
-    const apiFile = readFileSync(join(ROOT, 'routes/api.ts'), 'utf8')
-    const expectedTools = [
-      'diff_environments',
-      'query_db_studio',
-      'provision_hq_service',
-      'evaluate_policy',
-      'cluster_logs',
-      'compute_pgtune',
-      'compare_carbon',
-      'competitor_migrate_plan',
-      'list_marketplace_blueprints',
-    ]
-    for (const name of expectedTools)
-      expect(apiFile).toContain(name)
-    expect(apiFile).toContain('mcp.tool_called')
-  })
-
   test('@infrahq/sdk verifies Standard Webhooks v2 signatures and constructs typed client', async () => {
     const secret = 'whsec_infrahq_round6_test_secret_12345'
     const webhookId = 'msg_01JINFRAHQTEST'

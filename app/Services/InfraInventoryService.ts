@@ -2142,3 +2142,19 @@ export function getArm64SpotRecommendations(snap: FleetSnapshot): Array<{
   const res = analyzeArm64SpotSavings(snap)
   return res.recommendations
 }
+
+/** The score and findings, with the ones people marked fixed or muted left out of the count. */
+export function computeAdjustedPosture(
+  findings: Array<{ id: string, severity: string, [k: string]: any }>,
+  overrides: Map<string, string>,
+) {
+  const mapped = findings.map(p => ({
+    ...p,
+    status: (overrides.get(p.id) as 'open' | 'fixed' | 'muted' | undefined) ?? 'open',
+  }))
+  const active = mapped.filter(f => f.status === 'open')
+  const crit = active.filter(f => f.severity === 'critical').length
+  const high = active.filter(f => f.severity === 'high').length
+  const score = Math.max(0, 100 - crit * 14 - high * 8 - active.length * 2)
+  return { score, findings: mapped }
+}

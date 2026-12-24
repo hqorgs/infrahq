@@ -1,0 +1,32 @@
+/** What `/llms.txt` tells an AI assistant about InfraHQ. */
+export function buildLlmsTxt(): string {
+  return [
+    '# InfraHQ (https://infrahq.org)',
+    '',
+    '> Open-source multi-cloud deployment, BYOC server management, serverless control plane, FinOps guardrails, and security posture across AWS, Google Cloud, Hetzner, and Cloudflare. Drop-in compatible with Laravel Forge, Laravel Vapor, Laravel Cloud, Vercel, and Netlify.',
+    '',
+    '## Install Native macOS App & Self-Host',
+    '- Pantry macOS App: `pantry install infrahq.org`',
+    '- 1-Command Self-Host: `curl -fsSL https://infrahq.org/install.sh | sh`',
+    '- GitHub Releases: https://github.com/hqorgs/infrahq/releases',
+    '',
+    '## Key Endpoints',
+    '- OpenAPI 3.1: https://infrahq.org/api/openapi.json',
+    '- Laravel Cloud JSON:API 1.0 Compat API: https://infrahq.org/api/cloud (OpenAPI: /api/cloud/openapi.json)',
+    '- Laravel Vapor CLI & Core SDK Compat API: https://infrahq.org/api/vapor',
+    '- Laravel Forge v2 & v1 Compat API: https://infrahq.org/api/forge (v1: /api/forge/v1, OpenAPI: /api/forge/openapi.json)',
+    '- Laravel Envoyer Zero-Downtime API: https://infrahq.org/api/envoyer (OpenAPI: /api/envoyer/openapi.json)',
+    '- Vercel & Netlify Compat Shims: https://infrahq.org/api/vercel & https://infrahq.org/api/netlify',
+    '- Live Multiplexed SSE EventStream: https://infrahq.org/api/events/stream',
+    '- Pantry Polyglot Profiles (12 Frameworks): https://infrahq.org/api/pantry/profiles',
+    '- Terraform HCL & CI/CD OIDC Export: https://infrahq.org/api/export/terraform & https://infrahq.org/api/export/workflow',
+    '- Health & Prometheus Metrics: /healthz, /readyz, /metrics',
+    '- DevOps MCP Server (JSON-RPC 2.0, 26 tools): https://infrahq.org/api/mcp',
+    '- HQ Connect: POST https://infrahq.org/api/cli/connect',
+    '- Multi-Cloud Cost Calculator: https://infrahq.org/tools/cloud-cost-compare',
+    '- Vercel Bill Calculator: https://infrahq.org/tools/vercel-cost-calculator',
+    '- Competitor Config Converter: https://infrahq.org/tools/config-converter',
+    '- Deploy Templates: https://infrahq.org/templates',
+    '- SOC 2 / HIPAA Evidence Export: https://infrahq.org/api/compliance/evidence',
+  ].join('\n')
+}
