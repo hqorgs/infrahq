@@ -78,8 +78,8 @@ describe('the Forge client against the InfraHQ API', () => {
 
     await forge.createCommand(ORG, server.id!, site.id!, { command: 'php artisan about' })
     const command = (await forge.commands(ORG, server.id!, site.id!)).items()[0]!
-    expect(command.status).toBe('finished')
-    expect(await forge.commandOutput(ORG, server.id!, site.id!, command.id!)).toContain('php artisan about')
+    expect(command.status).toBe('failed')
+    expect(await forge.commandOutput(ORG, server.id!, site.id!, command.id!)).toContain('Nothing was run')
     expect(await forge.serverLog(ORG, server.id!, LogKey.NginxError)).toBeString()
   })
 

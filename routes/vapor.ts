@@ -454,7 +454,7 @@ route.get('/projects/{project}/environments/{env}/logs', (request: any) => {
   const latest = listDeployments(g.ctx.teamId, project.id)[0]
   return compatJson({
     environment: readCompatParam(request, 'env'),
-    lines: latest?.buildLogs || ['[vapor-compat] Environment ready and healthy'],
+    lines: latest?.buildLogs || [],
   })
 })
 

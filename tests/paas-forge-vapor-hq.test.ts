@@ -27,8 +27,8 @@ import {
   createOrUpdateDaemon,
   provisionManagedDatabase,
   provisionServer,
-  runEncryptedBackup,
-  runSafeRemoteCommand,
+  isAllowedRemoteCommand,
+  recordBackupRequest,
 } from '../app/Services/ForgeServerService'
 import {
   buildCommsHqDnsRecords,
@@ -78,7 +78,7 @@ describe('Forge BYOC, Vercel/Netlify Previews, Vapor Serverless, FinOps, AI Doct
       memoryGb: 32,
       diskGb: 240,
     }, ownerCtx)
-    expect(provisioned.server.hardened).toBe(true)
+    expect(provisioned.server).toMatchObject({ hardened: false, status: 'provisioning' })
     expect(provisioned.hardeningScript).toContain('ufw --force enable')
     expect(provisioned.providerComparison.length).toBe(3)
 
@@ -111,23 +111,21 @@ describe('Forge BYOC, Vercel/Netlify Previews, Vapor Serverless, FinOps, AI Doct
       engine: 'postgres',
       region: 'fsn1',
     }, ownerCtx)
-    const backup = runEncryptedBackup({
+    const backup = recordBackupRequest({
       targetType: 'database',
       targetId: db.id,
       targetName: db.name,
       destination: 'r2',
-      verifyRestore: true,
     }, ownerCtx)
-    expect(backup.encrypted).toBe(true)
-    expect(backup.status).toBe('verified')
+    expect(backup).toMatchObject({ status: 'simulated', encrypted: false, sizeMb: 0 })
 
     const fw = configureServerFirewall(provisioned.server.id, [22, 80, 443, 5432], ownerCtx)
     expect(fw.ok).toBe(true)
     if (fw.ok)
       expect(fw.securityWarnings.length).toBe(1)
 
-    expect(runSafeRemoteCommand(provisioned.server.id, 'buddy doctor', operatorCtx).ok).toBe(true)
-    expect(runSafeRemoteCommand(provisioned.server.id, 'rm -rf /', operatorCtx).ok).toBe(false)
+    expect(isAllowedRemoteCommand('buddy doctor')).toBe(true)
+    expect(isAllowedRemoteCommand('rm -rf /')).toBe(false)
   })
 
   it('runs Vercel/Netlify Git deploys, PR previews with DB branching, instant rollbacks, deploy freezes, secrets parity & forms', () => {
@@ -271,7 +269,7 @@ describe('Forge BYOC, Vercel/Netlify Previews, Vapor Serverless, FinOps, AI Doct
     expect(buildCommsHqDnsRecords('acme.dev').length).toBe(4)
 
     const soc2 = buildSoc2EvidenceBundle(92, [])
-    expect(soc2.controls.encryptionAtRest.status).toBe('pass')
+    expect(soc2.controls.encryptionAtRest).toMatchObject({ status: 'warn', encryptedAccounts: 0 })
     expect(listAuditLogs().length).toBeGreaterThanOrEqual(3)
 
     const poll = await runFleetPollCycle('team-default')

@@ -40,6 +40,7 @@ import {
   updateServerFirewall,
   upsertDaemon,
 } from '../Support/state-store'
+import { parseAwsKeys } from './CloudAccountAccess'
 import { compareMultiCloudCost } from './InfraInventoryService'
 import type { OptimizedFramework } from './PantryStackOptimizerService'
 import {
@@ -360,6 +361,7 @@ export function generateSystemdUnit(daemon: Pick<DaemonRecord, 'name' | 'command
   ].join('\n')
 }
 
+/** Adds a server to the workspace. The machine itself exists already, or is ordered from its provider. */
 export function provisionServer(
   input: ProvisionServerInput,
   ctx: AuthContext,
@@ -368,7 +370,6 @@ export function provisionServer(
   const memoryGb = Math.max(1, Math.min(512, Math.round(input.memoryGb ?? 16)))
   const diskGb = Math.max(20, Math.min(10_000, Math.round(input.diskGb ?? 160)))
   const instanceType = input.instanceType?.trim() || (input.provider === 'hetzner' ? 'cax21' : input.provider === 'gcp' ? 'e2-standard-4' : 'm7g.xlarge')
-  const syntheticOctet = deterministicOctet(`${ctx.teamId}:${input.provider}:${input.name}:${input.region}`)
   const server: ServerRecord = {
     id: `srv-${input.provider}-${Date.now().toString(36)}-${secureHex(3)}`,
     teamId: ctx.teamId,
@@ -380,17 +381,17 @@ export function provisionServer(
     vcpus,
     memoryGb,
     diskGb,
-    ipv4: input.ipv4?.trim() || `198.51.100.${syntheticOctet}`,
+    ipv4: input.ipv4?.trim() || '',
     sshUser: input.sshUser?.trim() || 'infrahq',
     osImage: input.osImage?.trim() || 'ubuntu-24.04',
     runtimeStack: input.runtimeStack?.length ? input.runtimeStack : ['bun-1.4', 'rpx', 'fail2ban'],
     proxyEngine: input.proxyEngine || 'rpx',
-    hardened: true,
+    hardened: false,
     firewallPorts: [22, 80, 443],
     autoSleepCron: input.autoSleepCron,
-    status: 'running',
+    // Nobody has reached the machine yet. Connecting to it is what makes it running.
+    status: 'provisioning',
     monthlyCents: estimateServerMonthlyCents(input.provider, vcpus, memoryGb, diskGb),
-    lastProbeAt: new Date().toISOString(),
     createdAt: new Date().toISOString(),
   }
 
@@ -399,7 +400,7 @@ export function provisionServer(
     teamId: ctx.teamId,
     actor: ctx.actorEmail,
     role: ctx.role,
-    action: 'server.provisioned',
+    action: 'server.added',
     targetType: 'server',
     targetId: server.id,
     metadata: { name: server.name, provider: server.provider, region: server.region, instanceType: server.instanceType, monthlyCents: server.monthlyCents },
@@ -465,7 +466,7 @@ export function attachSiteToServer(
 
 export function createOrUpdateDaemon(
   serverId: string,
-  input: { id?: string, name: string, command: string, user?: string, replicas?: number, memoryHighMb?: number, memoryMaxMb?: number },
+  input: { id?: string, name: string, command: string, user?: string, replicas?: number, memoryHighMb?: number, memoryMaxMb?: number, status?: DaemonRecord['status'] },
   ctx: AuthContext,
 ): { daemon: DaemonRecord, systemdUnit: string } {
   const server = getServer(serverId, ctx.teamId)
@@ -482,7 +483,8 @@ export function createOrUpdateDaemon(
     replicas: Math.max(1, Math.min(32, Math.round(input.replicas ?? 1))),
     memoryHighMb: Math.max(64, Math.round(input.memoryHighMb ?? 256)),
     memoryMaxMb: Math.max(128, Math.round(input.memoryMaxMb ?? 512)),
-    status: 'running',
+    // Writing the unit does not start it. Whoever does says so.
+    status: input.status ?? 'stopped',
     restarts: 0,
     updatedAt: new Date().toISOString(),
   }
@@ -571,7 +573,7 @@ export function provisionManagedDatabase(
     region: input.region.trim() || 'us-east-1',
     tier: input.tier?.trim() || (isBranch ? 'copy-on-write-branch' : input.provider === 'hetzner' ? 'cax21-ha' : 'db.t4g.medium'),
     sizeGb,
-    status: 'running',
+    status: 'provisioning',
     parentDbId: input.parentDbId,
     branchName: input.branchName,
     backupSchedule: '0 3 * * *',
@@ -592,11 +594,14 @@ export function provisionManagedDatabase(
   return db
 }
 
-export function runEncryptedBackup(
-  input: { targetType: 'database' | 'server', targetId: string, targetName: string, destination?: BackupSnapshotRecord['destination'], verifyRestore?: boolean },
+/**
+ * Writes down that a backup was asked for. InfraHQ does not take backups yet,
+ * so the record is `simulated`: no size, nothing stored, nothing to restore.
+ */
+export function recordBackupRequest(
+  input: { targetType: 'database' | 'server', targetId: string, targetName: string, destination?: BackupSnapshotRecord['destination'] },
   ctx: AuthContext,
 ): BackupSnapshotRecord {
-  const now = new Date().toISOString()
   const snap: BackupSnapshotRecord = {
     id: `snap-${Date.now().toString(36)}-${secureHex(3)}`,
     teamId: ctx.teamId,
@@ -604,21 +609,20 @@ export function runEncryptedBackup(
     targetId: input.targetId,
     targetName: input.targetName,
     destination: input.destination || 'r2',
-    encrypted: true,
-    sizeMb: 256 + (deterministicOctet(`${input.targetId}:${input.targetName}`) * 4),
-    status: input.verifyRestore !== false ? 'verified' : 'completed',
-    verifiedAt: input.verifyRestore !== false ? now : undefined,
-    createdAt: now,
+    encrypted: false,
+    sizeMb: 0,
+    status: 'simulated',
+    createdAt: new Date().toISOString(),
   }
   insertBackupSnapshot(snap)
   recordAuditLog({
     teamId: ctx.teamId,
     actor: ctx.actorEmail,
     role: ctx.role,
-    action: 'backup.completed',
+    action: 'backup.requested',
     targetType: input.targetType,
     targetId: input.targetId,
-    metadata: { snapshotId: snap.id, destination: snap.destination, encrypted: true, verified: snap.status === 'verified' },
+    metadata: { snapshotId: snap.id, destination: snap.destination, simulated: true },
   })
   return snap
 }
@@ -665,38 +669,10 @@ const ALLOWED_REMOTE_COMMANDS = [
   /^(?:uptime|df -h|free -m|uname -a)$/,
 ]
 
-export function runSafeRemoteCommand(
-  targetId: string,
-  command: string,
-  ctx: AuthContext,
-): { ok: true, receipt: { id: string, targetId: string, command: string, exitCode: number, output: string, executedAt: string } } | { ok: false, error: string } {
-  const clean = command.trim()
-  if (!ALLOWED_REMOTE_COMMANDS.some(rx => rx.test(clean))) {
-    return {
-      ok: false,
-      error: 'Command rejected by InfraHQ remote command allowlist. Allowed: pantry service/package commands, buddy/artisan/wp/rails maintenance commands, systemctl status/reload/restart, and read-only host diagnostics.',
-    }
-  }
+export const REMOTE_COMMAND_REFUSED = 'Command rejected by InfraHQ remote command allowlist. Allowed: pantry service/package commands, buddy/artisan/wp/rails maintenance commands, systemctl status/reload/restart, and read-only host diagnostics.'
 
-  const receipt = {
-    id: `cmd-${Date.now().toString(36)}`,
-    targetId,
-    command: clean,
-    exitCode: 0,
-    output: `[infrahq-remote] target=${targetId} actor=${ctx.actorEmail}\n$ ${clean}\nCompleted cleanly (0 errors).`,
-    executedAt: new Date().toISOString(),
-  }
-
-  recordAuditLog({
-    teamId: ctx.teamId,
-    actor: ctx.actorEmail,
-    role: ctx.role,
-    action: 'remote.command_executed',
-    targetType: 'target',
-    targetId,
-    metadata: { command: clean, exitCode: 0, receiptId: receipt.id },
-  })
-  return { ok: true, receipt }
+export function isAllowedRemoteCommand(command: string): boolean {
+  return ALLOWED_REMOTE_COMMANDS.some(rx => rx.test(command.trim()))
 }
 
 export function provisionPantryFrameworkStack(
@@ -823,12 +799,12 @@ export function validateCloudAccountCredentials(
   }
   if (provider === 'aws') {
     const isRoleArn = /^arn:aws(?:-us-gov|-cn)?:iam::\d{12}:role\/[\w+=,.@/-]+$/i.test(cred)
-    const isAccessKey = /^AKIA[0-9A-Z]{16}/.test(cred)
-    const isJson = cred.startsWith('{') && cred.includes('accessKeyId')
-    if (!isRoleArn && !isAccessKey && !isJson) {
-      return { ok: false, error: 'AWS credential must be an IAM Role ARN (arn:aws:iam::123456789012:role/...), Access Key ID, or JSON credentials object.' }
-    }
-    return { ok: true, credentialType: isRoleArn ? 'iam-role-arn' : 'access-key' }
+    if (isRoleArn)
+      return { ok: false, error: 'InfraHQ cannot assume an IAM role yet. Enter an access key as ACCESS_KEY_ID:SECRET_ACCESS_KEY.' }
+    // A key ID without its secret was accepted before, and every sync with it then failed.
+    if (!parseAwsKeys(cred))
+      return { ok: false, error: 'Enter the AWS access key as ACCESS_KEY_ID:SECRET_ACCESS_KEY, or as JSON with accessKeyId and secretAccessKey.' }
+    return { ok: true, credentialType: 'access-key' }
   }
   if (provider === 'gcp') {
     if (!cred.startsWith('{')) {

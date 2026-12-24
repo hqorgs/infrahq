@@ -3,7 +3,7 @@
  */
 import type { ForgeCall, ForgeItem } from '../engine'
 import type { ForgeRow } from '../store'
-import { runEncryptedBackup } from '../../../ForgeServerService'
+import { recordBackupRequest } from '../../../ForgeServerService'
 import { recordEvent, serverOf } from '../context'
 import { idParam, rowList } from '../engine'
 import { invalid, invalidField, notFound } from '../http'
@@ -224,9 +224,9 @@ on('GET @$/database/backups/{backupConfiguration}/instances', (call) => {
 on('POST @$/database/backups/{backupConfiguration}/instances', (call) => {
   const server = serverOf(call)
   const { row: config } = configs.find(call)
-  // The snapshot is taken by InfraHQ's own backup engine, so it also shows
-  // up, encrypted and verified, with the workspace's other backups.
-  const snapshot = runEncryptedBackup({
+  // InfraHQ does not take database backups yet, so the request is kept as a
+  // failed one: nobody should count on a backup that is not there.
+  const request = recordBackupRequest({
     targetType: 'server',
     targetId: server.native.id,
     targetName: `${server.native.name}: ${config.name}`,
@@ -235,17 +235,17 @@ on('POST @$/database/backups/{backupConfiguration}/instances', (call) => {
   insertRecord({
     teamId: call.org.teamId,
     kind: 'backup',
-    nativeId: snapshot.id,
+    nativeId: request.id,
     serverId: server.id,
     parentId: config.id,
-    status: 'success',
-    data: { size: snapshot.sizeMb * 1024 * 1024, finished_at: Math.floor(Date.now() / 1000) },
+    status: 'failed',
+    data: { size: 0, finished_at: Math.floor(Date.now() / 1000) },
   })
   // Keep only as many backups as the configuration retains.
   const kept = listRecords(call.org.teamId, 'backup', { parentId: config.id }, true)
   for (const old of kept.slice(config.data.retention))
     deleteRecord(old)
-  recordEvent(call, server.id, `Running backup ${config.name}.`)
+  recordEvent(call, server.id, `Running backup ${config.name}.`, 'No backup was taken: InfraHQ cannot back up databases yet.')
 })
 
 on('GET @$/database/backups/{backupConfiguration}/instances/{backup}', (call) => {
@@ -265,5 +265,5 @@ on('POST @$/database/backups/{backupConfiguration}/instances/{backup}/restores',
   const database = findRecord(call.org.teamId, 'database', call.body.database_id)
   if (!database || database.serverId !== scoped.serverId || !config.data.database_ids.includes(database.id))
     throw invalidField('database_id', 'The selected database id is invalid.')
-  recordEvent(call, scoped.serverId, `Restoring database ${database.name} from backup.`)
+  recordEvent(call, scoped.serverId, `Restoring database ${database.name} from backup.`, 'Nothing was restored: this backup was never taken.')
 })

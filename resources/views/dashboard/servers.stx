@@ -298,11 +298,11 @@ async function handleTriggerBackup(db: any) {
   const res = await apiFetch('/api/backups', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ targetType: 'database', targetId: db.id, targetName: db.name, destination: 'r2', verifyRestore: true }),
+    body: JSON.stringify({ targetType: 'database', targetId: db.id, destination: 'r2' }),
   })
   const body = await res.json()
   if (body.ok) {
-    notice.set(`Encrypted R2 backup ${body.data.id} verified (${body.data.sizeMb} MB)`)
+    notice.set(body.data.status === 'simulated' ? `Backup of ${db.name} noted. InfraHQ does not take database backups yet, so nothing was stored.` : `Backup ${body.data.id}: ${body.data.status}`)
     await refreshForge()
   }
 }
@@ -558,7 +558,7 @@ onMount(() => {
     </div>
 
     <div class="p-5 bg-panel border border-line rounded-panel">
-      <h2 class="mb-3 font-semibold text-fg-strong text-sm">Managed Databases &amp; Verified R2 Backups</h2>
+      <h2 class="mb-3 font-semibold text-fg-strong text-sm">Managed Databases &amp; Backups</h2>
       <div class="flex flex-wrap gap-2 mb-3">
         <input type="text" placeholder="orders-pg-eu" :value="dbName()" @input="dbName.set($event.target.value)" class="flex-1 min-w-0 px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control" />
         <select :value="dbEngine()" @change="dbEngine.set($event.target.value)" class="shrink-0 px-2 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">
@@ -580,7 +580,7 @@ onMount(() => {
           </div>
         </template>
         <template :for="bk in backups()" :key="bk.id">
-          <p class="px-2.5 py-1.5 font-mono text-[11px] text-success bg-success/10 rounded" :text="`Verified ${bk.destination.toUpperCase()} snapshot ${bk.id} (${bk.sizeMb} MB)`"></p>
+          <p class="px-2.5 py-1.5 font-mono text-[11px] rounded" :class="bk.status === 'verified' ? 'text-success bg-success/10' : 'text-fg-muted bg-surface'" :text="bk.status === 'simulated' ? `${bk.targetName}: requested ${bk.createdAt.slice(0, 10)}, not taken` : `${bk.targetName}: ${bk.status}, ${bk.destination.toUpperCase()} (${bk.sizeMb} MB)`"></p>
         </template>
       </div>
     </div>

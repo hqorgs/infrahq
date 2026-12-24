@@ -13,6 +13,8 @@ import { generateId, generateOpaqueToken, generateShortSha } from '../../Support
 import { signCompatWebhookPayload } from './CompatHttp'
 import { PersistentCompatStore } from './CompatStore'
 import { issueApiToken } from '../ApiTokenService'
+import type { CommandState } from '../ServerCommandService'
+import { startProjectCommand } from '../ServerCommandService'
 import { isLiveTeamToken } from './CompatTokens'
 import {
   createTeamRecord,
@@ -44,8 +46,7 @@ import {
 } from '../DeploymentEngineService'
 import {
   provisionManagedDatabase,
-  runEncryptedBackup,
-  runSafeRemoteCommand,
+  recordBackupRequest,
 } from '../ForgeServerService'
 import { getFleetSnapshot } from '../InfraInventoryService'
 
@@ -70,8 +71,8 @@ export interface VaporCommandRecord {
   projectId: string
   environment: string
   command: string
-  status: 'finished' | 'failed'
-  exitCode: number
+  status: 'running' | 'finished' | 'failed'
+  exitCode?: number
   output: string
   createdAt: string
 }
@@ -666,21 +667,25 @@ export function runVaporCommand(projectId: string, environment: string, command:
   const normalized = command.trim().startsWith('php ') || command.trim().startsWith('pantry ') || command.trim().startsWith('wp ') || command.trim().startsWith('bin/rails ') || command.trim().startsWith('buddy ')
     ? command.trim()
     : `php artisan ${command.trim()}`
-  const exec = runSafeRemoteCommand(`${project.id}:${environment}`, normalized, ctx)
   const id = generateId('vcmd')
+  const follow = (state: CommandState) => {
+    commandsStore.set(id, { ...record, status: state.status, exitCode: state.exitCode ?? undefined, output: state.output })
+  }
   const record: VaporCommandRecord = {
     id,
     teamId: ctx.teamId,
     projectId: project.id,
     environment,
     command: normalized,
-    status: exec.ok ? 'finished' : 'failed',
-    exitCode: exec.ok ? exec.receipt.exitCode : 1,
-    output: exec.ok ? exec.receipt.output : exec.error,
+    status: 'running',
+    output: '',
     createdAt: new Date().toISOString(),
   }
   commandsStore.set(id, record)
-  return { ok: exec.ok, status: exec.ok ? 200 : 422, command: record }
+  const started = startProjectCommand(project.id, normalized, ctx, follow)
+  if (!started.ok)
+    follow({ status: 'failed', exitCode: 1, output: started.error })
+  return { ok: started.ok, status: started.ok ? 200 : started.status, command: commandsStore.get(id)! }
 }
 
 export function getVaporCommand(commandId: string, teamId: string) {
@@ -695,18 +700,17 @@ export async function getVaporEnvironmentMetrics(projectId: string, environment:
   if (!project)
     return null
   const snap = await getFleetSnapshot({ teamId })
-  const deps = listDeployments(teamId, project.id)
   return {
     project_id: project.id,
     environment,
     period: '24h',
-    http_requests: Math.max(1200, deps.length * 4200),
-    http_average_duration_ms: 42,
-    http_5xx_errors: 0,
-    cli_invocations: Math.max(24, deps.length * 18),
-    queue_jobs_processed: Math.max(360, deps.length * 900),
-    estimated_monthly_usd: Number((snap.totals.projectedSpendCents / 100).toFixed(2)),
-    nat_gateway_savings_usd: 32,
+    // InfraHQ does not measure an environment's traffic.
+    http_requests: null,
+    http_average_duration_ms: null,
+    http_5xx_errors: null,
+    cli_invocations: null,
+    queue_jobs_processed: null,
+    workspace_monthly_usd: Number((snap.totals.projectedSpendCents / 100).toFixed(2)),
   }
 }
 
@@ -826,12 +830,11 @@ export function createVaporDatabaseBackup(databaseId: string, ctx: AuthContext) 
   const db = teamDatabase(databaseId, ctx.teamId)
   if (!db)
     return null
-  return runEncryptedBackup({
+  return recordBackupRequest({
     targetType: 'database',
     targetId: db.id,
     targetName: db.name,
     destination: 'r2',
-    verifyRestore: true,
   }, ctx)
 }
 

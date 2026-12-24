@@ -127,6 +127,9 @@ export function serverAttrs(server: ServerCtx): Record<string, unknown> {
   const { native, row } = server
   const data = row.data
   const running = native.status === 'running'
+  // A server InfraHQ never set out to reach is a record: nothing about it is
+  // still being prepared, so a client that waits for `is_ready` need not.
+  const recordOnly = !data.link && native.status === 'provisioning'
   return {
     id: server.id,
     credential_id: data.credential_id ?? null,
@@ -150,10 +153,10 @@ export function serverAttrs(server: ServerCtx): Record<string, unknown> {
     revoked: false,
     created_at: stamp(native.createdAt),
     updated_at: row.updatedAt,
-    connection_status: running ? 'connected' : native.status === 'provisioning' ? 'pending' : 'disconnected',
+    connection_status: running ? 'connected' : native.status === 'provisioning' && !recordOnly ? 'pending' : 'disconnected',
     timezone: data.timezone || 'UTC',
     local_public_key: data.local_public_key ?? null,
-    is_ready: running,
+    is_ready: running || recordOnly,
   }
 }
 

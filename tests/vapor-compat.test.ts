@@ -171,17 +171,16 @@ describe('Laravel Vapor CLI & SDK Compatibility Layer (/api/vapor)', () => {
 
     // Metrics
     const metrics = await getVaporEnvironmentMetrics(project.id, 'production', CTX.teamId)
-    expect(metrics?.nat_gateway_savings_usd).toBe(32)
-    expect(metrics?.http_5xx_errors).toBe(0)
+    expect(metrics).toMatchObject({ http_requests: null, http_5xx_errors: null })
 
-    // Remote Artisan & Pantry commands (safe allowed, injection blocked)
+    // Commands need a connected server (see deploys/commands.test.ts); injection is blocked before that
     const okCmd = runVaporCommand(project.id, 'production', 'migrate --force', CTX)
-    expect(okCmd.ok).toBe(true)
-    expect(okCmd.command.command).toBe('php artisan migrate --force')
-    expect(getVaporCommand(okCmd.command.id, CTX.teamId)?.status).toBe('finished')
+    expect(okCmd).toMatchObject({ ok: false, status: 409 })
+    expect(okCmd.command!.command).toBe('php artisan migrate --force')
+    expect(getVaporCommand(okCmd.command!.id, CTX.teamId)?.status).toBe('failed')
 
     const badCmd = runVaporCommand(project.id, 'production', 'about; rm -rf /', CTX)
-    expect(badCmd.ok).toBe(false)
+    expect(badCmd).toMatchObject({ ok: false, status: 422 })
 
     // Clean delete of QA env
     expect(removeVaporEnvironment(project.id, 'qa', CTX)).toBe(true)
@@ -202,7 +201,7 @@ describe('Laravel Vapor CLI & SDK Compatibility Layer (/api/vapor)', () => {
     expect(deleteVaporDatabaseUser(db.id, user!.id, CTX.teamId)).toBe(true)
 
     const bak = createVaporDatabaseBackup(db.id, CTX)
-    expect(bak?.status).toBe('verified')
+    expect(bak?.status).toBe('simulated')
     expect(listVaporDatabaseBackups(db.id, CTX.teamId)?.length).toBeGreaterThanOrEqual(1)
 
     const cache = createVaporCache({ name: 'sessions-valkey', scale: 'cache.t4g.small' }, CTX)

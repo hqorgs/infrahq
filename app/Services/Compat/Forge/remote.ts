@@ -522,7 +522,8 @@ function taskFile(eventId: number): string {
  */
 export function act(call: Actor, server: ServerCtx, description: string, action?: RemoteAction): number {
   if (!action || !isLinked(server) || !remoteEnabled()) {
-    eventRow(call, server.id, description, `${description}\nFinished at ${timestamp()}.`, action?.siteId)
+    const nothingRun = action ? `\nInfraHQ is not connected to ${server.native.name}, so this was recorded and nothing was run.` : ''
+    eventRow(call, server.id, description, `${description}${nothingRun}\nFinished at ${timestamp()}.`, action?.siteId)
     return 0
   }
   const event = eventRow(call, server.id, description, `${description}\nQueued at ${timestamp()}.`, action.siteId, action.unfinished ?? {})

@@ -6,12 +6,10 @@ import { runInfraCompatCliAction } from '../app/Commands/InfraCompat'
 import { runAllTeamsFleetPollCycle } from '../app/Scheduler'
 import { evaluateAiGatewayBudgetGuardrail, investigateDeploymentOrCrashIncident } from '../app/Services/AiCopilotService'
 import {
-  buildAwsS3PresignedUrl,
   computeLockfileCacheKey,
   evaluateCanaryTrafficGate,
-  executeAtomicReleaseWithHealthGate,
+  checkReleaseHealth,
   identifyStalePreviewEnvironments,
-  provisionHetznerInfraResource,
 } from '../app/Services/CloudRuntimeEngineService'
 import {
   clearCloudEnvironmentCache,
@@ -38,17 +36,7 @@ import {
   withCompatIdempotency,
 } from '../app/Services/Compat/CompatHttp'
 import { PersistentCompatStore } from '../app/Services/Compat/CompatStore'
-import {
-  createForgeCompatServer,
-  createForgeCompatSite,
-  createForgeFirewallRule,
-  createForgeRecipe,
-  listForgeCompatServers,
-  listForgeSiteDeployments,
-  triggerForgeSiteDeploy,
-  updateForgeSiteEnv,
-  getForgeSiteEnv,
-} from '../app/Services/Compat/ForgeCompatService'
+import { provisionServer } from '../app/Services/ForgeServerService'
 import {
   applyVaporManifestYaml,
   createVaporSignedStorageUrl,
@@ -279,21 +267,7 @@ describe('Round 10 Pillar 1: Compat HTTP Contracts, Transactional Store, Vapor, 
     expect(usage.applications_count).toBeGreaterThanOrEqual(1)
   })
 
-  it('supports Laravel Forge v1, Vercel, Netlify shims and 1-click live provider importer with tenant isolation (#878, #889-#891, #976)', async () => {
-    const srv = createForgeCompatServer({ name: 'forge-eu-01', provider: 'hetzner', region: 'fsn1' }, CTX_A)
-    expect(listForgeCompatServers(CTX_A.teamId).some(s => s.id === srv.id)).toBe(true)
-    // Cross-tenant isolation check
-    expect(listForgeCompatServers(CTX_B.teamId).some(s => s.id === srv.id)).toBe(false)
-
-    const site = createForgeCompatSite(srv.id, { domain: 'shop.example.com', project_type: 'laravel' }, CTX_A)
-    updateForgeSiteEnv(site.id, 'APP_ENV=production\nAPP_URL=https://shop.example.com\n', CTX_A)
-    expect(getForgeSiteEnv(site.id)).toContain('shop.example.com')
-    const dep = triggerForgeSiteDeploy(srv.id, site.id, CTX_A)
-    expect(dep.status).toBe('finished')
-    expect(listForgeSiteDeployments(site.id).length).toBe(1)
-    expect(createForgeFirewallRule(srv.id, { name: 'PostgreSQL Mesh', port: '5432' }).port).toBe('5432')
-    expect(createForgeRecipe({ name: 'Clear OPcache', script: 'pantry restart php-fpm' }, CTX_A).name).toBe('Clear OPcache')
-
+  it('creates Vercel and Netlify projects, and imports nothing without a token', async () => {
     const vProj = createVercelProject({ name: 'marketing-next' }, CTX_A)
     const vDep = triggerVercelDeployment({ project: vProj.id, target: 'production' }, CTX_A)
     expect(vDep).toMatchObject({ target: 'production' })
@@ -324,24 +298,10 @@ describe('Round 10 Pillars 2-6: Cloud Execution, Pantry Polyglot, Security, FinO
     expect(gcpLive.ok).toBe(true)
     expect(gcpLive.mode).toBe('live')
 
-    const presign = buildAwsS3PresignedUrl({ bucket: 'assets', key: 'builds/app.zip', region: 'us-east-1', accessKeyId: 'AKIAEXAMPLE123456', secretAccessKey: 'secret' })
-    expect(presign.mode).toBe('sigv4-live')
-    expect(presign.url).toContain('X-Amz-Signature=')
-
-    const hzFw = await provisionHetznerInfraResource('firewall', { name: 'web-fw' })
-    expect(hzFw.ok).toBe(true)
-
-    // Chaos test (#977): failed 2nd probe triggers automatic rollback to previous release
+    // One failed check out of three is enough to turn a release away.
     let call = 0
-    const failedGate = await executeAtomicReleaseWithHealthGate({
-      releaseId: 'rel-bad',
-      previousReleaseId: 'rel-good',
-      healthUrl: 'https://app.example.com/up',
-      probeFn: async () => (++call === 2 ? { ok: false, status: 502, latencyMs: 14 } : { ok: true, status: 200, latencyMs: 10 }),
-    })
-    expect(failedGate.ok).toBe(false)
-    expect(failedGate.rolledBack).toBe(true)
-    expect(failedGate.activeReleaseId).toBe('rel-good')
+    const failedGate = await checkReleaseHealth({ healthUrl: 'https://app.example.com/up', fetchImpl: async () => new Response('', { status: ++call === 2 ? 502 : 200 }) })
+    expect(failedGate).toMatchObject({ ok: false, probes: [{ ok: true }, { ok: false, status: 502 }] })
 
     expect(evaluateCanaryTrafficGate({ currentWeightPct: 10, errorRatePct: 0.2, p95LatencyMs: 80 }).decision).toBe('promote')
     expect(evaluateCanaryTrafficGate({ currentWeightPct: 25, errorRatePct: 3.5, p95LatencyMs: 90 }).decision).toBe('rollback')
@@ -460,6 +420,7 @@ describe('Round 10 Pillars 2-6: Cloud Execution, Pantry Polyglot, Security, FinO
 
     expect(generateGitHubActionsOidcWorkflow({ projectSlug: 'shop', mode: 'vapor' })).toContain('VAPOR_API_URL')
     expect(generateGitLabCiOidcPipeline({ projectSlug: 'shop' })).toContain('INFRAHQ_ID_TOKEN')
+    provisionServer({ name: 'tf-eu-01', provider: 'hetzner', region: 'fsn1' }, CTX_A)
     expect(exportWorkspaceTerraformHcl(CTX_A.teamId)).toContain('resource "infrahq_server"')
     expect(generateSelfHostInstallScript()).toContain('https://pantry.dev')
     expect(buildSdkGeneratorManifest('https://infrahq.org').specs.laravelCloud).toContain('/api/cloud/openapi.json')

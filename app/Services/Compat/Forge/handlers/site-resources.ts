@@ -8,7 +8,7 @@ import type { ForgeCall, ForgeItem, ForgeList } from '../engine'
 import type { ForgeRow } from '../store'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { updateSite } from '../../../../Support/state-store'
-import { runSafeRemoteCommand } from '../../../ForgeServerService'
+import { isAllowedRemoteCommand, REMOTE_COMMAND_REFUSED } from '../../../ForgeServerService'
 import { recordEvent, remoteSite, siteOf, sitePath } from '../context'
 import { idParam, rowList } from '../engine'
 import { conflict, invalid, invalidField, notFound } from '../http'
@@ -424,19 +424,19 @@ on('POST @$%/commands', (call) => {
     })
     return commands.item(call, row, commands.scoped(call))
   }
-  const result = runSafeRemoteCommand(site.native.id, call.body.command, call.ctx)
-  if (!result.ok)
-    throw invalidField('command', result.error)
+  if (!isAllowedRemoteCommand(String(call.body.command)))
+    throw invalidField('command', REMOTE_COMMAND_REFUSED)
+  const output = `Nothing was run: InfraHQ is not connected to ${site.server.native.name}.`
   const row = insertRecord({
     teamId: call.org.teamId,
     kind: 'command',
     serverId: site.server.id,
     siteId: site.id,
-    name: result.receipt.command,
-    status: result.receipt.exitCode === 0 ? 'finished' : 'failed',
-    data: { exit_code: result.receipt.exitCode, output: result.receipt.output, duration: `${Math.max(1, Math.round((Date.now() - started) / 1000))}s`, ran_by: call.ctx.actorEmail },
+    name: String(call.body.command).trim(),
+    status: 'failed',
+    data: { exit_code: null, output, duration: '0s', ran_by: call.ctx.actorEmail },
   })
-  recordEvent(call, site.server.id, `Running command on ${site.native.domain}.`, result.receipt.output, site.id)
+  recordEvent(call, site.server.id, `Running command on ${site.native.domain}.`, output, site.id)
   return commands.item(call, row, commands.scoped(call))
 })
 

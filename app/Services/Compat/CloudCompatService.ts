@@ -18,6 +18,8 @@ import type { AuthContext } from '../../Support/team-permissions'
 import type { JsonApiResourceObject } from './CompatHttp'
 import { decryptString, encryptString, generateId, generateOpaqueToken, generateShortSha } from '../../Support/crypto'
 import { signCompatWebhookPayload } from './CompatHttp'
+import type { CommandState } from '../ServerCommandService'
+import { startProjectCommand } from '../ServerCommandService'
 import { PersistentCompatStore } from './CompatStore'
 import {
   deleteEnvironment,
@@ -45,8 +47,7 @@ import {
 } from '../DeploymentEngineService'
 import {
   provisionManagedDatabase,
-  runEncryptedBackup,
-  runSafeRemoteCommand,
+  recordBackupRequest,
 } from '../ForgeServerService'
 import { getFleetSnapshot } from '../InfraInventoryService'
 
@@ -98,8 +99,8 @@ export interface CloudCommandRecord {
   teamId: string
   environmentId: string
   command: string
-  status: 'command.success' | 'command.failure'
-  exitCode: number
+  status: 'command.running' | 'command.success' | 'command.failure'
+  exitCode: number | null
   output: string
   createdAt: string
 }
@@ -883,20 +884,27 @@ export function runCloudCommand(envId: string, command: string, ctx: AuthContext
   if (!env)
     return { ok: false as const, status: 404, error: `Environment not found: ${envId}` }
   const clean = command.trim()
-  const exec = runSafeRemoteCommand(env.id, clean, ctx)
   const record: CloudCommandRecord = {
     id: generateId('ccmd'),
     teamId: ctx.teamId,
     environmentId: env.id,
     command: clean,
-    status: exec.ok ? 'command.success' : 'command.failure',
-    exitCode: exec.ok ? exec.receipt.exitCode : 1,
-    output: exec.ok ? exec.receipt.output : exec.error,
+    status: 'command.running',
+    exitCode: null,
+    output: '',
     createdAt: new Date().toISOString(),
   }
   cloudCommands.set(record.id, record)
-  return { ok: exec.ok, status: exec.ok ? 201 : 422, command: record }
+  const follow = (state: CommandState) => {
+    cloudCommands.set(record.id, { ...record, status: CLOUD_COMMAND_STATUS[state.status], exitCode: state.exitCode, output: state.output })
+  }
+  const started = startProjectCommand(env.projectId, clean, ctx, follow)
+  if (!started.ok)
+    follow({ status: 'failed', exitCode: 1, output: started.error })
+  return { ok: started.ok, status: started.ok ? 201 : started.status, command: cloudCommands.get(record.id)! }
 }
+
+const CLOUD_COMMAND_STATUS = { running: 'command.running', finished: 'command.success', failed: 'command.failure' } as const
 
 export function listCloudCommands(envId: string, teamId: string) {
   const env = resolveCloudEnv(envId, teamId)
@@ -967,12 +975,11 @@ export function createCloudClusterSnapshot(clusterId: string, ctx: AuthContext) 
   const cluster = teamCluster(clusterId, ctx.teamId)
   if (!cluster)
     return null
-  return runEncryptedBackup({
+  return recordBackupRequest({
     targetType: 'database',
     targetId: cluster.id,
     targetName: cluster.name,
     destination: 'r2',
-    verifyRestore: true,
   }, ctx)
 }
 
@@ -1450,12 +1457,13 @@ export async function getCloudEnvironmentMetrics(envId: string, teamId: string) 
   return {
     environment_id: env.id,
     period: '24h',
-    requests_total: 18420,
-    p95_latency_ms: 34,
-    error_rate_pct: 0.02,
-    cpu_avg_pct: 12.4,
-    memory_avg_pct: 38.1,
-    estimated_monthly_usd: Number((snap.totals.projectedSpendCents / 100).toFixed(2)),
+    // InfraHQ does not measure an environment's traffic or load.
+    requests_total: null,
+    p95_latency_ms: null,
+    error_rate_pct: null,
+    cpu_avg_pct: null,
+    memory_avg_pct: null,
+    workspace_monthly_usd: Number((snap.totals.projectedSpendCents / 100).toFixed(2)),
   }
 }
 

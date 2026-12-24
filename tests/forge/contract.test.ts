@@ -451,9 +451,9 @@ describe('Forge contract: servers', () => {
       const queued = await api('POST', T('/commands'), { command: 'php artisan migrate --force' })
       expect(queued.text).toBe('')
       const commands = await api('GET', T('/commands'))
-      expect(commands.data[0].attributes).toMatchObject({ command: 'php artisan migrate --force', status: 'finished', exit_code: 0 })
+      expect(commands.data[0].attributes).toMatchObject({ command: 'php artisan migrate --force', status: 'failed', exit_code: null })
       await api('GET', T(`/commands/${commands.data[0].id}`))
-      expect((await api('GET', T(`/commands/${commands.data[0].id}/output`))).data.attributes.output).toContain('php artisan migrate --force')
+      expect((await api('GET', T(`/commands/${commands.data[0].id}/output`))).data.attributes.output).toContain('Nothing was run')
       await api('DELETE', T(`/commands/${commands.data[0].id}`))
     })
 

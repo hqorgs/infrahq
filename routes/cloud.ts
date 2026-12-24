@@ -405,7 +405,7 @@ route.get('/environments/{environment}/logs', (request: any) => {
     data: {
       id: env.id,
       type: 'environment-logs',
-      attributes: { lines: latest?.buildLogs || ['[cloud-compat] Environment healthy'] },
+      attributes: { lines: latest?.buildLogs || [] },
     },
   })
 })

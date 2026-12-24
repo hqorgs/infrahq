@@ -105,7 +105,7 @@ on('POST @$/background-processes', (call) => {
       throw invalidField('site_id', 'The selected site id is invalid.')
     }
   }
-  const { daemon } = createOrUpdateDaemon(server.native.id, { name: body.name, command: body.command, user: body.user, replicas: body.processes }, call.ctx)
+  const { daemon } = createOrUpdateDaemon(server.native.id, { name: body.name, command: body.command, user: body.user, replicas: body.processes, status: 'running' }, call.ctx)
   const row = insertRecord({
     teamId: call.org.teamId,
     kind: 'background-process',
@@ -358,7 +358,7 @@ export function removeJob(call: ForgeCall, jobId: number): void {
 
 /** Create a daemon for a site integration (Horizon, Octane, Reverb...). */
 export function createIntegrationProcess(call: ForgeCall, server: ServerCtx, siteId: number, name: string, command: string, directory: string): number {
-  const { daemon } = createOrUpdateDaemon(server.native.id, { name, command, user: 'forge', replicas: 1 }, call.ctx)
+  const { daemon } = createOrUpdateDaemon(server.native.id, { name, command, user: 'forge', replicas: 1, status: 'running' }, call.ctx)
   return insertRecord({
     teamId: call.org.teamId,
     kind: 'background-process',

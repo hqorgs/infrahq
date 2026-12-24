@@ -257,9 +257,11 @@ describe('forge CLI against the InfraHQ API', () => {
     expect(logs.code).toBe(0)
     expect(logs.io.lines.filter(line => line.startsWith('  ▕ ')).length).toBeGreaterThan(0)
 
-    const ran = await forge('command cli.example.com --command=php artisan about'.replace('php artisan about', 'uptime'))
-    expect(ran.io.infos).toEqual(['Command run successfully.'])
-    expect(ran.io.lines.some(line => line.includes('uptime'))).toBe(true)
+    // Nobody connected this server, and the CLI is told so rather than given a made-up success.
+    const ran = await forge('command cli.example.com --command=uptime')
+    expect(ran.code).toBe(1)
+    expect(ran.io.infos).toEqual([])
+    expect(ran.io.lines.some(line => line.includes('Nothing was run'))).toBe(true)
   })
 
   it('restarts services and background processes', async () => {

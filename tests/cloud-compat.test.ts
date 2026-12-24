@@ -163,14 +163,14 @@ describe('Laravel Cloud JSON:API 1.0 Compatibility Layer (/api/cloud)', () => {
 
     // Guarded remote commands
     const okCmd = runCloudCommand(productionEnv.id, 'php artisan optimize', CTX)
-    expect(okCmd.ok).toBe(true)
-    expect(getCloudCommand(okCmd.command!.id, CTX.teamId)?.status).toBe('command.success')
+    expect(okCmd).toMatchObject({ ok: false, status: 409 })
+    expect(getCloudCommand(okCmd.command!.id, CTX.teamId)?.status).toBe('command.failure')
     expect(listCloudCommands(productionEnv.id, CTX.teamId)?.length).toBe(1)
-    expect(runCloudCommand(productionEnv.id, 'rm -rf /', CTX).ok).toBe(false)
+    expect(runCloudCommand(productionEnv.id, 'rm -rf /', CTX)).toMatchObject({ ok: false, status: 422 })
 
     // Environment metrics & teardown
     const metrics = await getCloudEnvironmentMetrics(productionEnv.id, CTX.teamId)
-    expect(metrics?.p95_latency_ms).toBeGreaterThan(0)
+    expect(metrics).toMatchObject({ requests_total: null, p95_latency_ms: null })
     expect(deleteCloudEnvironment(stg.id, CTX)).toBe(true)
   })
 
@@ -183,7 +183,7 @@ describe('Laravel Cloud JSON:API 1.0 Compatibility Layer (/api/cloud)', () => {
     expect(deleteCloudClusterSchema(cluster.id, sch.id, CTX.teamId)).toBe(true)
 
     const snap = createCloudClusterSnapshot(cluster.id, CTX)!
-    expect(snap.status).toBe('verified')
+    expect(snap.status).toBe('simulated')
     expect(listCloudClusterSnapshots(cluster.id, CTX.teamId)!.length).toBeGreaterThanOrEqual(1)
 
     const dbUser = createCloudClusterUser(cluster.id, 'readonly_bi', 'read_only', CTX.teamId)!

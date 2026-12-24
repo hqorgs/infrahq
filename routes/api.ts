@@ -5,7 +5,7 @@ import { INFRA_PLAN_LIST } from '../app/Billing/limits'
 import { getTeamJobsOverview } from '../app/Jobs/JobDispatcher'
 import { computePgTuneConfig } from '../app/Services/CloudRuntimeEngineService'
 import { setCloudEnvironmentPower } from '../app/Services/Compat/CloudCompatService'
-import { listForgeCompatServers } from '../app/Services/Compat/ForgeCompatService'
+import { runServerCommand } from '../app/Services/ServerCommandService'
 import { applyVaporManifestYaml } from '../app/Services/Compat/VaporCompatService'
 import { listEnvoyerProjects, triggerEnvoyerZeroDowntimeDeploy } from '../app/Services/EnvoyerDeploymentService'
 import { scanPayloadForSecretLeaks } from '../app/Services/EnterpriseSecurityService'
@@ -61,8 +61,7 @@ import {
   provisionManagedDatabase,
   provisionPantryFrameworkStack,
   provisionServer,
-  runEncryptedBackup,
-  runSafeRemoteCommand,
+  recordBackupRequest,
   validateCloudAccountCredentials,
 } from '../app/Services/ForgeServerService'
 import {
@@ -125,6 +124,8 @@ import {
   listEdgeRules,
   listEnvSecrets,
   listFormSubmissions,
+  getServer,
+  listManagedDatabases,
   listMeshPeers,
   listProjects,
   listServers,
@@ -1004,16 +1005,14 @@ route.post('/servers/{id}/firewall', (request: any) => {
   return response.json(res)
 })
 
-route.post('/servers/{id}/command', (request: any) => {
+route.post('/servers/{id}/command', async (request: any) => {
   const g = guard(request, 'servers.ssh')
   if (g.denied)
     return g.denied
   const id = readParam(request, 'id')
   const body = readBody(request)
-  const res = runSafeRemoteCommand(id, String(body.command || ''), g.ctx)
-  if (!res.ok)
-    return response.json(res, 400)
-  return response.json(res)
+  const res = await runServerCommand(id, String(body.command || ''), g.ctx)
+  return res.ok ? response.json(res) : response.json(res, { status: res.status as 400 })
 })
 
 route.post('/crons', (request: any) => {
@@ -1060,13 +1059,13 @@ route.post('/backups', (request: any) => {
   if (g.denied)
     return g.denied
   const body = readBody(request)
-  const snap = runEncryptedBackup({
-    targetType: body.targetType === 'server' ? 'server' : 'database',
-    targetId: String(body.targetId || 'db-pg-primary'),
-    targetName: String(body.targetName || 'stacks-pg-primary'),
-    destination: body.destination || 'r2',
-    verifyRestore: body.verifyRestore !== false,
-  }, g.ctx)
+  const targetType = body.targetType === 'server' ? 'server' : 'database'
+  const target = targetType === 'server'
+    ? getServer(String(body.targetId || ''), g.ctx.teamId)
+    : listManagedDatabases(g.ctx.teamId).find(db => db.id === body.targetId)
+  if (!target)
+    return response.json({ ok: false, error: `Name the ${targetType} to back up.` }, 404)
+  const snap = recordBackupRequest({ targetType, targetId: target.id, targetName: target.name, destination: body.destination || 'r2' }, g.ctx)
   return response.json({ ok: true, data: snap }, 201)
 })
 
@@ -2325,7 +2324,7 @@ route.post('/mcp', async (request: any) => {
     }
 
     if (toolName === 'forge_fleet_summary') {
-      const servers = listForgeCompatServers(g.ctx.teamId)
+      const servers = listServers(g.ctx.teamId)
       return response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ count: servers.length, servers }, null, 2) }] } })
     }
 

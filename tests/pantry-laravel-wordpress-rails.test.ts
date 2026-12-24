@@ -7,8 +7,8 @@ import {
   BUILTIN_SERVER_RECIPES,
   generateAtomicDeployScript,
   generateHardeningScript,
+  isAllowedRemoteCommand,
   provisionPantryFrameworkStack,
-  runSafeRemoteCommand,
 } from '../app/Services/ForgeServerService'
 import {
   generatePantryDepsYaml,
@@ -115,18 +115,18 @@ describe('Pantry-Powered Laravel, WordPress & Rails Stack Optimizations', () => 
   })
 
   test('allowlists safe Pantry, Artisan, WP-CLI, and Rails remote commands while blocking shell injection', () => {
-    expect(runSafeRemoteCommand('srv-1', 'pantry services', CTX).ok).toBe(true)
-    expect(runSafeRemoteCommand('srv-1', 'pantry restart php-fpm redis', CTX).ok).toBe(true)
-    expect(runSafeRemoteCommand('srv-1', 'pantry install php@8.4 composer@2.8 --system', CTX).ok).toBe(true)
-    expect(runSafeRemoteCommand('srv-1', 'php artisan optimize', CTX).ok).toBe(true)
-    expect(runSafeRemoteCommand('srv-1', 'php artisan horizon:terminate', CTX).ok).toBe(true)
-    expect(runSafeRemoteCommand('srv-1', 'wp cache flush', CTX).ok).toBe(true)
-    expect(runSafeRemoteCommand('srv-1', 'wp cron event run --due-now', CTX).ok).toBe(true)
-    expect(runSafeRemoteCommand('srv-1', 'RAILS_ENV=production bin/rails db:prepare', CTX).ok).toBe(true)
+    expect(isAllowedRemoteCommand('pantry services')).toBe(true)
+    expect(isAllowedRemoteCommand('pantry restart php-fpm redis')).toBe(true)
+    expect(isAllowedRemoteCommand('pantry install php@8.4 composer@2.8 --system')).toBe(true)
+    expect(isAllowedRemoteCommand('php artisan optimize')).toBe(true)
+    expect(isAllowedRemoteCommand('php artisan horizon:terminate')).toBe(true)
+    expect(isAllowedRemoteCommand('wp cache flush')).toBe(true)
+    expect(isAllowedRemoteCommand('wp cron event run --due-now')).toBe(true)
+    expect(isAllowedRemoteCommand('RAILS_ENV=production bin/rails db:prepare')).toBe(true)
 
-    expect(runSafeRemoteCommand('srv-1', 'pantry services; rm -rf /', CTX).ok).toBe(false)
-    expect(runSafeRemoteCommand('srv-1', 'wp eval "system(\'id\')"', CTX).ok).toBe(false)
-    expect(runSafeRemoteCommand('srv-1', 'bin/rails runner "system(\'id\')"', CTX).ok).toBe(false)
+    expect(isAllowedRemoteCommand('pantry services; rm -rf /')).toBe(false)
+    expect(isAllowedRemoteCommand('wp eval "system(\'id\')"')).toBe(false)
+    expect(isAllowedRemoteCommand('bin/rails runner "system(\'id\')"')).toBe(false)
   })
 
   test('provisions full 1-click Pantry stacks and triggers Laravel, WordPress, and Rails deployments', () => {
