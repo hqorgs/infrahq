@@ -59,7 +59,7 @@
     "generate": "./buddy generate",
     "typecheck": "bun run typecheck:app",
     "typecheck:app": "bun x --bun tsc --noEmit -p tsconfig.json --pretty false",
-    "typecheck:views": "bun x --bun stx typecheck --lib node_modules/@stacksjs/defaults/project/storage/framework/types/request-context.d.ts --lib node_modules/@stacksjs/defaults/project/storage/framework/types/browser-composables.d.ts 'resources/**/*.stx'",
+    "typecheck:views": "bun x --bun stx typecheck --lib node_modules/@stacksjs/defaults/project/storage/framework/types/request-context.d.ts --lib node_modules/@stacksjs/defaults/project/storage/framework/types/browser-composables.d.ts 'resources/{components,layouts,native,partials,views}/**/*.stx'",
     "typecheck:clean": "bunx --bun rimraf storage/framework/.cache/typescript",
     "types:check": "bun run typecheck",
     "types:fix": "./buddy types:fix",
