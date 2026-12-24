@@ -1,19 +1,68 @@
 {
   "name": "infrahq-vscode",
   "type": "commonjs",
-  "displayName": "InfraHQ Multi-Cloud PaaS",
-  "description": "Live deploy status, MTD spend status bar, inline Build Doctor fixes & 1-click SSH for InfraHQ (#632)",
-  "version": "1.4.0",
+  "displayName": "InfraHQ",
+  "description": "See the last deployment of your project, deploy it and open an SSH session from the editor",
+  "version": "0.1.0",
   "publisher": "hqorgs",
-  "engines": { "vscode": "^1.85.0" },
-  "categories": ["Other"],
-  "activationEvents": ["onStartupFinished"],
-  "main": "./src/extension.ts",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hqorgs/infrahq.git",
+    "directory": "packages/vscode-extension"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "scripts": {
+    "build": "bun build src/extension.ts --target=node --format=cjs --external=vscode --outfile=dist/extension.js"
+  },
   "contributes": {
+    "configuration": {
+      "title": "InfraHQ",
+      "properties": {
+        "infrahq.url": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "The address of your InfraHQ, such as https://infra.example.com"
+        },
+        "infrahq.project": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "The slug of the project this folder belongs to"
+        }
+      }
+    },
     "commands": [
-      { "command": "infrahq.triggerDeploy", "title": "InfraHQ: Trigger Deploy" },
-      { "command": "infrahq.openSsh", "title": "InfraHQ: Open Remote SSH" },
-      { "command": "infrahq.runBuildDoctor", "title": "InfraHQ: Run AI Build Doctor" }
+      {
+        "command": "infrahq.signIn",
+        "title": "InfraHQ: Set API Token"
+      },
+      {
+        "command": "infrahq.deploy",
+        "title": "InfraHQ: Deploy Project"
+      },
+      {
+        "command": "infrahq.ssh",
+        "title": "InfraHQ: Open SSH Session"
+      },
+      {
+        "command": "infrahq.refresh",
+        "title": "InfraHQ: Refresh Status"
+      }
     ]
   }
 }

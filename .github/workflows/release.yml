@@ -110,6 +110,11 @@ jobs:
           cd dist
           sha256sum infrahq-forge-* > infrahq-forge-checksums.txt
           ./infrahq-forge-linux-x64 --version
+      - name: Package the VS Code extension
+        working-directory: packages/vscode-extension
+        run: |
+          bun run build
+          bunx @vscode/vsce@3 package --no-dependencies --skip-license --out "$GITHUB_WORKSPACE/dist/infrahq-vscode.vsix"
       - uses: actions/attest-build-provenance@v2
         with:
           subject-path: dist/infrahq-forge-*
