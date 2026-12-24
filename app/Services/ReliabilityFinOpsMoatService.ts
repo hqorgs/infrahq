@@ -691,6 +691,25 @@ function median(values: number[]): number {
   return s.length % 2 === 0 ? ((s[mid - 1] ?? 0) + (s[mid] ?? 0)) / 2 : (s[mid] ?? 0)
 }
 
+/** Reads what the measures need out of our own deployments, newest first as they are listed. */
+export function doraRecords(deployments: Array<{ id: string, projectId: string, environmentId: string, status: string, createdAt: string, durationMs?: number }>): DoraDeploymentRecord[] {
+  return deployments.map((d, i) => {
+    const deployedAt = (dep: typeof d) => new Date(Date.parse(dep.createdAt) + (dep.durationMs || 0)).toISOString()
+    const failed = d.status === 'failed' || d.status === 'rolled_back'
+    // Listed newest first, so what came next sits earlier and the nearest one last.
+    const recovery = failed
+      ? deployments.slice(0, i).reverse().find(n => n.projectId === d.projectId && n.environmentId === d.environmentId && n.status === 'live')
+      : undefined
+    return {
+      id: d.id,
+      commitTimestampIso: d.createdAt,
+      deployedTimestampIso: deployedAt(d),
+      failed,
+      recoveredTimestampIso: recovery ? deployedAt(recovery) : undefined,
+    }
+  })
+}
+
 export function computeDoraMetrics(deployments: DoraDeploymentRecord[], windowDays = 30): DoraMetricsSummary {
   const days = Math.max(1, windowDays)
   const deploymentFrequencyPerDay = Number((deployments.length / days).toFixed(2))
@@ -870,7 +889,7 @@ export function generatePostmortemDraft(input: {
     timeline: [
       { step: 'Trigger', detail: input.commitSha ? `Commit ${input.commitSha} deployed to production` : 'Elevated error/latency alert detected' },
       { step: 'Impact', detail: input.topErrorMessage || 'Error budget burn exceeded SLO threshold' },
-      { step: 'Mitigation', detail: input.rollbackToSha ? `Atomic symlink rollback to ${input.rollbackToSha} completed in <2s` : 'Service restarted and verified healthy' },
+      { step: 'Mitigation', detail: input.rollbackToSha ? `Rolled back to ${input.rollbackToSha}` : 'Service restarted and verified healthy' },
     ],
     actionItems: [
       'Add regression test covering root-cause path before re-deploying',
@@ -883,13 +902,14 @@ export function simulateMultiRegionFailoverDrill(regions: Array<{ region: string
   const primary = regions[0]
   const standby = regions.slice(1).find(r => r.healthy)
   return {
-    primaryRegion: primary?.region || 'us-east-1',
+    simulated: true,
+    primaryRegion: primary?.region ?? null,
     failoverRegion: standby?.region || null,
     failoverProvider: standby?.provider || null,
-    estimatedRtoSeconds: standby ? 12 : null,
+    estimatedRtoSeconds: null,
     passed: Boolean(standby),
     summary: standby
-      ? `DNS failover from ${primary?.region} to ${standby.region} (${standby.provider}, ${standby.latencyMs}ms) succeeded in ~12s RTO.`
-      : 'Failover drill failed: no healthy secondary region available.',
+      ? `${standby.region} (${standby.provider}) could take over from ${primary?.region}. Nothing was switched.`
+      : 'No other healthy region could take over.',
   }
 }

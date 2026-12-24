@@ -2,7 +2,7 @@
 
 <script server>
 import { estimateRegionCarbonFootprint } from '../../../app/Services/EnterpriseAndEcosystemService'
-import { computeDoraMetrics } from '../../../app/Services/ReliabilityFinOpsMoatService'
+import { computeDoraMetrics, doraRecords } from '../../../app/Services/ReliabilityFinOpsMoatService'
 import { listDeployments } from '../../../app/Support/state-store'
 import { pageWorkspace } from '../../../app/Support/page-context'
 
@@ -11,9 +11,10 @@ definePageMeta({ middleware: ['workspace'] })
 const { teamId } = pageWorkspace()
 const pageTitle = 'AI FinOps Gateway, Log Clustering, DORA & Carbon'
 const navActive = '/dashboard/ai-gateway'
-const initialDeps = listDeployments(teamId)
+const initialDeps = listDeployments(teamId).filter(d => !d.simulated)
 const aiGatewaySeedJson = JSON.stringify({
-  dora: computeDoraMetrics(initialDeps.map(d => ({ createdAt: d.createdAt, status: d.status, durationSec: d.durationSec }))),
+  // Recorded deployments never ran, so they say nothing about how a team ships.
+  dora: initialDeps.length ? computeDoraMetrics(doraRecords(initialDeps)) : null,
   carbon: estimateRegionCarbonFootprint('fsn1', 4),
 }).replace(/</g, '\\u003c')
 </script>
@@ -29,22 +30,18 @@ const aiRateLimited = state(false)
 const guardrailResult = state<any>(null)
 
 async function evaluateAiGuardrail() {
-  const res = await apiFetch('/api/ai-gateway/guardrail', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      projectId: 'proj-infrahq-web',
+  guardrailResult.set(await apiDo('/api/ai-gateway/guardrail', {
+    body: {
+      projectId: 'preview',
       spentUsd: aiSpentUsd(),
       monthlyCapUsd: aiCapUsd(),
       primaryProvider: aiProvider() === 'openai' ? 'openai' : 'anthropic',
       rateLimited: aiRateLimited(),
-    }),
-  })
-  if (res.ok)
-    guardrailResult.set(await res.json())
+    },
+  }))
 }
 
-const logInput = state('2026-12-18T12:00:00Z ERROR user 550e8400-e29b-41d4-a716-446655440000 from 10.0.0.1 timeout 504\n2026-12-18T12:00:04Z ERROR user 110e8400-e29b-41d4-a716-446655440001 from 10.0.0.2 timeout 504\n2026-12-18T12:00:06Z INFO healthcheck 200 ok')
+const logInput = state('')
 const clusters = state<any[]>([])
 
 const carbonRegion = state('us-east-1')
@@ -52,37 +49,23 @@ const carbonResult = state<any>(null)
 const doraMetrics = state<any>(null)
 
 async function testAiGateway() {
-  const res = await apiFetch('/api/ai-gateway/meter', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ projectId: 'proj-infrahq-web', provider: aiProvider(), model: 'default', inputTokens: aiTokensIn(), outputTokens: aiTokensOut(), monthlyHardCapCents: 25000 }),
-  })
-  aiResult.set((await res.json()).data)
+  const body = await apiDo('/api/ai-gateway/meter', { body: { projectId: 'preview', provider: aiProvider(), model: 'default', inputTokens: aiTokensIn(), outputTokens: aiTokensOut(), monthlyHardCapCents: 25000 } })
+  if (body)
+    aiResult.set(body.data)
 }
 
 async function runLogClustering() {
-  const res = await apiFetch('/api/logs/cluster', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ lines: logInput().split('\n') }),
-  })
-  clusters.set((await res.json()).data || [])
+  const body = await apiDo('/api/logs/cluster', { body: { lines: logInput().split('\n') } })
+  if (body)
+    clusters.set(body.data || [])
 }
 
 async function runCarbonCheck() {
-  const res = await apiFetch('/api/finops/carbon', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ region: carbonRegion(), vcpus: 8 }),
-  })
-  carbonResult.set((await res.json()).data)
+  const body = await apiDo('/api/finops/carbon', { body: { region: carbonRegion(), vcpus: 8 } })
+  if (body)
+    carbonResult.set(body.data)
 }
 
-async function loadDora() {
-  const res = await fetch('/api/dora')
-  if (res.ok)
-    doraMetrics.set((await res.json()).data)
-}
 
 onMount(() => {
   try {
@@ -96,7 +79,6 @@ onMount(() => {
     }
   }
   catch {}
-  void runLogClustering()
 })
 </script>
 
@@ -104,37 +86,38 @@ onMount(() => {
 <div id="ihq-aigateway-seed" hidden style="display:none" data-seed="{{ aiGatewaySeedJson }}"></div>
 <div class="flex flex-col gap-8">
 
+  <p :show="doraMetrics() === null" class="p-4 text-fg-muted text-sm bg-panel border border-line rounded-panel">Delivery figures appear here once a deployment has run on a connected server.</p>
   <div :show="doraMetrics() !== null" class="grid gap-4 grid-cols-2 lg:grid-cols-4">
     <div class="p-4 bg-panel border border-line rounded-panel">
       <p class="font-mono text-[11px] text-fg-muted uppercase">DORA Tier</p>
-      <p class="mt-1 font-bold text-2xl text-success uppercase" :text="doraMetrics()?.tier || 'ELITE'"></p>
+      <p class="mt-1 font-bold text-2xl text-success uppercase" :text="doraMetrics()?.tier || ''"></p>
     </div>
     <div class="p-4 bg-panel border border-line rounded-panel">
       <p class="font-mono text-[11px] text-fg-muted uppercase">Deploy Frequency</p>
-      <p class="mt-1 font-bold font-mono text-fg-strong text-xl" :text="`${doraMetrics()?.deploysPerDay ?? 0}/day`"></p>
+      <p class="mt-1 font-bold font-mono text-fg-strong text-xl" :text="`${doraMetrics()?.deploymentFrequencyPerDay ?? 0}/day`"></p>
     </div>
     <div class="p-4 bg-panel border border-line rounded-panel">
       <p class="font-mono text-[11px] text-fg-muted uppercase">Change Failure Rate</p>
-      <p class="mt-1 font-bold font-mono text-fg-strong text-xl" :text="`${doraMetrics()?.changeFailureRatePct ?? 0}%`"></p>
+      <p class="mt-1 font-bold font-mono text-fg-strong text-xl" :text="`${doraMetrics()?.changeFailureRatePercent ?? 0}%`"></p>
     </div>
     <div class="p-4 bg-panel border border-line rounded-panel">
       <p class="font-mono text-[11px] text-fg-muted uppercase">Median MTTR</p>
-      <p class="mt-1 font-bold font-mono text-fg-strong text-xl" :text="`${doraMetrics()?.mttrMinutes ?? 0} min`"></p>
+      <p class="mt-1 font-bold font-mono text-fg-strong text-xl" :text="`${doraMetrics()?.mttrMinutesMedian ?? 0} min`"></p>
     </div>
   </div>
 
   <div class="grid gap-6 grid-cols-1 lg:grid-cols-2">
     <div class="p-5 bg-panel border border-line rounded-panel">
-      <h2 class="font-semibold text-fg-strong text-sm">AI Gateway &amp; LLM Token FinOps Metering</h2>
+      <h2 class="font-semibold text-fg-strong text-sm">What a model call costs</h2>
       <div class="flex flex-wrap gap-3 items-end mt-3">
-        <select :value="aiProvider()" @change="aiProvider.set($event.target.value)" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control">
+        <select aria-label="AI provider" :value="aiProvider()" @change="aiProvider.set($event.target.value)" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control">
           <option value="anthropic">Anthropic</option>
           <option value="openai">OpenAI</option>
           <option value="gemini">Google Gemini</option>
           <option value="vllm">Self-Hosted vLLM</option>
         </select>
-        <input type="number" :value="aiTokensIn()" @input="aiTokensIn.set(Number($event.target.value) || 1000)" class="px-3 py-1.5 w-24 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
-        <button type="button" @click="testAiGateway()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Simulate Metered Call</button>
+        <input aria-label="Input tokens" type="number" :value="aiTokensIn()" @input="aiTokensIn.set(Number($event.target.value) || 1000)" class="px-3 py-1.5 w-24 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        <button type="button" @click="testAiGateway()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Estimate</button>
       </div>
       <pre :show="aiResult() !== null" class="overflow-x-auto mt-4 p-3 font-mono text-fg text-xs bg-surface border border-line rounded-control" :text="JSON.stringify(aiResult(), null, 2)"></pre>
     </div>
@@ -142,7 +125,7 @@ onMount(() => {
     <div class="p-5 bg-panel border border-line rounded-panel">
       <h2 class="font-semibold text-fg-strong text-sm">Green-Region Carbon Footprint Advisor</h2>
       <div class="flex flex-wrap gap-3 items-end mt-3">
-        <select :value="carbonRegion()" @change="carbonRegion.set($event.target.value)" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control">
+        <select aria-label="Region" :value="carbonRegion()" @change="carbonRegion.set($event.target.value)" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control">
           <option value="us-east-1">AWS us-east-1</option>
           <option value="hel1">Hetzner hel1 (Helsinki Hydro/Wind)</option>
           <option value="fsn1">Hetzner fsn1 (Falkenstein)</option>
@@ -155,9 +138,9 @@ onMount(() => {
   </div>
 
   <div class="p-5 bg-panel border border-line rounded-panel">
-    <h2 class="font-semibold text-fg-strong text-sm">Drain3 AI Log Anomaly &amp; Pattern Clustering</h2>
-    <textarea rows="3" :value="logInput()" @input="logInput.set($event.target.value)" class="mt-3 p-3 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control"></textarea>
-    <button type="button" @click="runLogClustering()" class="mt-3 px-4 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Cluster Log Patterns</button>
+    <h2 class="font-semibold text-fg-strong text-sm">Group similar log lines</h2>
+    <textarea aria-label="Log to examine" rows="3" placeholder="Paste log lines" :value="logInput()" @input="logInput.set($event.target.value)" class="mt-3 p-3 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control"></textarea>
+    <button type="button" @click="runLogClustering()" :disabled="!logInput().trim()" class="disabled:opacity-50 mt-3 px-4 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Group</button>
     <div class="flex flex-col gap-2 mt-4">
       <template :for="c in clusters()" :key="c.template">
         <div class="flex flex-wrap gap-2 items-center justify-between p-3 bg-surface border border-line rounded-control">
@@ -172,15 +155,17 @@ onMount(() => {
   <div class="p-5 bg-panel border border-line rounded-panel">
     <div class="flex flex-wrap gap-3 items-center justify-between">
       <div>
-        <h2 class="font-semibold text-fg-strong text-sm">AI Gateway Monthly Spend Guardrail &amp; Automatic Fallback</h2>
-        <p class="text-fg-muted text-xs">Enforce per-project LLM token caps and fail over Anthropic -> Bedrock -> Ollama automatically on 429 rate limits.</p>
+        <h2 class="font-semibold text-fg-strong text-sm">Try the spending limit</h2>
+        <p class="text-fg-muted text-xs">See what the gateway would do at a given spend, or when a provider refuses more requests.</p>
       </div>
       <div class="flex flex-wrap gap-2 items-center">
+        <label class="inline-flex gap-1.5 items-center text-fg-muted text-xs">Spent $<input type="number" min="0" :value="aiSpentUsd()" @input="aiSpentUsd.set(Number($event.target.value) || 0)" class="w-20 px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control font-mono" /></label>
+        <label class="inline-flex gap-1.5 items-center text-fg-muted text-xs">Limit $<input type="number" min="0" :value="aiCapUsd()" @input="aiCapUsd.set(Number($event.target.value) || 0)" class="w-20 px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control font-mono" /></label>
         <label class="inline-flex gap-1.5 items-center text-fg-muted text-xs">
           <input type="checkbox" :checked="aiRateLimited()" @change="aiRateLimited.set($event.target.checked)" />
-          Simulate 429
+          Provider refuses requests
         </label>
-        <button type="button" @click="evaluateAiGuardrail()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Evaluate Guardrail</button>
+        <button type="button" @click="evaluateAiGuardrail()" class="px-3.5 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Check</button>
       </div>
     </div>
     <p :show="guardrailResult() !== null" class="mt-3 font-mono text-xs" :class="guardrailResult()?.blocked ? 'text-danger' : 'text-success'" :text="`${guardrailResult()?.reason || ''} (Active provider: ${guardrailResult()?.activeProvider || ''})`"></p>
