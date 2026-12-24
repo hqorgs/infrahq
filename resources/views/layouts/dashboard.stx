@@ -125,14 +125,14 @@ const liveSummary = keptState('ihq.liveSummary', {
   budgetUsd: 1000,
   syncedLabel: 'Live',
 })
-const toasts = state<Array<{ id: number, text: string }>>([])
+const toasts = state<Array<{ id: number, text: string, tone: string }>>([])
 
-function pushToast(text: string) {
+function pushToast(text: string, tone = 'success') {
   const id = Date.now() + Math.floor(Math.random() * 1000)
-  toasts.set([...toasts().slice(-2), { id, text }])
+  toasts.set([...toasts().slice(-2), { id, text, tone }])
   setTimeout(() => {
     toasts.set(toasts().filter(t => t.id !== id))
-  }, 2400)
+  }, tone === 'error' ? 8000 : 3000)
 }
 
 function toggleSidebar() {
@@ -146,10 +146,81 @@ function toggleSidebar() {
   catch {}
 }
 
-useEventListener('ihq:toast', (e: CustomEvent<{ text?: string }>) => {
-  if (e?.detail?.text)
-    pushToast(String(e.detail.text))
+useEventListener('ihq:toast', (event: Event) => {
+  const { detail } = event as CustomEvent<{ text?: string, tone?: string }>
+  if (detail?.text)
+    pushToast(String(detail.text), detail.tone)
 })
+
+// Who is signed in, and which of their workspaces is open.
+const account = state<{ name: string, email: string, teamId: string, mfaEnabled: boolean, teams: Array<{ id: string, name: string, role: string }> } | null>(null)
+const accountMenuOpen = state(false)
+
+async function loadAccount() {
+  const res = await apiAction('/api/auth/me', { method: 'GET' })
+  if (res.ok && res.body.authenticated)
+    account.set({ name: res.body.user.name, email: res.body.user.email, teamId: res.body.teamId, mfaEnabled: res.body.mfaEnabled, teams: res.body.teams || [] })
+}
+
+async function switchWorkspace(teamId: string) {
+  accountMenuOpen.set(false)
+  if (teamId === account()?.teamId)
+    return
+  const res = await apiAction('/api/auth/switch-team', { body: { teamId } })
+  if (!res.ok) {
+    pushToast(res.error, 'error')
+    return
+  }
+  // What the other workspace left behind must not show up in this one.
+  liveResources.set([])
+  location.assign('/dashboard')
+}
+
+async function signOut() {
+  const res = await apiAction('/api/auth/logout')
+  if (!res.ok) {
+    pushToast(res.error, 'error')
+    return
+  }
+  liveResources.set([])
+  location.assign('/auth/login')
+}
+
+// Some actions need proof that it is still you. `apiAction` asks for it here.
+const identityOpen = state(false)
+const identityInput = useRef('identityInput')
+const identityProof = state('')
+const identityError = state('')
+const identityBusy = state(false)
+let answerIdentity: ((confirmed: boolean) => void) | null = null
+
+function closeIdentity(confirmed: boolean) {
+  identityOpen.set(false)
+  identityProof.set('')
+  answerIdentity?.(confirmed)
+  answerIdentity = null
+}
+
+useEventListener('ihq:confirm-identity', (event: Event) => {
+  event.preventDefault()
+  answerIdentity?.(false)
+  answerIdentity = (event as CustomEvent<{ resolve: (confirmed: boolean) => void }>).detail.resolve
+  identityError.set('')
+  identityOpen.set(true)
+  nextTick(() => identityInput.current?.focus())
+})
+
+async function submitIdentity() {
+  if (identityBusy() || !identityProof())
+    return
+  identityBusy.set(true)
+  const res = await apiAction('/api/auth/step-up', { body: account()?.mfaEnabled ? { code: identityProof().trim() } : { password: identityProof() } })
+  identityBusy.set(false)
+  if (res.ok)
+    closeIdentity(true)
+  else
+    identityError.set(res.error)
+}
 
 const pinnedLiveServers = derived(() =>
   liveResources()
@@ -338,7 +409,21 @@ useEventListener('click', (e: MouseEvent) => {
     newMenuOpen.set(false)
   if (gcpMenuOpen() && !el?.closest?.('[data-gcp-popover]'))
     gcpMenuOpen.set(false)
+  if (accountMenuOpen() && !el?.closest?.('[data-account-popover]'))
+    accountMenuOpen.set(false)
 })
+
+let fleetEvents: EventSource | null = null
+onMount(() => {
+  void loadAccount()
+  fleetEvents = new EventSource('/api/events/stream')
+  fleetEvents.addEventListener('fleet.updated', () => {
+    void refreshLiveClouds(false)
+  })
+  fleetEvents.addEventListener('deployment:live', () => pushToast('A deployment went live'))
+  fleetEvents.addEventListener('deployment:failed', () => pushToast('A deployment failed', 'error'))
+})
+onDestroy(() => fleetEvents?.close())
 
 onMount(async () => {
   try {
@@ -401,30 +486,6 @@ onMount(async () => {
     }
   }
   catch {}
-  let fleetSse: any = null
-  try {
-    const ES = (globalThis as any).EventSource
-    if (typeof ES === 'function') {
-      fleetSse = new ES('/api/events/stream')
-      fleetSse.addEventListener('fleet.updated', () => {
-        void refreshLiveClouds(false)
-      })
-      fleetSse.addEventListener('deploy.completed', (ev: any) => {
-        try {
-          const d = JSON.parse(ev.data || '{}')
-          pushToast(`Deployment ${d.id || ''} completed`)
-        }
-        catch {}
-      })
-    }
-  }
-  catch {}
-  onDestroy(() => {
-    try {
-      fleetSse?.close?.()
-    }
-    catch {}
-  })
 })
 
 useEventListener('keydown', (e: KeyboardEvent) => {
@@ -463,6 +524,9 @@ useEventListener('keydown', (e: KeyboardEvent) => {
     mobileNavOpen.set(false)
     hqMenuOpen.set(false)
     newMenuOpen.set(false)
+    accountMenuOpen.set(false)
+    if (identityOpen())
+      closeIdentity(false)
     return
   }
   if (inInput || e.metaKey || e.ctrlKey || e.altKey)
@@ -788,6 +852,33 @@ useEventListener('keydown', (e: KeyboardEvent) => {
             </button>
           </div>
 
+          <!-- Account: workspaces and sign-out -->
+          <div data-account-popover class="relative order-last">
+            <button type="button" @click="accountMenuOpen.set(!accountMenuOpen())" class="flex items-center justify-center h-8 w-8 font-semibold text-fg-strong text-xs uppercase bg-surface hover:bg-panel border border-line rounded-full" aria-label="Your account" aria-haspopup="menu" :aria-expanded="accountMenuOpen() ? 'true' : 'false'">
+              <span :show="account() !== null" :text="(account()?.name || account()?.email || '').slice(0, 1)"></span>
+              <i :show="account() === null" class="h-4 w-4 i-hugeicons-user"></i>
+            </button>
+            <div :show="accountMenuOpen()" role="menu" class="absolute right-0 top-10 z-30 p-1.5 w-64 bg-panel border border-line rounded-panel shadow-xl ihq-popover-pop">
+              <div class="px-2.5 py-2">
+                <p class="font-medium text-fg-strong text-xs truncate" :text="account()?.name || 'Not signed in'"></p>
+                <p class="text-fg-muted text-[11px] truncate" :text="account()?.email || ''"></p>
+              </div>
+              <div :show="(account()?.teams.length || 0) > 0" class="py-1 border-line border-t">
+                <p class="px-2.5 py-1 text-[11px] text-fg-subtle">Workspaces</p>
+                <template :for="team in account()?.teams || []" :key="team.id">
+                  <button type="button" role="menuitemradio" :aria-checked="team.id === account()?.teamId ? 'true' : 'false'" @click="switchWorkspace(team.id)" class="flex gap-2 items-center justify-between px-2.5 py-1.5 w-full text-fg-strong text-left text-xs hover:bg-surface rounded-control">
+                    <span class="truncate" :text="team.name"></span>
+                    <i :show="team.id === account()?.teamId" class="shrink-0 h-3.5 w-3.5 text-accent i-hugeicons-tick-02"></i>
+                  </button>
+                </template>
+              </div>
+              <div class="pt-1 border-line border-t">
+                <a href="/dashboard/settings?tab=security" role="menuitem" class="block px-2.5 py-1.5 text-fg-strong text-xs hover:bg-surface rounded-control">Sign-in &amp; Security</a>
+                <button type="button" role="menuitem" @click="signOut()" class="px-2.5 py-1.5 w-full text-fg-strong text-left text-xs hover:bg-surface rounded-control">Sign Out</button>
+              </div>
+            </div>
+          </div>
+
           <!-- Single Clean + New Dropdown with Outside-Click Dismiss -->
           <div data-new-popover class="relative">
             <button
@@ -873,11 +964,25 @@ useEventListener('keydown', (e: KeyboardEvent) => {
         </div>
       </div>
 
+      <!-- Proof of identity for sensitive actions -->
+      <div :show="identityOpen()" role="dialog" aria-modal="true" aria-labelledby="ihq-identity-title" class="flex fixed inset-0 z-50 items-center justify-center px-4 bg-black/50 backdrop-blur-sm ihq-backdrop-fade" @click.self="closeIdentity(false)">
+        <form class="p-5 max-w-sm w-full bg-panel border border-line rounded-panel shadow-2xl ihq-modal-pop" @submit.prevent="submitIdentity()">
+          <h2 id="ihq-identity-title" class="font-semibold text-fg-strong text-sm">Confirm it is you</h2>
+          <label for="ihq-identity-input" class="block mb-1 mt-3 text-fg-muted text-xs" :text="account()?.mfaEnabled ? 'Code from your authenticator app' : 'Your password'">Your password</label>
+          <input id="ihq-identity-input" ref="identityInput" :type="account()?.mfaEnabled ? 'text' : 'password'" :autocomplete="account()?.mfaEnabled ? 'one-time-code' : 'current-password'" :value="identityProof()" @input="identityProof.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
+          <p :show="identityError() !== ''" role="alert" class="mt-2 text-danger text-xs" :text="identityError()"></p>
+          <div class="flex gap-2 justify-end mt-4">
+            <button type="button" @click="closeIdentity(false)" class="px-3 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">Cancel</button>
+            <button type="submit" :disabled="identityBusy()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Confirm</button>
+          </div>
+        </form>
+      </div>
+
       <!-- Global Toast Stack -->
-      <div class="flex bottom-16 fixed right-4 z-50 lg:bottom-4 flex-col gap-2 pointer-events-none">
+      <div role="status" aria-live="polite" class="flex bottom-16 fixed right-4 z-50 lg:bottom-4 flex-col gap-2 pointer-events-none">
         <template :for="t in toasts()" :key="t.id">
           <div class="flex gap-2 items-center px-3.5 py-2 font-mono text-fg-strong text-xs bg-panel border border-line rounded-control shadow-lg ihq-toast-enter">
-            <span class="shrink-0 h-1.5 w-1.5 bg-success rounded-full"></span>
+            <span class="shrink-0 h-1.5 w-1.5 rounded-full" :class="t.tone === 'error' ? 'bg-danger' : 'bg-success'"></span>
             <span :text="t.text"></span>
           </div>
         </template>
