@@ -98,6 +98,18 @@ describe('what Stripe reports', () => {
     expect(getTeamSubscription(teamId)).toMatchObject({ plan: 'self-host', status: 'canceled' })
   })
 
+  it('leaves the plan the host chose when it is canceled', () => {
+    const { teamId } = signUp('alice@example.com')
+    process.env.INFRAHQ_CANCELED_PLAN = 'Pro'
+    try {
+      send('customer.subscription.deleted', subscription(teamId), 100)
+    }
+    finally {
+      delete process.env.INFRAHQ_CANCELED_PLAN
+    }
+    expect(getTeamSubscription(teamId)).toMatchObject({ plan: 'starter', status: 'canceled', seatsLimit: 5 })
+  })
+
   it('goes by the customer, not by a workspace named in the event', () => {
     const alice = signUp('alice@example.com')
     const mallory = signUp('mallory@example.com')

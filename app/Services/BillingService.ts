@@ -251,13 +251,23 @@ function amountIn(usdCents: number, currency: SupportedCurrency): number {
   return Math.round(usdCents * CURRENCY_RATES_FROM_USD[currency])
 }
 
+/**
+ * What a workspace has once it stops paying. Open Source has no limits, which
+ * suits an install you run for yourself. Whoever sells plans on theirs sets
+ * INFRAHQ_CANCELED_PLAN to one with limits. Nothing that exists is removed:
+ * a workspace over its limits cannot add more.
+ */
+function planAfterCanceling(): InfraPlanSlug {
+  return PLAN_ALIASES[(process.env.INFRAHQ_CANCELED_PLAN || '').trim().toLowerCase()] ?? 'self-host'
+}
+
 /** Copies what Stripe says about a subscription. Returns the plan it is for. */
 function applySubscription(teamId: string, subscription: any): InfraPlanSlug | null {
   const status = STRIPE_STATUS[String(subscription.status)]
   const paidPlan = PLAN_ALIASES[String(subscription.metadata?.plan ?? '')]
   if (!status || !paidPlan)
     return null
-  const plan = status === 'canceled' ? 'self-host' : paidPlan
+  const plan = status === 'canceled' ? planAfterCanceling() : paidPlan
   const current = getTeamSubscription(teamId)
   const ends = Number(subscription.current_period_end ?? subscription.items?.data?.[0]?.current_period_end)
   const currentPeriodEnd = ends ? new Date(ends * 1000).toISOString() : undefined
