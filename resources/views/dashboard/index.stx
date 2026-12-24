@@ -47,7 +47,7 @@ const totalCount = Math.max(1, snap.totals.resources)
 const awsPct = Math.round((snap.byProvider.aws.resources / totalCount) * 100)
 const gcpPct = Math.round((snap.byProvider.gcp.resources / totalCount) * 100)
 const hetznerPct = Math.max(0, 100 - awsPct - gcpPct)
-const uptimePct = ((snap.totals.running / totalCount) * 100).toFixed(1)
+const runningPct = ((snap.totals.running / totalCount) * 100).toFixed(1)
 const budgetCapUsd = Math.max(1, Number(budget.monthlyBudgetUsd || 1000))
 const budgetPct = Math.min(100, Math.round((snap.totals.projectedSpendCents / 100 / budgetCapUsd) * 100))
 const postureSegments = Math.max(1, Math.min(5, Math.round(snap.totals.postureScore / 20)))
@@ -393,7 +393,7 @@ function compareHrefFor(node: any): string {
         <p class="mt-0.5 text-[11px] text-fg-muted whitespace-nowrap">{{ snap.totals.running }} running</p>
       </div>
       <div class="flex flex-col gap-1 items-end shrink-0 w-20">
-        <span class="font-mono tabular-nums text-[10px] text-success whitespace-nowrap">{{ uptimePct }}% up</span>
+        <span class="font-mono tabular-nums text-[10px] text-success whitespace-nowrap">{{ runningPct }}% running</span>
         <div class="flex overflow-hidden gap-px h-1.5 w-full bg-surface rounded-pill">
           <div class="h-full bg-amber-500" style="width: {{ awsPct }}%"></div>
           <div class="h-full bg-blue-500" style="width: {{ gcpPct }}%"></div>

@@ -119,7 +119,8 @@ describe('Round 3 SRE Ops, GPU Fleet, AI Copilot, FinOps, Metrics & HQ Super-Eco
   it('computes FinOps unit economics, ARM64/Spot advisor, AI Copilot, Build Doctor v2, job retry, and upstream provider status (#292, #308, #309, #339, #340, #385)', async () => {
     const snap = await getFleetSnapshot({ sample: true })
     const unit = computeUnitEconomics(snap)
-    expect(unit.costPerMillionRequestsUsd).toBeGreaterThan(0)
+    expect(unit.costPerMillionRequestsUsd).toBeNull()
+    expect(computeUnitEconomics(snap, 2_000_000).costPerMillionRequestsUsd).toBeGreaterThan(0)
     expect(unit.providerEfficiencyRank.length).toBe(3)
 
     const arm = analyzeArm64SpotSavings(snap)
@@ -147,8 +148,18 @@ describe('Round 3 SRE Ops, GPU Fleet, AI Copilot, FinOps, Metrics & HQ Super-Eco
     if (retried.ok)
       expect(retried.job.status).toBe('completed')
 
-    const statuses = await fetchCloudProviderStatuses({ liveProbe: false })
-    expect(statuses.length).toBe(4)
+    const feeds: Record<string, () => Response> = {
+      'health.aws.amazon.com': () => new Response(Buffer.from(`\uFEFF${JSON.stringify([{ summary: 'Increased errors', region_name: 'Ohio' }])}`, 'utf16le')),
+      'status.cloud.google.com': () => Response.json([{ external_desc: 'Old', end: '2026-01-01' }]),
+      'www.cloudflarestatus.com': () => new Response('busy', { status: 503 }),
+    }
+    const statuses = await fetchCloudProviderStatuses(async url => feeds[new URL(url).hostname]!())
+    expect(statuses.map(s => [s.provider, s.status, s.summary])).toEqual([
+      ['aws', 'degraded', '1 open: Increased errors, Ohio'],
+      ['gcp', 'operational', 'No open incidents'],
+      ['hetzner', 'unknown', 'See the status page'],
+      ['cloudflare', 'unknown', 'The status feed did not answer'],
+    ])
   })
 
   it('serves Prometheus /api/metrics, SVG badges, expanded 15-app HQ catalog, and sibling hq.support integration (#351-#365, #376, #382)', async () => {

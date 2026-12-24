@@ -23,7 +23,7 @@ const savingsCents = keptState('ihq.mobile.spend.savingsCents', 0)
 const awsCents = keptState('ihq.mobile.spend.awsCents', 0)
 const gcpCents = keptState('ihq.mobile.spend.gcpCents', 0)
 const hetznerCents = keptState('ihq.mobile.spend.hetznerCents', 0)
-const costPerMillionReq = keptState('ihq.mobile.spend.unitCost', 0)
+const costPerResource = keptState('ihq.mobile.spend.resourceCost', 0)
 const armSpotSavingsCents = keptState('ihq.mobile.spend.armSpot', 0)
 const dailyBurnPoints = keptState<number[]>('ihq.mobile.spend.dailyBurn', [0, 0, 0, 0, 0, 0, 0])
 
@@ -59,19 +59,17 @@ async function refresh(): Promise<void> {
       hetznerCents.set(data.byProvider?.hetzner?.projectedCents ?? 0)
       if (data.budget?.monthlyBudgetUsd)
         budgetUsd.set(Number(data.budget.monthlyBudgetUsd))
-      if (Array.isArray(data.dailySpend) && data.dailySpend.length > 0) {
-        const totals = data.dailySpend.slice(-7).map((d: any) => Math.max(0, Math.round(Number(d.aws || 0) + Number(d.gcp || 0) + Number(d.hetzner || 0))))
+      if (Array.isArray(data.daily) && data.daily.length > 0) {
+        const totals = data.daily.slice(-7).map((d: any) => Math.max(0, Math.round(Number(d.aws || 0) + Number(d.gcp || 0) + Number(d.hetzner || 0))))
         if (totals.length > 0)
           dailyBurnPoints.set(totals)
       }
     }
     if (finRes.ok) {
-      const fin = (await finRes.json() as { data?: any }).data
-      if (fin?.unitEconomics?.costPerMillionRequestsUsd !== undefined)
-        costPerMillionReq.set(Number(fin.unitEconomics.costPerMillionRequestsUsd))
-      if (Array.isArray(fin?.armSpotAdvisor)) {
-        armSpotSavingsCents.set(fin.armSpotAdvisor.reduce((s: number, r: any) => s + Number(r.monthlySavingsCents || 0), 0))
-      }
+      const fin = await finRes.json() as any
+      if (fin?.unitEconomics?.costPerNodeMonthlyUsd !== undefined)
+        costPerResource.set(Number(fin.unitEconomics.costPerNodeMonthlyUsd))
+      armSpotSavingsCents.set(Number(fin?.arm64Advisor?.totalMonthlySavingsCents ?? 0))
     }
     fetchedAt.set(new Date().toISOString())
     triggerHaptic('success')
@@ -133,8 +131,8 @@ onMount(() => {
         <view class="flex-row gap-2.5 mb-4">
           <view class="flex-1 justify-between p-3.5 h-[84px] bg-white dark:bg-neutral-900 border border-stone-200/80 rounded-2xl dark:border-neutral-800">
             <text class="text-[11px] text-neutral-500 dark:text-neutral-400" :numberOfLines="1">Unit Economics</text>
-            <text class="font-bold text-amber-600 text-xl dark:text-amber-400" :numberOfLines="1" :text="'$' + costPerMillionReq().toFixed(2)"></text>
-            <text class="text-[11px] text-neutral-500 dark:text-neutral-400" :numberOfLines="1">per 1M requests</text>
+            <text class="font-bold text-amber-600 text-xl dark:text-amber-400" :numberOfLines="1" :text="'$' + costPerResource().toFixed(2)"></text>
+            <text class="text-[11px] text-neutral-500 dark:text-neutral-400" :numberOfLines="1">per resource / mo</text>
           </view>
           <view class="flex-1 justify-between p-3.5 h-[84px] bg-white dark:bg-neutral-900 border border-stone-200/80 rounded-2xl dark:border-neutral-800">
             <text class="text-[11px] text-neutral-500 dark:text-neutral-400" :numberOfLines="1">ARM64 / Spot Savings</text>

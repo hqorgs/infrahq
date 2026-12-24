@@ -639,7 +639,8 @@ export function buildUnifiedWarRoomTimeline(events: WarRoomEvent[]): {
 export function buildWeeklyExecutiveDigest(input: {
   teamName: string
   deploymentsCount: number
-  uptimePercent: number
+  /** Left out when nothing measured it. */
+  uptimePercent?: number
   weeklySpendUsd: number
   previousWeekSpendUsd: number
   openCriticalIncidents: number
@@ -649,11 +650,11 @@ export function buildWeeklyExecutiveDigest(input: {
   const spendDeltaPct = input.previousWeekSpendUsd > 0
     ? Number((((input.weeklySpendUsd - input.previousWeekSpendUsd) / input.previousWeekSpendUsd) * 100).toFixed(1))
     : 0
-  const subject = `[InfraHQ Weekly] ${input.teamName}: ${input.uptimePercent}% uptime, ${input.deploymentsCount} deploys, $${input.weeklySpendUsd.toFixed(0)} spend`
+  const subject = `[InfraHQ Weekly] ${input.teamName}: ${input.uptimePercent === undefined ? '' : `${input.uptimePercent}% uptime, `}${input.deploymentsCount} deploys, $${input.weeklySpendUsd.toFixed(0)} spend`
   const markdown = [
     `# Weekly Infrastructure Digest: ${input.teamName}`,
     '',
-    `- **Availability:** ${input.uptimePercent}%`,
+    ...(input.uptimePercent === undefined ? [] : [`- **Availability:** ${input.uptimePercent}%`]),
     `- **Deployments Shipped:** ${input.deploymentsCount}`,
     `- **Weekly Cloud Spend:** $${input.weeklySpendUsd.toFixed(2)} (${spendDeltaPct >= 0 ? '+' : ''}${spendDeltaPct}% vs prior week)`,
     `- **Security Posture Score:** ${input.postureScore}/100`,

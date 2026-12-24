@@ -1816,18 +1816,16 @@ export async function buildServiceTopologyGraph(teamId = 'team-default'): Promis
 
 
 /**
- * Unit Economics FinOps Analyzer (`#339`): computes cost per 1M requests,
- * cost per active PR preview, and per-project monthly efficiency.
+ * What the fleet costs per unit of something. InfraHQ does not count requests,
+ * so the cost of a million of them is known only to a caller who does.
  */
-export function computeUnitEconomics(snapshot: FleetSnapshot, monthlyRequests = 12_500_000, activePrPreviews = 8): {
-  costPerMillionRequestsUsd: number
-  costPerPrPreviewMonthlyUsd: number
+export function computeUnitEconomics(snapshot: FleetSnapshot, monthlyRequests?: number): {
+  costPerMillionRequestsUsd: number | null
   costPerNodeMonthlyUsd: number
   providerEfficiencyRank: Array<{ provider: ProviderId, resources: number, monthlyUsd: number, usdPerResource: number }>
 } {
   const totalUsd = snapshot.totals.projectedSpendCents / 100
-  const costPerMillionRequestsUsd = Number((totalUsd / Math.max(0.1, monthlyRequests / 1_000_000)).toFixed(2))
-  const costPerPrPreviewMonthlyUsd = Number(((activePrPreviews * 4) / Math.max(1, activePrPreviews)).toFixed(2))
+  const costPerMillionRequestsUsd = monthlyRequests ? Number((totalUsd / (monthlyRequests / 1_000_000)).toFixed(2)) : null
   const costPerNodeMonthlyUsd = Number((totalUsd / Math.max(1, snapshot.totals.resources)).toFixed(2))
 
   const providerEfficiencyRank = (['hetzner', 'gcp', 'aws'] as ProviderId[]).map((p) => {
@@ -1843,7 +1841,6 @@ export function computeUnitEconomics(snapshot: FleetSnapshot, monthlyRequests = 
 
   return {
     costPerMillionRequestsUsd,
-    costPerPrPreviewMonthlyUsd,
     costPerNodeMonthlyUsd,
     providerEfficiencyRank,
   }
@@ -2062,55 +2059,74 @@ export function analyzeArm64SpotSavings(snapshot: FleetSnapshot): {
 export interface UpstreamCloudStatus {
   provider: 'aws' | 'gcp' | 'hetzner' | 'cloudflare'
   name: string
-  status: 'operational' | 'degraded' | 'outage'
+  /** Unknown when the provider publishes nothing a program can read, or did not answer. */
+  status: 'operational' | 'degraded' | 'unknown'
   summary: string
   statusPageUrl: string
   checkedAt: string
 }
 
-/**
- * Aggregates upstream cloud status indicators (`#385`) cached via SWR to warn operators
- * when an upstream provider outage impacts regions hosting their fleet.
- */
-export async function fetchCloudProviderStatuses(options: { liveProbe?: boolean } = {}): Promise<UpstreamCloudStatus[]> {
-  const { cachedSwr } = await import('../Support/cache-swr')
-  const { value } = await cachedSwr('upstream:provider-statuses', async () => {
-    const now = new Date().toISOString()
-    const base: UpstreamCloudStatus[] = [
-      { provider: 'aws', name: 'Amazon Web Services', status: 'operational', summary: 'All US/EU regions operating normally', statusPageUrl: 'https://health.aws.amazon.com/health/status', checkedAt: now },
-      { provider: 'gcp', name: 'Google Cloud Platform', status: 'operational', summary: 'All Compute, Cloud SQL & Cloud Run regions healthy', statusPageUrl: 'https://status.cloud.google.com', checkedAt: now },
-      { provider: 'hetzner', name: 'Hetzner Cloud', status: 'operational', summary: 'Falkenstein (fsn1), Nuremberg (nbg1) & Helsinki (hel1) nominal', statusPageUrl: 'https://status.hetzner.com', checkedAt: now },
-      { provider: 'cloudflare', name: 'Cloudflare Edge & R2', status: 'operational', summary: 'Global edge routing, DNS & R2 storage operational', statusPageUrl: 'https://www.cloudflarestatus.com', checkedAt: now },
-    ]
-    if (options.liveProbe) {
-      try {
-        const res = await fetch('https://www.cloudflarestatus.com/api/v2/status.json', { signal: AbortSignal.timeout(3000) })
-        if (res.ok) {
-          const json = await res.json() as { status?: { indicator?: string, description?: string } }
-          const cf = base.find(b => b.provider === 'cloudflare')!
-          cf.status = json.status?.indicator === 'none' ? 'operational' : 'degraded'
-          cf.summary = json.status?.description || cf.summary
-        }
-      }
-      catch {
-        // Keep resilient baseline if offline
-      }
-    }
-    return base
-  }, { ttlMs: 120_000 })
-  return value
+type StatusReading = Pick<UpstreamCloudStatus, 'status' | 'summary'>
+
+const PROVIDER_FEEDS: Array<Pick<UpstreamCloudStatus, 'provider' | 'name' | 'statusPageUrl'> & { feed?: string, read?: (body: string) => StatusReading }> = [
+  {
+    provider: 'aws',
+    name: 'Amazon Web Services',
+    statusPageUrl: 'https://health.aws.amazon.com/health/status',
+    feed: 'https://health.aws.amazon.com/public/currentevents',
+    read: body => openEvents((JSON.parse(body) as Array<{ summary?: string, region_name?: string }>).map(e => [e.summary, e.region_name].filter(Boolean).join(', '))),
+  },
+  {
+    provider: 'gcp',
+    name: 'Google Cloud Platform',
+    statusPageUrl: 'https://status.cloud.google.com',
+    feed: 'https://status.cloud.google.com/incidents.json',
+    read: body => openEvents((JSON.parse(body) as Array<{ end?: string, external_desc?: string }>).filter(e => !e.end).map(e => e.external_desc ?? '')),
+  },
+  // Hetzner's page has no feed.
+  { provider: 'hetzner', name: 'Hetzner Cloud', statusPageUrl: 'https://status.hetzner.com' },
+  {
+    provider: 'cloudflare',
+    name: 'Cloudflare',
+    statusPageUrl: 'https://www.cloudflarestatus.com',
+    feed: 'https://www.cloudflarestatus.com/api/v2/status.json',
+    read: (body) => {
+      const { status } = JSON.parse(body) as { status: { indicator: string, description: string } }
+      return { status: status.indicator === 'none' ? 'operational' : 'degraded', summary: status.description }
+    },
+  },
+]
+
+function openEvents(events: string[]): StatusReading {
+  if (events.length === 0)
+    return { status: 'operational', summary: 'No open incidents' }
+  const first = events[0]!.replace(/\s+/g, ' ').trim()
+  return { status: 'degraded', summary: `${events.length} open: ${first.length > 140 ? `${first.slice(0, 139)}…` : first}` }
 }
 
-export function computeFinOpsUnitEconomics(snap: FleetSnapshot): {
-  costPerMillionRequestsUsd: number
-  monthlyRequestsMillions: number
-  projectedMonthlyUsd: number
-} {
-  const projectedMonthlyUsd = Number((snap.totals.projectedSpendCents / 100).toFixed(2))
-  const computeCount = Math.max(1, snap.resources.filter(r => r.kind === 'compute' || r.kind === 'serverless').length)
-  const monthlyRequestsMillions = Number((computeCount * 4.2).toFixed(1))
-  const costPerMillionRequestsUsd = Number((projectedMonthlyUsd / Math.max(0.1, monthlyRequestsMillions)).toFixed(2))
-  return { costPerMillionRequestsUsd, monthlyRequestsMillions, projectedMonthlyUsd }
+/** What each cloud's own status feed says, kept for five minutes. */
+export async function fetchCloudProviderStatuses(fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>): Promise<UpstreamCloudStatus[]> {
+  const readAll = () => Promise.all(PROVIDER_FEEDS.map(async ({ feed, read, ...provider }): Promise<UpstreamCloudStatus> => {
+    const checkedAt = new Date().toISOString()
+    if (!feed || !read)
+      return { ...provider, status: 'unknown', summary: 'See the status page', checkedAt }
+    try {
+      const res = await (fetchImpl ?? fetch)(feed, { signal: AbortSignal.timeout(5000) })
+      if (!res.ok)
+        throw new Error(`HTTP ${res.status}`)
+      const bytes = new Uint8Array(await res.arrayBuffer())
+      // AWS answers in UTF-16, either way round.
+      const encoding = bytes[0] === 0xFE && bytes[1] === 0xFF ? 'utf-16be' : bytes[0] === 0xFF && bytes[1] === 0xFE ? 'utf-16le' : 'utf-8'
+      return { ...provider, ...read(new TextDecoder(encoding).decode(bytes)), checkedAt }
+    }
+    catch {
+      return { ...provider, status: 'unknown', summary: 'The status feed did not answer', checkedAt }
+    }
+  }))
+  if (fetchImpl)
+    return readAll()
+  const { cachedSwr } = await import('../Support/cache-swr')
+  return (await cachedSwr('upstream:provider-statuses', readAll, { ttlMs: 300_000 })).value
 }
 
 export function getArm64SpotRecommendations(snap: FleetSnapshot): Array<{
@@ -2125,14 +2141,4 @@ export function getArm64SpotRecommendations(snap: FleetSnapshot): Array<{
 }> {
   const res = analyzeArm64SpotSavings(snap)
   return res.recommendations
-}
-
-export function getUpstreamProviderStatuses(): UpstreamCloudStatus[] {
-  const now = new Date().toISOString()
-  return [
-    { provider: 'aws', name: 'Amazon Web Services', status: 'operational', summary: 'All US/EU regions operating normally', statusPageUrl: 'https://health.aws.amazon.com/health/status', checkedAt: now },
-    { provider: 'gcp', name: 'Google Cloud Platform', status: 'operational', summary: 'All Compute & Cloud Run regions healthy', statusPageUrl: 'https://status.cloud.google.com', checkedAt: now },
-    { provider: 'hetzner', name: 'Hetzner Cloud', status: 'operational', summary: 'Falkenstein (fsn1) & Helsinki (hel1) nominal', statusPageUrl: 'https://status.hetzner.com', checkedAt: now },
-    { provider: 'cloudflare', name: 'Cloudflare Edge & R2', status: 'operational', summary: 'Global edge routing & R2 operational', statusPageUrl: 'https://www.cloudflarestatus.com', checkedAt: now },
-  ]
 }

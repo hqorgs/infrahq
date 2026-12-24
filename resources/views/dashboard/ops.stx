@@ -262,7 +262,7 @@ onMount(() => {
 
   <div :show="unitEcon() !== null" class="p-5 bg-panel border border-line rounded-panel">
     <h2 class="font-semibold text-base text-fg-strong">Unit Economics &amp; ARM64 / Spot Savings Advisor</h2>
-    <p class="mt-1 font-mono text-fg-muted text-xs" :text="`Cost / 1M req: $${unitEcon()?.unitEconomics?.costPerMillionRequestsUsd ?? 0} · ARM64/Spot Savings Available: $${((unitEcon()?.arm64Advisor?.totalMonthlySavingsCents ?? 0) / 100).toFixed(0)}/mo`"></p>
+    <p class="mt-1 font-mono text-fg-muted text-xs" :text="`Cost per resource: $${unitEcon()?.unitEconomics?.costPerNodeMonthlyUsd ?? 0}/mo · ARM64/Spot Savings Available: $${((unitEcon()?.arm64Advisor?.totalMonthlySavingsCents ?? 0) / 100).toFixed(0)}/mo`"></p>
     <div class="grid gap-2 grid-cols-1 md:grid-cols-2 mt-3">
       <template :for="(rec, idx) in (unitEcon()?.arm64Advisor?.recommendations || [])" :key="idx">
         <div class="p-3 bg-surface border border-line rounded-control">

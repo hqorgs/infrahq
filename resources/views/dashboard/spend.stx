@@ -3,7 +3,7 @@
 <script server>
 import { formatUsdCents } from '../../../app/Billing/limits'
 import { renderDailySpendChart, renderSpendSankey } from '../../../app/Services/ChartsAndMapsService'
-import { computeFinOpsUnitEconomics, getArm64SpotRecommendations, getFleetSnapshot, getUpstreamProviderStatuses } from '../../../app/Services/InfraInventoryService'
+import { computeUnitEconomics, fetchCloudProviderStatuses, getArm64SpotRecommendations, getFleetSnapshot } from '../../../app/Services/InfraInventoryService'
 import { getBudgetSettings, getCloudCredits, listGpuNodes } from '../../../app/Support/state-store'
 import { pageWorkspace } from '../../../app/Support/page-context'
 
@@ -15,10 +15,10 @@ const navActive = '/dashboard/spend'
 const snap = await getFleetSnapshot({ teamId })
 const budget = getBudgetSettings(teamId)
 const cloudCredits = getCloudCredits(teamId)
-const unitEconomics = computeFinOpsUnitEconomics(snap)
+const unitEconomics = computeUnitEconomics(snap)
 const armSpotAdvisor = getArm64SpotRecommendations(snap)
 const armSpotSavingsLabel = formatUsdCents(armSpotAdvisor.reduce((s, r) => s + r.monthlySavingsCents, 0))
-const upstreamStatuses = getUpstreamProviderStatuses()
+const upstreamStatuses = await fetchCloudProviderStatuses()
 const gpuNodes = listGpuNodes(teamId)
 const gpuHourlyCents = gpuNodes.filter(g => g.status === 'running').reduce((s, g) => s + g.hourlyCents, 0)
 const dailyChartSvg = renderDailySpendChart(snap)
@@ -51,7 +51,7 @@ const autoHibernateOnCap = state(false)
 const currency = state<'USD' | 'EUR' | 'GBP'>('USD')
 const awsCreditPoolUsd = state(0)
 const awsCreditAsOf = state('')
-const gcpMonthlyCreditUsd = state(100)
+const gcpMonthlyCreditUsd = state(0)
 const hetznerCreditPoolUsd = state(0)
 const savingCredits = state(false)
 const activeTab = state<'overview' | 'savings' | 'guardrails'>('overview')
@@ -351,8 +351,8 @@ async function saveCredits() {
   <div class="grid gap-4 grid-cols-1 md:grid-cols-4">
     <div class="p-4 bg-panel border border-line rounded-panel">
       <p class="font-mono text-[11px] text-fg-muted uppercase">Unit Economics</p>
-      <p class="mt-1 font-bold font-mono tabular-nums text-fg-strong text-xl">${{ unitEconomics.costPerMillionRequestsUsd.toFixed(2) }}</p>
-      <p class="mt-0.5 text-fg-muted text-xs">per 1M requests ({{ unitEconomics.monthlyRequestsMillions }}M/mo)</p>
+      <p class="mt-1 font-bold font-mono tabular-nums text-fg-strong text-xl">${{ unitEconomics.costPerNodeMonthlyUsd.toFixed(2) }}</p>
+      <p class="mt-0.5 text-fg-muted text-xs">per resource each month ({{ snap.totals.resources }} tracked)</p>
     </div>
     <div class="p-4 bg-panel border border-line rounded-panel">
       <p class="font-mono text-[11px] text-fg-muted uppercase">ARM64 &amp; Spot Advisor</p>
@@ -368,7 +368,7 @@ async function saveCredits() {
       <p class="font-mono text-[11px] text-fg-muted uppercase">Upstream Cloud Status</p>
       <div class="flex flex-wrap gap-1.5 mt-2">
         @foreach(upstreamStatuses as st)
-          <span class="px-2 py-0.5 font-mono text-[10px] uppercase rounded-pill" :class="'{{ st.status }}' === 'operational' ? 'bg-success/15 text-success' : 'bg-danger/15 text-danger'">{{ st.provider }}: {{ st.status }}</span>
+          <span class="px-2 py-0.5 font-mono text-[10px] uppercase rounded-pill"  title="{{ st.summary }}">{{ st.provider }}: {{ st.status }}</a>
         @endforeach
       </div>
     </div>

@@ -134,7 +134,7 @@ export async function queryOpsCopilot(question: string, teamId = 'team-default')
     const armSave = (arm.totalMonthlySavingsCents / 100).toFixed(0)
     return {
       question: q,
-      answer: `Projected monthly spend is $${projected}/mo ($${unit.costPerMillionRequestsUsd} per 1M requests across ${snap.totals.resources} resources). You can save $${waste}/mo immediately by resolving idle waste findings and an additional $${armSave}/mo by migrating x86/non-prod nodes to ARM64 Graviton or Hetzner CAX.`,
+      answer: `Projected monthly spend is $${projected}/mo ($${unit.costPerNodeMonthlyUsd} per resource across ${snap.totals.resources} resources). You can save $${waste}/mo immediately by resolving idle waste findings and an additional $${armSave}/mo by migrating x86/non-prod nodes to ARM64 Graviton or Hetzner CAX.`,
       citations: [
         `projectedSpendCents=${snap.totals.projectedSpendCents}`,
         `arm64Recommendations=${arm.recommendations.length}`,
