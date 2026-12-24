@@ -75,7 +75,10 @@ async function submitPasskey() {
         <input id="login-email" type="email" name="email" autocomplete="username" required placeholder="you@company.com" :value="email()" @input="email.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
       </div>
       <div>
-        <label for="login-password" class="block mb-1 font-medium text-fg-strong text-xs">Password</label>
+        <div class="flex items-baseline justify-between mb-1">
+          <label for="login-password" class="font-medium text-fg-strong text-xs">Password</label>
+          <a href="/auth/forgot" class="text-accent text-xs hover:underline">Forgot it?</a>
+        </div>
         <input id="login-password" type="password" name="password" autocomplete="current-password" required :value="password()" @input="password.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
       </div>
       <div :show="codeNeeded()">

@@ -11,7 +11,7 @@ export default new Middleware({
   priority: 1,
   async handle(request: any) {
     const { pathname, search } = new URL(request.url)
-    const page = pathname.startsWith('/register') ? '/auth/register' : '/auth/login'
+    const page = pathname.startsWith('/register') ? '/auth/register' : pathname.startsWith('/forgot-password') ? '/auth/forgot' : '/auth/login'
     throw new Response(null, { status: 302, headers: { 'location': page + search, 'cache-control': 'no-store' } })
   },
 })

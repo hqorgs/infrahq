@@ -1,0 +1,55 @@
+@extends('layouts/default')
+
+<script server>
+const pageTitle = 'Reset Your InfraHQ Password'
+const canonicalPath = '/auth/forgot'
+</script>
+
+<script client>
+const email = state('')
+const errorMsg = state('')
+const submitting = state(false)
+/** Empty until asked. Then whether this install can send mail. */
+const answer = state<'' | 'emailed' | 'no-mail'>('')
+
+async function submitForgot() {
+  if (submitting())
+    return
+  errorMsg.set('')
+  if (!email().trim().includes('@')) {
+    errorMsg.set('Enter the email address you sign in with.')
+    return
+  }
+  submitting.set(true)
+  const res = await apiAction('/api/auth/password/forgot', { body: { email: email().trim() } })
+  submitting.set(false)
+  if (res.ok)
+    answer.set(res.body.emailed ? 'emailed' : 'no-mail')
+  else
+    errorMsg.set(res.error)
+}
+</script>
+
+@section('content')
+<section class="mx-auto px-4 py-20 max-w-md">
+  <div class="p-8 bg-panel border border-line rounded-panel">
+    <h1 class="font-bold text-2xl text-fg-strong tracking-tight">Reset your password</h1>
+    <div :show="errorMsg() !== ''" role="alert" class="mt-4 px-3 py-2 text-danger text-xs bg-danger/10 border border-danger/30 rounded-control" :text="errorMsg()"></div>
+
+    <p :show="answer() === 'emailed'" role="status" class="mt-4 text-fg text-sm">If that address has an account, a link is on its way. It works once, for 30 minutes.</p>
+    <div :show="answer() === 'no-mail'" role="status" class="flex flex-col gap-2 mt-4 text-fg text-sm">
+      <p>This install does not send mail. Ask whoever runs it to make you a link:</p>
+      <code class="block px-3 py-2 overflow-x-auto font-mono text-fg-strong text-xs bg-surface border border-line rounded-control">./buddy infra:reset-password --email you@example.com</code>
+    </div>
+
+    <form :show="answer() === ''" class="flex flex-col gap-4 mt-6" @submit.prevent="submitForgot()">
+      <div>
+        <label for="forgot-email" class="block mb-1 font-medium text-fg-strong text-xs">Email</label>
+        <input id="forgot-email" type="email" name="email" autocomplete="username" required placeholder="you@company.com" :value="email()" @input="email.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
+      </div>
+      <button type="submit" :disabled="submitting()" class="px-4 py-2.5 w-full font-semibold text-accent-ink text-sm bg-accent-solid hover:bg-accent-solid-hover rounded-control disabled:opacity-60">Send Me a Link</button>
+    </form>
+    <p class="mt-6 text-center text-fg-muted text-xs"><a href="/auth/login" class="text-accent hover:underline">Back to sign in</a></p>
+  </div>
+</section>
+@endsection

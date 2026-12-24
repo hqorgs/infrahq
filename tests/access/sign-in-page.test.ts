@@ -9,7 +9,7 @@ describe('the account pages that come with the framework', () => {
     }
     expect(await leadsTo('/register?invite=abc')).toEqual([302, '/auth/register?invite=abc'])
     expect(await leadsTo('/login')).toEqual([302, '/auth/login'])
-    expect(await leadsTo('/forgot-password')).toEqual([302, '/auth/login'])
+    expect(await leadsTo('/forgot-password')).toEqual([302, '/auth/forgot'])
   })
 
   it('are all replaced', async () => {

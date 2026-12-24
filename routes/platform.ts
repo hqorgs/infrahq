@@ -70,6 +70,7 @@ import {
   resolveSkewPinnedDeployment,
   signPreviewUnlockToken,
 } from '../app/Services/PreviewAuthService'
+import { canMailResetLinks, mailPasswordResetLink, resetPassword } from '../app/Services/PasswordResetService'
 import { publicStatusPage } from '../app/Services/PublicStatusService'
 import { requestIp } from '../app/Support/client-ip'
 import { guard, jsonStatus, readBody, readParam } from '../app/Support/http'
@@ -134,6 +135,20 @@ route.post('/auth/login', (request: any) => {
     inviteToken: text(body.inviteToken),
   }))
 }).skipCsrf().rateLimit(20, 'minute')
+
+route.post('/auth/password/forgot', (request: any) => {
+  const emailed = canMailResetLinks()
+  // Not waited for, and the answer never says whether the address has an account.
+  if (emailed)
+    void mailPasswordResetLink(String(readBody(request).email || '')).catch(() => {})
+  return response.json({ ok: true, emailed })
+}).skipCsrf().rateLimit(5, 'minute')
+
+route.post('/auth/password/reset', (request: any) => {
+  const body = readBody(request)
+  const res = resetPassword(String(body.token || ''), String(body.password || ''))
+  return jsonStatus(res, res.ok ? 200 : res.status, { 'cache-control': 'no-store' })
+}).skipCsrf().rateLimit(10, 'minute')
 
 route.post('/auth/logout', (request: any) => {
   const clearCookie = logoutSessionCookie(readRequestHeader(request, 'cookie'))

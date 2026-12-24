@@ -3,6 +3,7 @@ import { Schedule } from '@stacksjs/scheduler'
 import { emitInfraEvent } from './Listeners/InfraEventListener'
 import { evaluatePolicyRunbooks } from './Services/AdvancedOpsService'
 import { purgeExpiredPasskeyChallenges } from './Services/PasskeyService'
+import { purgeExpiredPasswordResets } from './Services/PasswordResetService'
 import { getFleetSnapshot } from './Services/InfraInventoryService'
 import { sendOwnStatusHeartbeat, shipOwnStructuredLog } from './Services/SelfTelemetryService'
 import { enforceBudgetCircuitBreaker } from './Services/ServerlessAndAiService'
@@ -199,6 +200,7 @@ export const scheduledJobs = [
     description: 'Delete expired sessions and metrics, deliveries and job records past their retention',
     handler: async () => {
       pruneExpiredRecords()
+      purgeExpiredPasswordResets()
     },
   },
 ]

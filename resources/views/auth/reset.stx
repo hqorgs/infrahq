@@ -1,0 +1,71 @@
+@extends('layouts/default')
+
+<script server>
+const pageTitle = 'Choose a New InfraHQ Password'
+const canonicalPath = '/auth/reset'
+</script>
+
+<script client>
+const token = state('')
+const password = state('')
+const again = state('')
+const errorMsg = state('')
+const submitting = state(false)
+const finished = state(false)
+
+onMount(() => {
+  token.set(location.hash.slice(1))
+  // Out of the address bar and the history, where someone else could find it.
+  history.replaceState(null, '', location.pathname)
+  if (!token())
+    errorMsg.set('Open the whole link you were given. This address is missing its end.')
+})
+
+async function submitReset() {
+  if (submitting())
+    return
+  errorMsg.set('')
+  if (password().length < 10) {
+    errorMsg.set('Use a password of at least 10 characters.')
+    return
+  }
+  if (password() !== again()) {
+    errorMsg.set('The two passwords are not the same.')
+    return
+  }
+  submitting.set(true)
+  const res = await apiAction('/api/auth/password/reset', { body: { token: token(), password: password() } })
+  submitting.set(false)
+  if (res.ok)
+    finished.set(true)
+  else
+    errorMsg.set(res.error)
+}
+</script>
+
+@section('content')
+<section class="mx-auto px-4 py-20 max-w-md">
+  <div class="p-8 bg-panel border border-line rounded-panel">
+    <h1 class="font-bold text-2xl text-fg-strong tracking-tight">Choose a new password</h1>
+    <div :show="errorMsg() !== ''" role="alert" class="mt-4 px-3 py-2 text-danger text-xs bg-danger/10 border border-danger/30 rounded-control" :text="errorMsg()"></div>
+
+    <div :show="finished()" role="status" class="flex flex-col gap-4 mt-4">
+      <p class="text-fg text-sm">Your password is changed, and you are signed out everywhere.</p>
+      <a href="/auth/login" class="px-4 py-2.5 w-full font-semibold text-center text-accent-ink text-sm bg-accent-solid hover:bg-accent-solid-hover rounded-control">Sign In</a>
+    </div>
+
+    <form :show="!finished()" class="flex flex-col gap-4 mt-6" @submit.prevent="submitReset()">
+      <div>
+        <label for="reset-password" class="block mb-1 font-medium text-fg-strong text-xs">New password (at least 10 characters)</label>
+        <input id="reset-password" type="password" name="password" autocomplete="new-password" required minlength="10" :value="password()" @input="password.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
+      </div>
+      <div>
+        <label for="reset-again" class="block mb-1 font-medium text-fg-strong text-xs">New password again</label>
+        <input id="reset-again" type="password" name="again" autocomplete="new-password" required :value="again()" @input="again.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
+      </div>
+      <button type="submit" :disabled="submitting() || !token()" class="px-4 py-2.5 w-full font-semibold text-accent-ink text-sm bg-accent-solid hover:bg-accent-solid-hover rounded-control disabled:opacity-60">Change Password</button>
+    </form>
+    <p class="mt-6 text-center text-fg-muted text-xs"><a href="/auth/forgot" class="text-accent hover:underline">Ask for a new link</a></p>
+  </div>
+</section>
+@endsection

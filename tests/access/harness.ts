@@ -4,7 +4,7 @@ import { registerUserAccount, resolveSessionCookieAuth } from '../../app/Service
 import { generateOpaqueToken, hashApiToken } from '../../app/Support/crypto'
 import { createTeamInvite, resetStateStoreForTests } from '../../app/Support/state-store'
 
-const NAMES = ['INFRAHQ_STATE_DB', 'APP_ENV', 'NODE_ENV', 'APP_KEY', 'APP_URL', 'INFRAHQ_DEMO_DATA', 'INFRAHQ_REQUIRE_AUTH']
+const NAMES = ['INFRAHQ_STATE_DB', 'APP_ENV', 'NODE_ENV', 'APP_KEY', 'APP_URL', 'INFRAHQ_DEMO_DATA', 'INFRAHQ_REQUIRE_AUTH', 'STRIPE_SECRET_KEY', 'COMMSHQ_KEY']
 
 /** Gives every test an empty install like the one a customer runs. */
 export function useProductionInstall(): void {
@@ -13,6 +13,8 @@ export function useProductionInstall(): void {
     saved = Object.fromEntries(NAMES.map(name => [name, process.env[name]]))
     delete process.env.INFRAHQ_DEMO_DATA
     delete process.env.INFRAHQ_REQUIRE_AUTH
+    delete process.env.STRIPE_SECRET_KEY
+    delete process.env.COMMSHQ_KEY
     process.env.INFRAHQ_STATE_DB = ':memory:'
     process.env.APP_ENV = 'production'
     process.env.APP_KEY = 'access-test-key-0123456789abcdef'

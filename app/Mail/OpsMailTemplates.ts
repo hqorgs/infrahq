@@ -43,6 +43,20 @@ export function renderDeployFailedEmail(input: {
   return { subject, text, html }
 }
 
+export function renderPasswordResetEmail(input: { url: string, minutes: number }): RenderedOpsEmail {
+  const subject = 'Choose a new InfraHQ password'
+  const text = `Someone asked for a new password for this InfraHQ account. The link works once, for ${input.minutes} minutes:\n\n${input.url}\n\nIf it was not you, ignore this mail. Your password stays as it is.`
+  const html = `
+    <div style="font-family:ui-sans-serif,system-ui,sans-serif;max-width:600px;margin:0 auto;padding:24px;border:1px solid #e5e7eb;border-radius:12px;">
+      <h2 style="margin:0 0 12px;color:#111827;">Choose a new password</h2>
+      <p style="color:#4b5563;font-size:14px;">Someone asked for a new password for this InfraHQ account. The link works once, for ${input.minutes} minutes.</p>
+      <a href="${escapeHtml(input.url)}" style="display:inline-block;margin-top:12px;padding:10px 16px;background:#f59e0b;color:#111827;text-decoration:none;border-radius:6px;font-size:13px;font-weight:700;">Choose a New Password</a>
+      <p style="color:#4b5563;font-size:13px;margin-top:16px;">If it was not you, ignore this mail. Your password stays as it is.</p>
+    </div>
+  `.trim()
+  return { subject, text, html }
+}
+
 export function renderTeamInviteEmail(input: {
   teamName: string
   role: string

@@ -32,6 +32,7 @@ import {
 import { isTotpEnabled, verifySecondFactor } from './AccountSecurityService'
 
 const SESSION_TTL_SEC = 7 * 86_400
+export const MIN_PASSWORD_LENGTH = 10
 const STEP_UP_TTL_MS = 5 * 60_000
 const ROLE_ORDER: InfraRole[] = ['viewer', 'operator', 'admin', 'owner']
 
@@ -152,8 +153,8 @@ export function registerUserAccount(input: {
   const name = input.name.trim() || email.split('@')[0]!
   if (!/^[^\s@]+@[^\s@]+$/.test(email))
     return { ok: false, status: 400, error: 'Valid email address is required' }
-  if (input.password.length < 10)
-    return { ok: false, status: 400, error: 'Password must be at least 10 characters' }
+  if (input.password.length < MIN_PASSWORD_LENGTH)
+    return { ok: false, status: 400, error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` }
   const invite = input.inviteToken?.trim() ? readInvite(input.inviteToken, email) : null
   if (invite && 'ok' in invite)
     return invite

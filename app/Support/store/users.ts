@@ -95,3 +95,12 @@ export function updateSessionTeam(sessionId: string, teamId: string): void {
 export function deleteAppSessionByTokenHash(tokenHash: string): void {
   getStateDb().prepare('DELETE FROM app_sessions WHERE token_hash = ?').run(tokenHash)
 }
+
+export function updateAppUserPassword(id: string, passwordHash: string): void {
+  getStateDb().prepare('UPDATE app_users SET password_hash = ? WHERE id = ?').run(passwordHash, id)
+}
+
+/** Signs someone out everywhere. */
+export function deleteAppSessionsOfUser(userId: string): number {
+  return getStateDb().prepare('DELETE FROM app_sessions WHERE user_id = ?').run(userId).changes
+}
