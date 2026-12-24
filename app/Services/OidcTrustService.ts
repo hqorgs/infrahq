@@ -6,8 +6,9 @@
  * InfraHQ one that lasts fifteen minutes and works for that project alone.
  */
 import type { AuthContext } from '../Support/team-permissions'
-import { createPublicKey, verify } from 'node:crypto'
+import type { Claims } from '../Support/jwt'
 import { generateId, generateOpaqueToken, hashApiToken } from '../Support/crypto'
+import { checkToken, KeyCache, readToken } from '../Support/jwt'
 import { getProject, insertApiToken, listProjectsOfEveryTeam, recordAuditLog } from '../Support/state-store'
 import { PersistentCompatStore } from './Compat/CompatStore'
 import { repositoryKey } from './GitWebhookService'
@@ -18,7 +19,6 @@ export interface OidcTrust {
   branches: string[]
 }
 
-type Claims = Record<string, unknown>
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>
 
 const ISSUERS: Record<string, { keys: string, host: string, repository: string }> = {
@@ -27,16 +27,15 @@ const ISSUERS: Record<string, { keys: string, host: string, repository: string }
 }
 const TOKEN_MINUTES = 15
 const TOKEN_SCOPES = ['deployments.create', 'deployments.view', 'inventory.view']
-const CLOCK_SKEW_SEC = 60
 
 const trusts = new PersistentCompatStore<OidcTrust>('oidc:trust')
-const keyCache = new Map<string, { keys: Array<Record<string, any>>, at: number }>()
 let fetchKeys: Fetch = (url, init) => fetch(url, init)
+const keys = new KeyCache(url => fetchKeys(url, { signal: AbortSignal.timeout(5000) }))
 
 /** For tests: answer for the providers. Null goes back to asking them. */
 export function setOidcKeySource(source: Fetch | null): void {
   fetchKeys = source ?? ((url, init) => fetch(url, init))
-  keyCache.clear()
+  keys.clear()
 }
 
 /** Who a token must be meant for: this installation, so one made for another does not work here. */
@@ -68,52 +67,15 @@ export function setOidcTrust(projectId: string, input: { enabled: boolean, branc
   return { ok: true, trust }
 }
 
-async function signingKeyFor(issuer: string, kid: string): Promise<Record<string, any> | undefined> {
-  const cached = keyCache.get(issuer)
-  const known = cached?.keys.find(key => key.kid === kid)
-  const age = Date.now() - (cached?.at ?? 0)
-  // An unknown key may be a new one, but asking again for each made-up one would let anybody flood the provider.
-  if ((known && age < 3_600_000) || (cached && !known && age < 60_000))
-    return known
-  const res = await fetchKeys(ISSUERS[issuer]!.keys, { signal: AbortSignal.timeout(5000) }).catch(() => null)
-  const keys = res?.ok ? (await res.json().catch(() => null) as any)?.keys : null
-  if (!Array.isArray(keys))
-    return known
-  keyCache.set(issuer, { keys, at: Date.now() })
-  return keys.find(key => key.kid === kid)
-}
-
 export async function verifyWorkloadToken(jwt: string): Promise<{ ok: true, issuer: string, claims: Claims } | { ok: false, error: string }> {
-  const [head, body, signature, ...rest] = jwt.trim().split('.')
-  let header: Claims
-  let claims: Claims
-  try {
-    if (!signature || rest.length)
-      throw new Error('not three parts')
-    header = JSON.parse(Buffer.from(head!, 'base64url').toString('utf8'))
-    claims = JSON.parse(Buffer.from(body!, 'base64url').toString('utf8'))
-  }
-  catch {
+  const token = readToken(jwt)
+  if (!token)
     return { ok: false, error: 'This is not an OIDC token.' }
-  }
-  const issuer = String(claims.iss ?? '')
+  const issuer = String(token.claims.iss ?? '')
   if (!Object.hasOwn(ISSUERS, issuer))
     return { ok: false, error: 'The token comes from an issuer InfraHQ does not trust.' }
-  if (header.alg !== 'RS256')
-    return { ok: false, error: 'The token is not signed with RS256.' }
-  const key = await signingKeyFor(issuer, String(header.kid ?? ''))
-  if (!key || key.kty !== 'RSA')
-    return { ok: false, error: 'The key that signed the token is not one the issuer publishes.' }
-  if (!verify('RSA-SHA256', Buffer.from(`${head}.${body}`), createPublicKey({ key: key as any, format: 'jwk' }), Buffer.from(signature!, 'base64url')))
-    return { ok: false, error: 'The signature does not match the token.' }
-  const now = Date.now() / 1000
-  if (!(Number(claims.exp) > now - CLOCK_SKEW_SEC))
-    return { ok: false, error: 'The token has expired.' }
-  if (claims.nbf !== undefined && !(Number(claims.nbf) <= now + CLOCK_SKEW_SEC))
-    return { ok: false, error: 'The token is not valid yet.' }
-  if (![claims.aud].flat().includes(oidcAudience()))
-    return { ok: false, error: `The token is not meant for ${oidcAudience()}.` }
-  return { ok: true, issuer, claims }
+  const error = await checkToken(token, { keys, keysUrl: ISSUERS[issuer]!.keys, audience: oidcAudience(), algorithms: ['RS256'] })
+  return error ? { ok: false, error } : { ok: true, issuer, claims: token.claims }
 }
 
 /** The branch a job runs for, or null for a tag or a pull request. */
