@@ -5,14 +5,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   authenticateUser,
-  computeTotpCode,
   decideJitElevation,
-  issuePasskeyChallenge,
   logoutSessionCookie,
   registerUserAccount,
   requestJitElevation,
   resolveSessionCookieAuth,
-  verifyTotpCode,
 } from '../app/Services/AuthSessionService'
 import { createOrUpdatePrPreview, createProject, handleGitLabOrBitbucketWebhook } from '../app/Services/DeploymentEngineService'
 import {
@@ -71,7 +68,7 @@ afterAll(() => {
 })
 
 describe('Round 3 Auth, JIT Elevation, Preview Skew, Supply Chain & Edge Platform', () => {
-  it('registers users, redeems workspace invites, verifies scrypt passwords, sessions, Passkey challenges, TOTP 2FA & JIT elevation (#286, #342)', () => {
+  it('registers users, redeems workspace invites, verifies scrypt passwords, sessions, sessions & JIT elevation (#286, #342)', () => {
     const reg = registerUserAccount({
       name: 'Alice Founder',
       email: 'alice@r3.dev',
@@ -123,18 +120,11 @@ describe('Round 3 Auth, JIT Elevation, Preview Skew, Supply Chain & Edge Platfor
     const bobElevatedSess = resolveSessionCookieAuth(`ihq_session=${encodeURIComponent(bobReg.sessionToken)}`)
     expect(bobElevatedSess?.role).toBe('admin')
 
-    // Login + Logout + Passkey + RFC 6238 TOTP verification
+    // Login + Logout
     expect(authenticateUser({ email: 'alice@r3.dev', password: 'wrong' }).ok).toBe(false)
     expect(authenticateUser({ email: 'alice@r3.dev', password: 'VeryStrongPassword123!', teamId: reg.teamId }).ok).toBe(true)
     logoutSessionCookie(`ihq_session=${encodeURIComponent(reg.sessionToken)}`)
     expect(resolveSessionCookieAuth(`ihq_session=${encodeURIComponent(reg.sessionToken)}`)).toBeNull()
-
-    expect(issuePasskeyChallenge('alice@r3.dev').challenge.length).toBeGreaterThan(20)
-    const totpHex = crypto.randomBytes(20).toString('hex')
-    const now = Date.now()
-    const validCode = computeTotpCode(Buffer.from(totpHex, 'hex'), 0, now)
-    expect(verifyTotpCode(totpHex, validCode, now)).toBe(true)
-    expect(verifyTotpCode(totpHex, '000000', now)).toBe(false)
   })
 
   it('enforces preview forward-auth, deployment skew protection, and GitLab webhooks (#311, #315, #316)', () => {

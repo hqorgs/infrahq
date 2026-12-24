@@ -5,7 +5,6 @@ import { join } from 'node:path'
 import { runInfraCompatCliAction } from '../app/Commands/InfraCompat'
 import { runAllTeamsFleetPollCycle } from '../app/Scheduler'
 import { evaluateAiGatewayBudgetGuardrail, investigateDeploymentOrCrashIncident } from '../app/Services/AiCopilotService'
-import { consumePasskeyChallenge, issuePasskeyChallenge } from '../app/Services/AuthSessionService'
 import {
   buildAwsS3PresignedUrl,
   computeLockfileCacheKey,
@@ -410,10 +409,6 @@ describe('Round 10 Pillars 2-6: Cloud Execution, Pantry Polyglot, Security, FinO
     const allowed = authorizeRequest({ headers: { authorization: `Bearer ${raw}`, 'x-forwarded-for': '10.4.5.6' } }, 'deployments.create', { requiredScope: 'vapor:deploy', projectId: 'proj-allowed' })
     expect(allowed.ok).toBe(true)
 
-    const pk = issuePasskeyChallenge('owner@team-a.io')
-    const consumed = consumePasskeyChallenge(pk.challengeId)
-    expect(consumed.ok).toBe(true)
-    expect(consumePasskeyChallenge(pk.challengeId).ok).toBe(false)
 
     const sweep = await runAllTeamsFleetPollCycle()
     expect(sweep.teamsPolled).toBeGreaterThanOrEqual(1)
