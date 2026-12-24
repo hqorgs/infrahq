@@ -40,13 +40,10 @@ import {
 import { executeGuardedStudioQuery } from '../app/Services/DatabaseStudioService'
 import {
   auditSbomLicenses,
-  buildChatOpsApprovalPayload,
   buildMcpOAuthProtectedResourceMetadata,
   buildMultiFrameworkOscalExport,
   computeCronNextRuns,
   estimateRegionCarbonFootprint,
-  generateGitHubOidcActionYaml,
-  generateInfraHqTerraformHcl,
   planCompetitorMigration,
   SELF_HOSTED_MARKETPLACE_BLUEPRINTS,
 } from '../app/Services/EnterpriseAndEcosystemService'
@@ -458,35 +455,6 @@ function readRound4Query(request: any, key: string, fallback: string): string {
   catch {}
   return fallback
 }
-
-route.get('/api/export/terraform', (request: any) => {
-  const slug = readRound4Query(request, 'project', 'infrahq-web')
-  const provider = readRound4Query(request, 'provider', 'hetzner')
-  const region = readRound4Query(request, 'region', 'fsn1')
-  return new Response(generateInfraHqTerraformHcl({ projectSlug: slug, provider, region }), {
-    status: 200,
-    headers: { 'content-type': 'text/plain; charset=utf-8' },
-  })
-})
-
-route.get('/api/export/github-action.yml', (request: any) => {
-  const slug = readRound4Query(request, 'project', 'infrahq-web')
-  return new Response(generateGitHubOidcActionYaml(slug), {
-    status: 200,
-    headers: { 'content-type': 'text/yaml; charset=utf-8' },
-  })
-})
-
-route.post('/api/chatops/approval-card', (request: any) => {
-  const b = getBody(request)
-  return jsonRes(buildChatOpsApprovalPayload({
-    approvalId: String(b.approvalId || 'apr-1'),
-    project: String(b.project || 'infrahq-web'),
-    branch: String(b.branch || 'main'),
-    sha: String(b.sha || 'a1b2c3d'),
-    requestedBy: String(b.requestedBy || 'ops@infrahq.org'),
-  }))
-}).skipCsrf()
 
 // ---------------------------------------------------------------------------
 // Round 6 Reliability, FinOps, Security, DORA, War Room & Collection Export APIs
