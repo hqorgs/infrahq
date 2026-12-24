@@ -953,22 +953,12 @@ export function saveBudgetSettings(settings: Partial<BudgetSettings> & { monthly
   return next
 }
 
-function isTestRuntime(): boolean {
-  return process.env.APP_ENV === 'test' || process.env.NODE_ENV === 'test' || Boolean(process.env.CI)
-}
-
 export function getCloudCredits(teamId = 'team-default'): CloudCreditSettings {
   const map = getOverrideMap('cloud_credits', teamId)
-  const testMode = isTestRuntime()
-  const envAws = process.env.INFRAHQ_AWS_CREDITS_USD !== undefined
-    ? Number(process.env.INFRAHQ_AWS_CREDITS_USD)
-    : (testMode ? 0 : 1000)
-  const envGcp = process.env.INFRAHQ_GCP_MONTHLY_CREDITS_USD !== undefined
-    ? Number(process.env.INFRAHQ_GCP_MONTHLY_CREDITS_USD)
-    : (testMode ? 0 : 100)
-  const envHetzner = process.env.INFRAHQ_HETZNER_CREDITS_USD !== undefined
-    ? Number(process.env.INFRAHQ_HETZNER_CREDITS_USD)
-    : 0
+  // A team has no credits until it, or whoever runs this install, says so.
+  const envAws = Number(process.env.INFRAHQ_AWS_CREDITS_USD ?? 0)
+  const envGcp = Number(process.env.INFRAHQ_GCP_MONTHLY_CREDITS_USD ?? 0)
+  const envHetzner = Number(process.env.INFRAHQ_HETZNER_CREDITS_USD ?? 0)
 
   const awsBalance = map.has('aws.balanceUsd') ? Number(map.get('aws.balanceUsd')) : envAws
   const awsMode = map.get('aws.mode') === 'monthly' ? 'monthly' : 'pool'
