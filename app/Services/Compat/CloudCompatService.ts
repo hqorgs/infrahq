@@ -1376,8 +1376,10 @@ export function clearCloudEnvironmentCache(envId: string, ctx: AuthContext) {
   cloudEnvConfigMeta.set(env.id, { ...prev, lastCacheClearedAt: now })
   return {
     environment_id: env.id,
-    cleared: ['build_cache', 'opcache', 'route_cache', 'view_cache', 'edge_cdn'],
-    cleared_at: now,
+    // InfraHQ has no caches of its own to clear, and does not reach into the app's.
+    cleared: [] as string[],
+    simulated: true,
+    requested_at: now,
   }
 }
 
