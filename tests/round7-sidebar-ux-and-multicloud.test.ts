@@ -131,7 +131,11 @@ describe('Round 7: Radical Sidebar Simplification, Calm UI & Multi-Cloud Ergonom
     expect(saved.awsProfiles).toEqual(['stacks'])
     expect(saved.gcpProjects).toEqual(['statushq-probes', 'hq-training-511303'])
 
+    // The host's logins are shown only to the teams it names.
+    expect(getLocalCloudDiscoveryStatus('team-r7-test').selected.awsProfiles).toEqual([])
+    process.env.INFRAHQ_HOST_CLOUD_TEAMS = 'team-default,team-r7-test'
     const status = getLocalCloudDiscoveryStatus('team-r7-test')
+    delete process.env.INFRAHQ_HOST_CLOUD_TEAMS
     expect(status.selected.awsProfiles).toEqual(['stacks'])
     expect(status.selected.gcpProjects).toEqual(['statushq-probes', 'hq-training-511303'])
   })

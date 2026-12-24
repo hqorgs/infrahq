@@ -553,7 +553,10 @@ route.post('/posture/{id}/remediate', async (request: any) => {
     return g.denied
   const id = readParam(request, 'id')
   const body = readBody(request)
-  const res = await executeGatedPostureRemediation(id, g.ctx, { execute: Boolean(body.execute) })
+  const res = await executeGatedPostureRemediation(id, g.ctx, {
+    execute: Boolean(body.execute),
+    expectedCommand: body.expectedCommand === undefined ? undefined : String(body.expectedCommand),
+  })
   if (!res.ok)
     return jsonStatus({ ok: false, error: res.error }, res.status)
   if (!res.dryRun)

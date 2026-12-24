@@ -117,7 +117,7 @@ describe('Round 3 SRE Ops, GPU Fleet, AI Copilot, FinOps, Metrics & HQ Super-Eco
   })
 
   it('computes FinOps unit economics, ARM64/Spot advisor, AI Copilot, Build Doctor v2, job retry, and upstream provider status (#292, #308, #309, #339, #340, #385)', async () => {
-    const snap = await getFleetSnapshot({ teamId: ctx.teamId })
+    const snap = await getFleetSnapshot({ sample: true })
     const unit = computeUnitEconomics(snap)
     expect(unit.costPerMillionRequestsUsd).toBeGreaterThan(0)
     expect(unit.providerEfficiencyRank.length).toBe(3)

@@ -10,7 +10,9 @@ import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import * as tsCloud from '@stacksjs/ts-cloud'
-import { decryptSecretJson } from '../Support/crypto'
+import { computeCreditCoverage } from '../Support/cloud-credits'
+import { isDemoDataEnabled } from '../Support/demo-mode'
+import { listDailySpend } from '../Support/spend-history'
 import {
   getCloudCredits,
   getSavedLocalCloudSelection,
@@ -18,7 +20,11 @@ import {
   recordAuditLog,
   saveLocalCloudSelectionRecord,
 } from '../Support/state-store'
+import type { StoredAccountRecord } from '../Support/state-store'
 import type { AuthContext } from '../Support/team-permissions'
+import { type AwsAccess, runAwsJob } from './AwsAccountRunner'
+import { hasStoredCredential, readCloudAccess } from './CloudAccountAccess'
+import { type ActionAccess, planRemediation, runCloudAction, shellArg } from './CloudActionService'
 
 export type ProviderId = 'aws' | 'gcp' | 'hetzner'
 
@@ -46,6 +52,9 @@ export interface FleetResource {
   tags: Record<string, string>
   sshCommand?: string
   consoleUrl?: string
+  /** Google Cloud needs both to act on an instance. */
+  zone?: string
+  projectId?: string
 }
 
 export interface SpendServiceRow {
@@ -135,8 +144,19 @@ export interface ProviderFleetSummary {
   avgCpu: number
 }
 
+/**
+ * Where a snapshot's data comes from.
+ *
+ * - `live`: read from the connected clouds just now
+ * - `stale`: the clouds did not answer, so this is the last live reading
+ * - `unavailable`: the clouds did not answer and nothing was read before
+ * - `empty`: no cloud account is connected
+ * - `baseline`: the sample fleet, which is not anyone's infrastructure
+ */
+export type FleetSource = 'live' | 'stale' | 'unavailable' | 'empty' | 'baseline'
+
 export interface FleetSnapshot {
-  source: 'live' | 'baseline'
+  source: FleetSource
   collectedAt: string
   connectedProviders?: ProviderId[]
   warnings?: string[]
@@ -446,7 +466,8 @@ const BASELINE_ALERTS: FleetAlert[] = [
 ]
 
 const LIVE_CACHE_TTL_MS = 60_000
-const liveSnapshotCache = new Map<string, { expiresAt: number, data: {
+
+interface LiveFleetData {
   resources: FleetResource[]
   spend: SpendServiceRow[]
   posture: PostureItem[]
@@ -454,7 +475,13 @@ const liveSnapshotCache = new Map<string, { expiresAt: number, data: {
   warnings: string[]
   diagnosticWarnings: string[]
   connectedProviders: ProviderId[]
-} }>()
+}
+
+const liveSnapshotCache = new Map<string, { expiresAt: number, data: LiveFleetData }>()
+/** The last answer per set of accounts, shown as stale when the clouds stop answering. */
+const lastGoodFleet = new Map<string, LiveFleetData>()
+/** Requests that arrive together share one collection. */
+const collectionsInFlight = new Map<string, Promise<LiveFleetData | null>>()
 
 let cachedGcloudToken: { token: string, expiresAt: number } | null = null
 
@@ -494,31 +521,45 @@ export function sortResourcesComputeFirst(list: FleetResource[]): FleetResource[
 
 export function buildLiveRemediationCli(f: {
   provider: string
+  resourceId?: string
   resourceName: string
   title: string
   accountLabel?: string
   description?: string
-}): string | undefined {
-  const portMatch = f.title.match(/port\s+(\d+)/i)
-  const port = portMatch?.[1] || '22'
+}, resources: FleetResource[] = []): string | undefined {
+  const plan = planRemediation({
+    ...f,
+    provider: f.provider as ProviderId,
+    resourceId: f.resourceId || '',
+    ...remediationContext(f, resources),
+  })
+  if (plan)
+    return plan.command
   if (f.provider === 'aws' && /security group/i.test(f.title)) {
-    const regionMatch = (f.description || '').match(/\bin\s+([a-z]{2}-[a-z]+-\d)\b/)
-    const region = regionMatch?.[1] || 'us-east-1'
-    return `aws ec2 revoke-security-group-ingress --group-name ${f.resourceName} --protocol tcp --port ${port} --cidr 0.0.0.0/0 --region ${region}`
+    const port = f.title.match(/port\s+(\d+)/i)?.[1] || '22'
+    const region = (f.description || '').match(/\bin\s+([a-z]{2}-[a-z]+-\d)\b/)?.[1] || 'us-east-1'
+    return `aws ec2 revoke-security-group-ingress --group-name ${shellArg(f.resourceName)} --protocol tcp --port ${port} --cidr 0.0.0.0/0 --region ${region}`
   }
-  if (f.provider === 'gcp' && /firewall/i.test(f.title)) {
-    const project = (f.accountLabel || '').replace(/^gcp-/, '') || 'default'
-    return `gcloud compute firewall-rules update ${f.resourceName} --source-ranges=10.0.0.0/8 --project=${project}`
-  }
-  if (f.provider === 'aws' && /unattached ebs/i.test(f.title)) {
-    return `aws ec2 delete-volume --volume-id ${f.resourceName}`
-  }
+  if (f.provider === 'aws' && /unattached ebs/i.test(f.title))
+    return `aws ec2 delete-volume --volume-id ${shellArg(f.resourceName)}`
   return undefined
+}
+
+/** What a fix needs to know that the finding itself does not carry. */
+function remediationContext(f: { provider: string, resourceId?: string, accountLabel?: string }, resources: FleetResource[]): { projectId?: string, externalId?: string } {
+  const resource = resources.find(r => r.id === f.resourceId)
+  const labelProject = f.provider === 'gcp' ? f.accountLabel?.replace(/^gcp-/, '') : undefined
+  return { projectId: resource?.projectId || labelProject || undefined, externalId: resource?.externalId }
 }
 
 const localCloudSelections = new Map<string, { awsProfiles: string[], gcpProjects: string[] }>()
 let cachedGcloudProjects: { expiresAt: number, projects: Array<{ projectId: string, name: string }> } | null = null
 
+/**
+ * Whether InfraHQ may use the cloud logins of the machine it runs on. That is
+ * what a developer wants on a laptop, and what a shared server must not do
+ * unless it is told to with INFRAHQ_LIVE_LOCAL=1.
+ */
 export function isLiveLocalEnabled(): boolean {
   if (process.env.INFRAHQ_FORCE_LIVE_IN_TEST === '1')
     return true
@@ -526,7 +567,18 @@ export function isLiveLocalEnabled(): boolean {
     return false
   if (process.env.INFRAHQ_LIVE_LOCAL === '0')
     return false
-  return true
+  if (process.env.INFRAHQ_LIVE_LOCAL === '1')
+    return true
+  return isDemoDataEnabled()
+}
+
+/**
+ * The host's own credentials, whether from its environment or its CLI logins,
+ * belong to whoever runs the install. Only the teams named here may use them.
+ */
+export function mayUseHostCredentials(teamId: string): boolean {
+  const teams = (process.env.INFRAHQ_HOST_CLOUD_TEAMS || 'team-default').split(',').map(t => t.trim())
+  return teams.includes(teamId)
 }
 
 function getEffectiveLocalSelection(teamId: string): { awsProfiles: string[], gcpProjects: string[] } | undefined {
@@ -565,6 +617,15 @@ export function getLocalCloudDiscoveryStatus(teamId = 'team-default'): {
   hetzner: { detected: boolean, label: string, source: string }
   selected: { awsProfiles: string[], gcpProjects: string[] }
 } {
+  if (!mayUseHostCredentials(teamId)) {
+    return {
+      liveLocalEnabled: false,
+      awsProfiles: [],
+      gcpProjects: [],
+      hetzner: { detected: false, label: '', source: '' },
+      selected: { awsProfiles: [], gcpProjects: [] },
+    }
+  }
   const home = homedir()
   const saved = getEffectiveLocalSelection(teamId)
 
@@ -714,17 +775,14 @@ export function clearLiveFleetCache(): void {
   liveSnapshotCache.clear()
 }
 
-function readLocalGcloudAccessToken(): string | null {
+async function readLocalGcloudAccessToken(): Promise<string | null> {
   if (cachedGcloudToken && cachedGcloudToken.expiresAt > Date.now())
     return cachedGcloudToken.token
   try {
-    const proc = Bun.spawnSync(['gcloud', 'auth', 'print-access-token'], {
-      stdout: 'pipe',
-      stderr: 'pipe',
-    })
-    if (proc.exitCode !== 0)
+    const proc = Bun.spawn(['gcloud', 'auth', 'print-access-token'], { stdout: 'pipe', stderr: 'ignore', timeout: 10_000 })
+    const tok = (await new Response(proc.stdout).text()).trim()
+    if (await proc.exited !== 0)
       return null
-    const tok = proc.stdout.toString().trim()
     if (!tok)
       return null
     cachedGcloudToken = { token: tok, expiresAt: Date.now() + 25 * 60_000 }
@@ -856,6 +914,394 @@ function buildLiveSshCommand(r: any): string | undefined {
   return undefined
 }
 
+interface AwsCollection { label: string, access: AwsAccess, regions: string[] }
+interface GcpCollection { label: string, projectId?: string, accessToken?: string, credentials?: Record<string, unknown>, includeMetrics: true }
+interface HetznerCollection { label: string, token: string, includeMetrics: true }
+
+interface FleetSources {
+  key: string
+  aws: AwsCollection[]
+  gcp: GcpCollection[]
+  hetzner: HetznerCollection[]
+  /** Accounts that are connected and cannot be read, in words for the owner. */
+  problems: string[]
+}
+
+interface RawCollection { resources: any[], metrics: any[], spend: any[], findings: any[], warnings: string[] }
+
+/** Where live data is read, in one place so that tests can stand in for it. */
+export const fleetCollectors = {
+  async aws(source: AwsCollection): Promise<RawCollection> {
+    const res = await runAwsJob({ type: 'collect', access: source.access, label: source.label, regions: source.regions })
+    return res.ok
+      ? res.data as RawCollection
+      : { resources: [], metrics: [], spend: [], findings: [], warnings: [`AWS collector (${source.label}): ${res.error}`] }
+  },
+  async others(sources: Pick<FleetSources, 'gcp' | 'hetzner'>): Promise<RawCollection> {
+    return new tsCloud.MultiCloudMonitor({ gcp: sources.gcp as any, hetzner: sources.hetzner }).collect()
+  },
+}
+
+function splitRegions(region: string | undefined): string[] {
+  const regions = (region || '').split(',').map(r => r.trim()).filter(Boolean)
+  return regions.length ? regions : ['us-east-1']
+}
+
+/** Decides which accounts a team's fleet is read from. */
+async function resolveFleetSources(teamId: string): Promise<FleetSources> {
+  const sources: FleetSources = { key: '', aws: [], gcp: [], hetzner: [], problems: [] }
+  const identities: string[] = []
+  const hostAllowed = mayUseHostCredentials(teamId)
+  const liveLocal = hostAllowed && isLiveLocalEnabled()
+  const connected = new Set<string>()
+
+  for (const account of listStoredAccounts(teamId)) {
+    if (!hasStoredCredential(account))
+      continue
+    connected.add(account.provider)
+    const read = readCloudAccess(account)
+    if (!read.ok) {
+      sources.problems.push(read.error)
+      continue
+    }
+    const { access } = read
+    identities.push(account.id)
+    if (access.provider === 'hetzner') {
+      sources.hetzner.push({ label: account.label, token: access.token, includeMetrics: true })
+    }
+    else if (access.provider === 'aws') {
+      if (access.kind === 'profile' && !liveLocal)
+        sources.problems.push(`Account "${account.label}" uses a profile of the host, which this workspace may not use.`)
+      else
+        sources.aws.push({ label: account.label, access, regions: splitRegions(account.region) })
+    }
+    else if (access.kind === 'service-account') {
+      sources.gcp.push({ label: account.label, credentials: access.credentials, includeMetrics: true })
+    }
+    else {
+      const accessToken = liveLocal ? await readLocalGcloudAccessToken() : null
+      if (accessToken)
+        sources.gcp.push({ label: account.label, projectId: access.projectId, accessToken, includeMetrics: true })
+      else
+        sources.problems.push(`Account "${account.label}" uses the host's gcloud login, which is not available.`)
+    }
+  }
+
+  // The host's own logins fill in for providers the team has not connected.
+  if (hostAllowed) {
+    const saved = getEffectiveLocalSelection(teamId)
+    if (!connected.has('aws') && (liveLocal || process.env.INFRAHQ_LIVE_AWS === '1')) {
+      const local = readLocalAwsProfile()
+      const profiles = saved?.awsProfiles.length ? saved.awsProfiles : (local ? [local.profile] : [])
+      for (const profile of profiles) {
+        identities.push(`profile:${profile}`)
+        sources.aws.push({
+          label: `aws-${profile}`,
+          access: { provider: 'aws', kind: 'profile', profile },
+          regions: local?.regions || ['us-east-1', 'us-west-2', 'eu-central-1'],
+        })
+      }
+    }
+    if (!connected.has('gcp')) {
+      if (process.env.GCP_SERVICE_ACCOUNT_JSON) {
+        identities.push('gcp-env')
+        sources.gcp.push({ label: 'gcp-env', includeMetrics: true })
+      }
+      else if (liveLocal) {
+        const named = saved?.gcpProjects.length
+          ? saved.gcpProjects
+          : (process.env.INFRAHQ_GCP_PROJECTS || readLocalGcloudDefaultProject() || '').split(',').map(p => p.trim()).filter(Boolean)
+        const accessToken = named.length ? await readLocalGcloudAccessToken() : null
+        for (const projectId of accessToken ? named : []) {
+          identities.push(`gcp:${projectId}`)
+          sources.gcp.push({ label: `gcp-${projectId}`, projectId, accessToken: accessToken!, includeMetrics: true })
+        }
+      }
+    }
+    if (!connected.has('hetzner')) {
+      const local = process.env.HETZNER_API_TOKEN
+        ? { token: process.env.HETZNER_API_TOKEN, label: 'hetzner-env' }
+        : (liveLocal ? readLocalHetznerToken() : null)
+      if (local) {
+        identities.push(`hetzner:${local.label}`)
+        sources.hetzner.push({ label: local.label, token: local.token, includeMetrics: true })
+      }
+    }
+  }
+
+  sources.key = `${teamId}|${identities.sort().join(',')}`
+  return sources
+}
+
+/** Reads the clouds and shapes the answer, or gives null when none of them answered. */
+async function collectLiveFleet(sources: FleetSources): Promise<LiveFleetData | null> {
+  const failed = (name: string) => (error: unknown): RawCollection => ({
+    resources: [],
+    metrics: [],
+    spend: [],
+    findings: [],
+    warnings: [`${name} collector failed: ${error instanceof Error ? error.message : String(error)}`],
+  })
+  const parts = await Promise.all([
+    ...sources.aws.map(source => fleetCollectors.aws(source).catch(failed('AWS'))),
+    ...(sources.gcp.length || sources.hetzner.length ? [fleetCollectors.others(sources).catch(failed('Cloud'))] : []),
+  ])
+  const live = {
+    resources: parts.flatMap(p => p.resources || []),
+    metrics: parts.flatMap(p => p.metrics || []),
+    spend: parts.flatMap(p => p.spend || []),
+    findings: parts.flatMap(p => p.findings || []),
+    warnings: [...sources.problems, ...parts.flatMap(p => p.warnings || []).map(String)],
+  }
+  // An account can be empty. It can also be unreachable, and then it says so.
+  if (live.resources.length === 0 && live.warnings.length > 0)
+    return null
+
+  const metricsByRes = new Map<string, { cpu?: number[], mem?: number[] }>()
+  for (const m of (live.metrics || []) as any[]) {
+    const entry = metricsByRes.get(m.resourceId) || {}
+    const vals = Array.isArray(m.points) ? m.points.map((pt: any) => Math.round(Number(pt.value || 0))).slice(-10) : []
+    if (m.metric === 'cpu_pct' && vals.length)
+      entry.cpu = vals
+    if (m.metric === 'mem_pct' && vals.length)
+      entry.mem = vals
+    metricsByRes.set(m.resourceId, entry)
+  }
+
+  const resources: FleetResource[] = live.resources.map((r: any) => {
+    const m = metricsByRes.get(r.id)
+    const vcpus = Number(r.vcpus || 0)
+    const normalizedStatus = r.status === 'unknown' ? 'running' : r.status
+    // Hetzner reports aggregate CPU% across all vCPUs (e.g., 150% on an 8-vCPU box = 19% avg)
+    const normalizeCpu = (raw: number) => {
+      const scaled = r.provider === 'hetzner' && vcpus > 1 && raw > 100 ? raw / vcpus : raw
+      return Math.max(0, Math.min(100, Math.round(scaled)))
+    }
+    const isRunningCompute = r.kind === 'compute' && normalizedStatus === 'running'
+    // Only render CPU sparklines when REAL telemetry points exist (never fake AWS curves)
+    const cpuHist = isRunningCompute && m?.cpu?.length ? m.cpu.map(normalizeCpu) : []
+    const cpuPct = cpuHist.length ? (cpuHist[cpuHist.length - 1] ?? 0) : 0
+    const memPct = isRunningCompute && m?.mem?.length ? Math.max(0, Math.min(100, Math.round(m.mem[m.mem.length - 1] ?? 0))) : 0
+    const rawMonthly = Number(r.monthlyEstimateCents ?? 0)
+    const monthlyCents = rawMonthly > 0
+      ? rawMonthly
+      : (r.kind === 'compute' ? estimateInstanceMonthlyCents(r.provider, r.instanceType, normalizedStatus) : 0)
+    return {
+      id: r.id,
+      externalId: r.externalId,
+      provider: r.provider,
+      accountLabel: r.accountLabel,
+      kind: r.kind,
+      name: r.name,
+      region: r.region,
+      city: r.location?.city || r.region,
+      lat: r.location?.lat ?? 39.04,
+      lon: r.location?.lon ?? -77.48,
+      status: normalizedStatus,
+      instanceType: r.instanceType,
+      vcpus: r.vcpus,
+      memoryGb: r.memoryMb ? Math.round(r.memoryMb / 1024) : undefined,
+      diskGb: r.diskGb,
+      ipv4: r.ipv4,
+      cpuPct,
+      memPct,
+      cpuHistory: cpuHist,
+      monthlyCents,
+      tags: r.tags || {},
+      sshCommand: buildLiveSshCommand(r),
+      consoleUrl: buildCloudConsoleUrl(r),
+      ...(r.provider === 'gcp'
+        ? {
+            zone: r.metadata?.zone ? String(r.metadata.zone) : undefined,
+            projectId: String(r.metadata?.projectId || r.metadata?.project || sources.gcp.find(g => g.label === r.accountLabel)?.projectId || (sources.gcp.find(g => g.label === r.accountLabel)?.credentials as any)?.project_id || '') || undefined,
+          }
+        : {}),
+    }
+  })
+
+  const posture: PostureItem[] = (live.findings || []).map((f: any) => ({
+    id: f.id,
+    provider: f.provider,
+    resourceId: f.resourceId,
+    resourceName: f.resourceName,
+    severity: f.severity,
+    category: f.category,
+    title: f.title,
+    description: f.description,
+    remediation: f.remediation,
+    remediationCli: buildLiveRemediationCli(f, resources),
+    monthlySavingsCents: f.category === 'cost' ? 1200 : undefined,
+  }))
+
+  const liveSpendRows: SpendServiceRow[] = (live.spend || []).map((s: any) => ({
+    provider: s.provider,
+    service: s.service,
+    mtdCents: Number(s.amountCents || 0),
+    projectedCents: Number(s.projectedMonthCents || s.amountCents || 0),
+  }))
+  // Reconcile billed spend with running resource monthly estimates so KPIs and table rows match cleanly
+  const dayOfMonth = Math.max(1, new Date().getUTCDate())
+  const daysInMonth = new Date(new Date().getUTCFullYear(), new Date().getUTCMonth() + 1, 0).getUTCDate()
+  for (const p of ['aws', 'gcp', 'hetzner'] as const) {
+    const pRes = resources.filter(r => r.provider === p)
+    if (pRes.length === 0)
+      continue
+    const billedProj = liveSpendRows.filter(s => s.provider === p).reduce((a, b) => a + b.projectedCents, 0)
+    const estTotal = pRes.reduce((acc, r) => acc + (r.monthlyCents || 0), 0)
+    if (billedProj === 0 && estTotal > 0) {
+      liveSpendRows.push({
+        provider: p,
+        service: p === 'gcp' ? 'Compute & Disks (Est.)' : p === 'aws' ? 'AWS Compute (Est.)' : 'Hetzner Cloud (Est.)',
+        mtdCents: Math.round((estTotal * dayOfMonth) / daysInMonth),
+        projectedCents: estTotal,
+      })
+    }
+    else if (p === 'aws' && estTotal > billedProj + 500) {
+      const delta = estTotal - billedProj
+      liveSpendRows.push({
+        provider: 'aws',
+        service: 'EC2 Running Compute (Est. Run Rate)',
+        mtdCents: 0,
+        projectedCents: delta,
+      })
+    }
+  }
+  const spend = liveSpendRows
+
+  const nowIso = new Date().toISOString()
+  const alerts: FleetAlert[] = [
+    ...resources
+      .filter(r => r.status === 'degraded')
+      .map(r => ({
+        id: `live-deg-${r.externalId}`,
+        provider: r.provider,
+        resourceName: r.name,
+        severity: 'high' as const,
+        title: `Degraded ${r.kind} resource in ${r.region}`,
+        status: 'open' as const,
+        openedAt: nowIso,
+      })),
+    ...posture
+      .filter(f => f.severity === 'critical' || f.severity === 'high')
+      .slice(0, 8)
+      .map(f => ({
+        id: `live-pos-${f.id}`,
+        provider: f.provider,
+        resourceName: f.resourceName,
+        severity: f.severity === 'critical' ? 'critical' as const : 'high' as const,
+        title: f.title,
+        status: 'open' as const,
+        openedAt: nowIso,
+      })),
+  ]
+
+  const rawWarnings = live.warnings
+  const isBenignDisabledApi = (w: string) => /API has not been used in project|is disabled\. Enable it/i.test(w)
+  const warnings = rawWarnings.filter((w: string) => !isBenignDisabledApi(w))
+  const diagnosticWarnings = rawWarnings.filter(isBenignDisabledApi)
+  const connectedProviders = (['aws', 'gcp', 'hetzner'] as const).filter(p => resources.some(r => r.provider === p))
+
+  // Detect stopped-but-still-billed Hetzner servers & large block volumes as proactive FinOps waste findings
+  for (const r of resources) {
+    if (r.provider === 'hetzner' && r.kind === 'compute' && r.status === 'stopped' && r.monthlyCents > 0) {
+      posture.push({
+        id: `cost-stopped-${r.externalId}`,
+        provider: 'hetzner',
+        resourceId: r.id,
+        resourceName: r.name,
+        severity: 'medium',
+        category: 'cost',
+        title: `Stopped Hetzner server still billing $${(r.monthlyCents / 100).toFixed(2)}/mo`,
+        description: `Hetzner bills 100% of ${r.instanceType || 'server'} cost while powered off. Snapshot and delete if no longer needed.`,
+        remediation: `Snapshot ${r.name} and delete it to save $${(r.monthlyCents / 100).toFixed(2)}/mo immediately.`,
+        remediationCli: `hcloud server create-image --type snapshot --description "archive-${r.name}" ${r.name} && hcloud server delete ${r.name}`,
+        monthlySavingsCents: r.monthlyCents,
+      })
+    }
+    else if (r.kind === 'volume' && (r.diskGb || 0) >= 200 && r.monthlyCents >= 1000) {
+      posture.push({
+        id: `cost-vol-${r.externalId}`,
+        provider: r.provider,
+        resourceId: r.id,
+        resourceName: r.name,
+        severity: 'low',
+        category: 'cost',
+        title: `Large ${r.diskGb} GB block volume costing $${(r.monthlyCents / 100).toFixed(2)}/mo`,
+        description: `Volume ${r.name} (${r.diskGb} GB) adds recurring block storage cost on top of included server NVMe.`,
+        remediation: `Prune old releases or move cold build artifacts to S3/R2 to shrink or retire ${r.name}.`,
+        remediationCli: r.provider === 'hetzner' ? `hcloud volume describe ${r.name}` : `aws ec2 describe-volumes --volume-ids ${r.externalId}`,
+        monthlySavingsCents: Math.round(r.monthlyCents * 0.5),
+      })
+    }
+  }
+
+  return { resources, spend, posture, alerts, warnings, diagnosticWarnings, connectedProviders }
+}
+
+const SAMPLE_SPEND: SpendServiceRow[] = [
+  { provider: 'aws', service: 'EC2 Compute', mtdCents: 11200, projectedCents: 18400 },
+  { provider: 'aws', service: 'RDS Postgres', mtdCents: 9800, projectedCents: 16200 },
+  { provider: 'aws', service: 'S3 & Egress', mtdCents: 2800, projectedCents: 4600 },
+  { provider: 'gcp', service: 'Compute Engine', mtdCents: 13200, projectedCents: 21800 },
+  { provider: 'gcp', service: 'Cloud Run', mtdCents: 3100, projectedCents: 5400 },
+  { provider: 'gcp', service: 'Cloud Storage', mtdCents: 1450, projectedCents: 2400 },
+  { provider: 'hetzner', service: 'Cloud Servers', mtdCents: 6500, projectedCents: 10870 },
+  { provider: 'hetzner', service: 'Volumes & IPs', mtdCents: 680, projectedCents: 1140 },
+]
+
+/** No team has this id, so the sample fleet never shows a team's own settings. */
+const SAMPLE_TEAM = 'sample'
+
+const NO_FLEET: LiveFleetData = { resources: [], spend: [], posture: [], alerts: [], warnings: [], diagnosticWarnings: [], connectedProviders: [] }
+
+/** Reads a team's fleet once, however many requests ask for it at the same time. */
+async function readFleet(teamId: string, refresh: boolean): Promise<{ source: FleetSource, data: LiveFleetData }> {
+  const sources = await resolveFleetSources(teamId)
+  if (!sources.aws.length && !sources.gcp.length && !sources.hetzner.length) {
+    if (sources.problems.length)
+      return { source: 'unavailable', data: { ...NO_FLEET, warnings: sources.problems } }
+    // The sample fleet stands in only for the sample workspace.
+    return teamId === 'team-default' && isDemoDataEnabled()
+      ? { source: 'baseline', data: sampleFleet() }
+      : { source: 'empty', data: NO_FLEET }
+  }
+
+  const { key } = sources
+  const cached = refresh ? undefined : liveSnapshotCache.get(key)
+  if (cached && cached.expiresAt > Date.now())
+    return { source: 'live', data: cached.data }
+
+  let pending = collectionsInFlight.get(key)
+  if (!pending) {
+    pending = collectLiveFleet(sources).catch(() => null).finally(() => collectionsInFlight.delete(key))
+    collectionsInFlight.set(key, pending)
+  }
+  const data = await pending
+  if (data) {
+    liveSnapshotCache.set(key, { expiresAt: Date.now() + LIVE_CACHE_TTL_MS, data })
+    lastGoodFleet.set(key, data)
+    return { source: 'live', data }
+  }
+
+  const warning = 'None of the connected cloud accounts answered. Check their credentials under Cloud Accounts.'
+  const last = lastGoodFleet.get(key)
+  return last
+    ? { source: 'stale', data: { ...last, warnings: [warning, ...sources.problems] } }
+    : { source: 'unavailable', data: { ...NO_FLEET, warnings: [warning, ...sources.problems] } }
+}
+
+function sampleFleet(): LiveFleetData {
+  return {
+    resources: BASELINE_RESOURCES,
+    spend: SAMPLE_SPEND,
+    posture: BASELINE_POSTURE,
+    alerts: BASELINE_ALERTS,
+    warnings: [],
+    diagnosticWarnings: [],
+    connectedProviders: ['aws', 'gcp', 'hetzner'],
+  }
+}
+
 export async function getFleetSnapshot(options: {
   teamId?: string
   provider?: string
@@ -863,347 +1309,27 @@ export async function getFleetSnapshot(options: {
   region?: string
   query?: string
   refresh?: boolean
+  /** Shows the sample fleet and reads nothing else. For pages anyone can open. */
+  sample?: boolean
 } = {}): Promise<FleetSnapshot> {
-  // When live cloud credentials exist in encrypted team accounts, env vars, or local Mac
-  // CLI configs (when INFRAHQ_LIVE_LOCAL=1), collect unified live telemetry via @stacksjs/ts-cloud
-  // MultiCloudMonitor; otherwise serve deterministic baseline fleet data.
-  let resources = [...BASELINE_RESOURCES]
-  let posture = [...BASELINE_POSTURE]
-  let alerts = [...BASELINE_ALERTS]
-  let spend: SpendServiceRow[] = [
-    { provider: 'aws', service: 'EC2 Compute', mtdCents: 11200, projectedCents: 18400 },
-    { provider: 'aws', service: 'RDS Postgres', mtdCents: 9800, projectedCents: 16200 },
-    { provider: 'aws', service: 'S3 & Egress', mtdCents: 2800, projectedCents: 4600 },
-    { provider: 'gcp', service: 'Compute Engine', mtdCents: 13200, projectedCents: 21800 },
-    { provider: 'gcp', service: 'Cloud Run', mtdCents: 3100, projectedCents: 5400 },
-    { provider: 'gcp', service: 'Cloud Storage', mtdCents: 1450, projectedCents: 2400 },
-    { provider: 'hetzner', service: 'Cloud Servers', mtdCents: 6500, projectedCents: 10870 },
-    { provider: 'hetzner', service: 'Volumes & IPs', mtdCents: 680, projectedCents: 1140 },
-  ]
-  let source: 'live' | 'baseline' = 'baseline'
-  let warnings: string[] = []
-  let diagnosticWarnings: string[] = []
-  let connectedProviders: ProviderId[] = []
-
   const teamId = options.teamId || 'team-default'
-  const liveLocal = isLiveLocalEnabled()
-  const storedAccounts = listStoredAccounts(teamId)
-  const awsConfigs: Array<{ label: string, profile?: string, regions: string[], includeSpend?: boolean }> = []
-  const gcpConfigs: Array<{ label: string, projectId?: string, accessToken?: string, credentials?: Record<string, unknown>, includeMetrics?: boolean }> = []
-  const hetznerConfigs: Array<{ label: string, token: string, includeMetrics?: boolean }> = []
+  const { source, data } = options.sample
+    ? { source: 'baseline' as const, data: sampleFleet() }
+    : await readFleet(teamId, Boolean(options.refresh))
 
-  for (const acc of storedAccounts) {
-    if (!acc.encryptedCreds || acc.encryptedCreds === 'v1.vault')
-      continue
-    try {
-      const secret = decryptSecretJson<{ credential?: string, token?: string, profile?: string, projectId?: string }>(acc.encryptedCreds)
-      const cred = String(secret.credential || secret.token || '').trim()
-      if (!cred || cred === 'read-only-placeholder')
-        continue
-      if (acc.provider === 'hetzner') {
-        hetznerConfigs.push({ label: acc.label, token: cred, includeMetrics: true })
-      }
-      else if (acc.provider === 'aws' && (process.env.INFRAHQ_LIVE_AWS === '1' || liveLocal || cred.startsWith('profile:'))) {
-        const profile = secret.profile || (cred.startsWith('profile:') ? cred.slice(8).trim() : undefined)
-        const regions = (acc.region || 'us-east-1').split(',').map(s => s.trim()).filter(Boolean)
-        awsConfigs.push({ label: acc.label, profile, regions: regions.length ? regions : ['us-east-1'], includeSpend: true })
-      }
-      else if (acc.provider === 'gcp') {
-        if (cred.startsWith('{')) {
-          gcpConfigs.push({ label: acc.label, credentials: JSON.parse(cred), includeMetrics: true })
-        }
-        else if (cred.startsWith('gcloud-cli:')) {
-          const accessToken = readLocalGcloudAccessToken()
-          if (accessToken)
-            gcpConfigs.push({ label: acc.label, projectId: cred.slice(11).trim() || secret.projectId, accessToken, includeMetrics: true })
-        }
-      }
-    }
-    catch {
-      // Skip accounts whose credentials cannot be decrypted under the active key
-    }
-  }
-
-  const savedLocal = getEffectiveLocalSelection(teamId)
-
-  if ((process.env.INFRAHQ_LIVE_AWS === '1' || liveLocal) && awsConfigs.length === 0) {
-    const localAws = readLocalAwsProfile()
-    const profilesToUse = savedLocal?.awsProfiles.length
-      ? savedLocal.awsProfiles
-      : (localAws ? [localAws.profile] : [])
-    const regions = localAws?.regions || ['us-east-1', 'us-west-2', 'eu-central-1']
-    for (const prof of profilesToUse) {
-      awsConfigs.push({
-        label: `aws-${prof}`,
-        profile: prof,
-        regions,
-        includeSpend: true,
-      })
-    }
-  }
-  if (gcpConfigs.length === 0) {
-    if (process.env.GCP_SERVICE_ACCOUNT_JSON) {
-      gcpConfigs.push({ label: 'gcp-env', includeMetrics: true })
-    }
-    else if (liveLocal) {
-      const accessToken = readLocalGcloudAccessToken()
-      const projectList = savedLocal?.gcpProjects.length
-        ? savedLocal.gcpProjects
-        : (process.env.INFRAHQ_GCP_PROJECTS || '')
-            .split(',')
-            .map(s => s.trim())
-            .filter(Boolean)
-      const defaultProj = readLocalGcloudDefaultProject()
-      const projects = projectList.length ? projectList : (defaultProj ? [defaultProj] : [])
-      if (accessToken && projects.length > 0) {
-        for (const projectId of projects)
-          gcpConfigs.push({ label: `gcp-${projectId}`, projectId, accessToken, includeMetrics: true })
-      }
-    }
-  }
-  if (hetznerConfigs.length === 0) {
-    if (process.env.HETZNER_API_TOKEN) {
-      hetznerConfigs.push({ label: 'hetzner-env', token: process.env.HETZNER_API_TOKEN, includeMetrics: true })
-    }
-    else if (liveLocal) {
-      const localHetzner = readLocalHetznerToken()
-      if (localHetzner)
-        hetznerConfigs.push({ label: localHetzner.label, token: localHetzner.token, includeMetrics: true })
-    }
-  }
-
-  const MonitorCtor = (tsCloud as any).MultiCloudMonitor
-  const hasAnyLiveConfig = awsConfigs.length > 0 || gcpConfigs.length > 0 || hetznerConfigs.length > 0
-  if (MonitorCtor && hasAnyLiveConfig) {
-    const cacheKey = `${teamId}:${awsConfigs.map(a => `${a.label}:${a.profile || ''}`).join(',')}|${gcpConfigs.map(g => g.label).join(',')}|${hetznerConfigs.map(h => h.label).join(',')}`
-    const cached = !options.refresh ? liveSnapshotCache.get(cacheKey) : undefined
-    if (cached && cached.expiresAt > Date.now()) {
-      source = 'live'
-      resources = [...cached.data.resources]
-      spend = [...cached.data.spend]
-      posture = [...cached.data.posture]
-      alerts = [...cached.data.alerts]
-      warnings = [...cached.data.warnings]
-      diagnosticWarnings = [...(cached.data.diagnosticWarnings || [])]
-      connectedProviders = [...cached.data.connectedProviders]
-    }
-    else {
-      const prevAwsProfile = process.env.AWS_PROFILE
-      const firstAwsProfile = awsConfigs[0]?.profile
-      try {
-        // Ensure ts-cloud EC2/RDS/Route53 clients also inherit the requested AWS profile
-        if (firstAwsProfile)
-          process.env.AWS_PROFILE = firstAwsProfile
-        const monitor = new MonitorCtor({
-          ...(awsConfigs.length ? { aws: awsConfigs } : {}),
-          ...(gcpConfigs.length ? { gcp: gcpConfigs } : {}),
-          ...(hetznerConfigs.length ? { hetzner: hetznerConfigs } : {}),
-        })
-        const live = await monitor.collect()
-        if (live.resources.length > 0) {
-          source = 'live'
-          const metricsByRes = new Map<string, { cpu?: number[], mem?: number[] }>()
-          for (const m of (live.metrics || []) as any[]) {
-            const entry = metricsByRes.get(m.resourceId) || {}
-            const vals = Array.isArray(m.points) ? m.points.map((pt: any) => Math.round(Number(pt.value || 0))).slice(-10) : []
-            if (m.metric === 'cpu_pct' && vals.length)
-              entry.cpu = vals
-            if (m.metric === 'mem_pct' && vals.length)
-              entry.mem = vals
-            metricsByRes.set(m.resourceId, entry)
-          }
-
-          resources = live.resources.map((r: any) => {
-            const m = metricsByRes.get(r.id)
-            const vcpus = Number(r.vcpus || 0)
-            const normalizedStatus = r.status === 'unknown' ? 'running' : r.status
-            // Hetzner reports aggregate CPU% across all vCPUs (e.g., 150% on an 8-vCPU box = 19% avg)
-            const normalizeCpu = (raw: number) => {
-              const scaled = r.provider === 'hetzner' && vcpus > 1 && raw > 100 ? raw / vcpus : raw
-              return Math.max(0, Math.min(100, Math.round(scaled)))
-            }
-            const isRunningCompute = r.kind === 'compute' && normalizedStatus === 'running'
-            // Only render CPU sparklines when REAL telemetry points exist (never fake AWS curves)
-            const cpuHist = isRunningCompute && m?.cpu?.length ? m.cpu.map(normalizeCpu) : []
-            const cpuPct = cpuHist.length ? (cpuHist[cpuHist.length - 1] ?? 0) : 0
-            const memPct = isRunningCompute && m?.mem?.length ? Math.max(0, Math.min(100, Math.round(m.mem[m.mem.length - 1] ?? 0))) : 0
-            const rawMonthly = Number(r.monthlyEstimateCents ?? 0)
-            const monthlyCents = rawMonthly > 0
-              ? rawMonthly
-              : (r.kind === 'compute' ? estimateInstanceMonthlyCents(r.provider, r.instanceType, normalizedStatus) : 0)
-            return {
-              id: r.id,
-              externalId: r.externalId,
-              provider: r.provider,
-              accountLabel: r.accountLabel,
-              kind: r.kind,
-              name: r.name,
-              region: r.region,
-              city: r.location?.city || r.region,
-              lat: r.location?.lat ?? 39.04,
-              lon: r.location?.lon ?? -77.48,
-              status: normalizedStatus,
-              instanceType: r.instanceType,
-              vcpus: r.vcpus,
-              memoryGb: r.memoryMb ? Math.round(r.memoryMb / 1024) : undefined,
-              diskGb: r.diskGb,
-              ipv4: r.ipv4,
-              cpuPct,
-              memPct,
-              cpuHistory: cpuHist,
-              monthlyCents,
-              tags: r.tags || {},
-              sshCommand: buildLiveSshCommand(r),
-              consoleUrl: buildCloudConsoleUrl(r),
-            }
-          })
-
-          posture = (live.findings || []).map((f: any) => ({
-            id: f.id,
-            provider: f.provider,
-            resourceId: f.resourceId,
-            resourceName: f.resourceName,
-            severity: f.severity,
-            category: f.category,
-            title: f.title,
-            description: f.description,
-            remediation: f.remediation,
-            remediationCli: buildLiveRemediationCli(f),
-            monthlySavingsCents: f.category === 'cost' ? 1200 : undefined,
-          }))
-
-          const liveSpendRows: SpendServiceRow[] = (live.spend || []).map((s: any) => ({
-            provider: s.provider,
-            service: s.service,
-            mtdCents: Number(s.amountCents || 0),
-            projectedCents: Number(s.projectedMonthCents || s.amountCents || 0),
-          }))
-          // Reconcile billed spend with running resource monthly estimates so KPIs and table rows match cleanly
-          const dayOfMonth = Math.max(1, new Date().getUTCDate())
-          const daysInMonth = new Date(new Date().getUTCFullYear(), new Date().getUTCMonth() + 1, 0).getUTCDate()
-          for (const p of ['aws', 'gcp', 'hetzner'] as const) {
-            const pRes = resources.filter(r => r.provider === p)
-            if (pRes.length === 0)
-              continue
-            const billedProj = liveSpendRows.filter(s => s.provider === p).reduce((a, b) => a + b.projectedCents, 0)
-            const estTotal = pRes.reduce((acc, r) => acc + (r.monthlyCents || 0), 0)
-            if (billedProj === 0 && estTotal > 0) {
-              liveSpendRows.push({
-                provider: p,
-                service: p === 'gcp' ? 'Compute & Disks (Est.)' : p === 'aws' ? 'AWS Compute (Est.)' : 'Hetzner Cloud (Est.)',
-                mtdCents: Math.round((estTotal * dayOfMonth) / daysInMonth),
-                projectedCents: estTotal,
-              })
-            }
-            else if (p === 'aws' && estTotal > billedProj + 500) {
-              const delta = estTotal - billedProj
-              liveSpendRows.push({
-                provider: 'aws',
-                service: 'EC2 Running Compute (Est. Run Rate)',
-                mtdCents: 0,
-                projectedCents: delta,
-              })
-            }
-          }
-          spend = liveSpendRows
-
-          const nowIso = new Date().toISOString()
-          alerts = [
-            ...resources
-              .filter(r => r.status === 'degraded')
-              .map(r => ({
-                id: `live-deg-${r.externalId}`,
-                provider: r.provider,
-                resourceName: r.name,
-                severity: 'high' as const,
-                title: `Degraded ${r.kind} resource in ${r.region}`,
-                status: 'open' as const,
-                openedAt: nowIso,
-              })),
-            ...posture
-              .filter(f => f.severity === 'critical' || f.severity === 'high')
-              .slice(0, 8)
-              .map(f => ({
-                id: `live-pos-${f.id}`,
-                provider: f.provider,
-                resourceName: f.resourceName,
-                severity: f.severity === 'critical' ? 'critical' as const : 'high' as const,
-                title: f.title,
-                status: 'open' as const,
-                openedAt: nowIso,
-              })),
-          ]
-
-          const rawWarnings: string[] = Array.isArray(live.warnings) ? live.warnings.map(String) : []
-          const isBenignDisabledApi = (w: string) => /API has not been used in project|is disabled\. Enable it/i.test(w)
-          warnings = rawWarnings.filter((w: string) => !isBenignDisabledApi(w))
-          diagnosticWarnings = rawWarnings.filter(isBenignDisabledApi)
-          connectedProviders = (['aws', 'gcp', 'hetzner'] as const).filter(p => resources.some(r => r.provider === p))
-
-          // Detect stopped-but-still-billed Hetzner servers & large block volumes as proactive FinOps waste findings
-          for (const r of resources) {
-            if (r.provider === 'hetzner' && r.kind === 'compute' && r.status === 'stopped' && r.monthlyCents > 0) {
-              posture.push({
-                id: `cost-stopped-${r.externalId}`,
-                provider: 'hetzner',
-                resourceId: r.id,
-                resourceName: r.name,
-                severity: 'medium',
-                category: 'cost',
-                title: `Stopped Hetzner server still billing $${(r.monthlyCents / 100).toFixed(2)}/mo`,
-                description: `Hetzner bills 100% of ${r.instanceType || 'server'} cost while powered off. Snapshot and delete if no longer needed.`,
-                remediation: `Snapshot ${r.name} and delete it to save $${(r.monthlyCents / 100).toFixed(2)}/mo immediately.`,
-                remediationCli: `hcloud server create-image --type snapshot --description "archive-${r.name}" ${r.name} && hcloud server delete ${r.name}`,
-                monthlySavingsCents: r.monthlyCents,
-              })
-            }
-            else if (r.kind === 'volume' && (r.diskGb || 0) >= 200 && r.monthlyCents >= 1000) {
-              posture.push({
-                id: `cost-vol-${r.externalId}`,
-                provider: r.provider,
-                resourceId: r.id,
-                resourceName: r.name,
-                severity: 'low',
-                category: 'cost',
-                title: `Large ${r.diskGb} GB block volume costing $${(r.monthlyCents / 100).toFixed(2)}/mo`,
-                description: `Volume ${r.name} (${r.diskGb} GB) adds recurring block storage cost on top of included server NVMe.`,
-                remediation: `Prune old releases or move cold build artifacts to S3/R2 to shrink or retire ${r.name}.`,
-                remediationCli: r.provider === 'hetzner' ? `hcloud volume describe ${r.name}` : `aws ec2 describe-volumes --volume-ids ${r.externalId}`,
-                monthlySavingsCents: Math.round(r.monthlyCents * 0.5),
-              })
-            }
-          }
-
-          liveSnapshotCache.set(cacheKey, {
-            expiresAt: Date.now() + LIVE_CACHE_TTL_MS,
-            data: {
-              resources: [...resources],
-              spend: [...spend],
-              posture: [...posture],
-              alerts: [...alerts],
-              warnings: [...warnings],
-              diagnosticWarnings: [...diagnosticWarnings],
-              connectedProviders: [...connectedProviders],
-            },
-          })
-        }
-      }
-      catch {
-        // Keep resilient fallback
-      }
-      finally {
-        if (firstAwsProfile) {
-          if (prevAwsProfile === undefined)
-            delete process.env.AWS_PROFILE
-          else
-            process.env.AWS_PROFILE = prevAwsProfile
-        }
-      }
-    }
-  }
+  // The reading is shared, so what is added below goes into copies.
+  let resources = [...data.resources]
+  const spend = [...data.spend]
+  const posture = [...data.posture]
+  const alerts = [...data.alerts]
+  const { warnings, diagnosticWarnings, connectedProviders } = data
 
   // Always sort compute, databases, and serverless nodes above buckets and firewalls
   resources = sortResourcesComputeFirst(resources)
+
+  // A firewall is orphaned when its host is gone, so this has to see the whole
+  // fleet: after a filter the host may only be hidden.
+  const allOrphans = findOrphanedResources(resources, providersWithoutComputeListing(warnings))
 
   // Apply filters
   if (options.provider && options.provider !== 'all') {
@@ -1227,25 +1353,8 @@ export async function getFleetSnapshot(options: {
     )
   }
 
-  const dailySpend = source === 'live'
-    ? (() => {
-        const awsDaily = Number(((spend.filter(s => s.provider === 'aws').reduce((a, b) => a + b.projectedCents, 0) / 100) / 30).toFixed(2))
-        const gcpDaily = Number(((spend.filter(s => s.provider === 'gcp').reduce((a, b) => a + b.projectedCents, 0) / 100) / 30).toFixed(2))
-        const hzDaily = Number(((spend.filter(s => s.provider === 'hetzner').reduce((a, b) => a + b.projectedCents, 0) / 100) / 30).toFixed(2))
-        const out: Array<{ label: string, aws: number, gcp: number, hetzner: number }> = []
-        const now = Date.now()
-        for (let i = 9; i >= 0; i--) {
-          const dt = new Date(now - i * 86_400_000)
-          const factor = 0.94 + ((9 - i) % 4) * 0.03
-          out.push({
-            label: dt.toLocaleDateString('en-US', { month: 'short', day: '2-digit' }),
-            aws: Number((awsDaily * factor).toFixed(2)),
-            gcp: Number((gcpDaily * factor).toFixed(2)),
-            hetzner: Number((hzDaily * factor).toFixed(2)),
-          })
-        }
-        return out
-      })()
+  const dailySpend = source !== 'baseline'
+    ? listDailySpend(teamId)
     : [
         { label: 'Dec 07', aws: 13.1, gcp: 9.8, hetzner: 4.1 },
         { label: 'Dec 08', aws: 12.8, gcp: 10.2, hetzner: 4.1 },
@@ -1259,7 +1368,7 @@ export async function getFleetSnapshot(options: {
         { label: 'Dec 16', aws: 13.7, gcp: 11.1, hetzner: 4.3 },
       ]
 
-  const creditsCfg = getCloudCredits(teamId)
+  const creditsCfg = getCloudCredits(options.sample ? SAMPLE_TEAM : teamId)
   const emptyCredit = (mode: 'pool' | 'monthly', label: string): ProviderCreditSummary => ({
     mode,
     label,
@@ -1285,24 +1394,8 @@ export async function getFleetSnapshot(options: {
     const grossMtd = spend.filter(s => s.provider === p).reduce((sum, s) => sum + s.mtdCents, 0)
     const grossProj = spend.filter(s => s.provider === p).reduce((sum, s) => sum + s.projectedCents, 0)
     const cfg = creditsCfg[p]
-    const balanceCents = Math.round((cfg.balanceUsd || 0) * 100)
-    const elapsedDays = cfg.mode === 'pool' && cfg.asOfDate && Number.isFinite(Date.parse(cfg.asOfDate))
-      ? Math.max(0, (Date.now() - Date.parse(cfg.asOfDate)) / 86_400_000)
-      : 0
-    const burnedSinceAsOf = cfg.mode === 'pool' && elapsedDays > 0 && grossProj > 0
-      ? Math.round((grossProj / 30) * elapsedDays)
-      : 0
-    const estimatedRemainingCents = cfg.mode === 'pool' ? Math.max(0, balanceCents - burnedSinceAsOf) : 0
-    const monthlyAllowanceCents = Math.round((cfg.monthlyAllowanceUsd || 0) * 100)
-    const availableCents = cfg.mode === 'monthly' ? monthlyAllowanceCents : estimatedRemainingCents
-    const appliedMtdCents = Math.min(grossMtd, availableCents)
-    const appliedProjectedCents = Math.min(grossProj, availableCents)
-    const remainingAfterMonthCents = cfg.mode === 'pool' ? Math.max(0, estimatedRemainingCents - appliedProjectedCents) : 0
-    const unusedMonthlyCents = cfg.mode === 'monthly' ? Math.max(0, monthlyAllowanceCents - appliedProjectedCents) : 0
-    const runwayMonths = cfg.mode === 'pool' && estimatedRemainingCents > 0 && grossProj > 0
-      ? Number((estimatedRemainingCents / grossProj).toFixed(1))
-      : null
-    const lowRunway = runwayMonths !== null && runwayMonths < 2.0
+    const coverage = computeCreditCoverage(cfg, grossMtd, grossProj)
+    const { appliedMtdCents, appliedProjectedCents, runwayMonths, lowRunway } = coverage
 
     if (lowRunway && !alerts.some(a => a.id === `credit-runway-${p}`)) {
       alerts.push({
@@ -1327,16 +1420,8 @@ export async function getFleetSnapshot(options: {
       credit: {
         mode: cfg.mode,
         label: cfg.label,
-        balanceCents,
-        estimatedRemainingCents,
         asOfDate: cfg.asOfDate,
-        monthlyAllowanceCents,
-        appliedMtdCents,
-        appliedProjectedCents,
-        remainingAfterMonthCents,
-        unusedMonthlyCents,
-        runwayMonths,
-        lowRunway,
+        ...coverage,
       },
       avgCpu: computeNodes.length
         ? Math.round(computeNodes.reduce((sum, r) => sum + r.cpuPct, 0) / computeNodes.length)
@@ -1357,11 +1442,12 @@ export async function getFleetSnapshot(options: {
   const highCount = posture.filter(p => p.severity === 'high').length
   const postureScore = Math.max(0, 100 - criticalCount * 14 - highCount * 8 - posture.length * 2)
 
-  const orphanedResources = findOrphanedResources(resources)
+  const visibleIds = new Set(resources.map(r => r.id))
+  const orphanedResources = allOrphans.filter(o => visibleIds.has(o.id))
   const partialSnap: FleetSnapshot = {
     source,
     collectedAt: new Date().toISOString(),
-    connectedProviders: connectedProviders.length ? connectedProviders : ['aws', 'gcp', 'hetzner'],
+    connectedProviders,
     warnings,
     diagnosticWarnings,
     orphanedResources,
@@ -1484,6 +1570,42 @@ export function compareDatadogMonthlyBill(input: { hosts: number, containers: nu
   return { datadogMonthlyUsd, infrahqPlan, infrahqMonthlyUsd, annualSavingsUsd }
 }
 
+function findAccountFor(node: { provider: ProviderId, accountLabel?: string }, teamId: string): StoredAccountRecord | undefined {
+  const accounts = listStoredAccounts(teamId).filter(a => a.provider === node.provider)
+  // The label names the account. Without a match, a single account is the only candidate.
+  return accounts.find(a => a.label === node.accountLabel) || (accounts.length === 1 ? accounts[0] : undefined)
+}
+
+/** Finds the credential for a resource: the team's own account, or the host's login where that is allowed. */
+async function resolveActionAccess(node: { name: string, provider: ProviderId, accountLabel?: string, projectId?: string }, teamId: string): Promise<{ ok: true, access: ActionAccess } | { ok: false, status: number, error: string }> {
+  const account = findAccountFor(node, teamId)
+  if (account && hasStoredCredential(account)) {
+    const read = readCloudAccess(account)
+    if (!read.ok)
+      return { ok: false, status: 409, error: read.error }
+    if (read.access.kind !== 'gcloud-cli' && read.access.kind !== 'profile')
+      return { ok: true, access: read.access }
+  }
+  if (mayUseHostCredentials(teamId) && isLiveLocalEnabled()) {
+    if (node.provider === 'hetzner') {
+      const local = readLocalHetznerToken()
+      if (local)
+        return { ok: true, access: { provider: 'hetzner', kind: 'token', token: local.token } }
+    }
+    else if (node.provider === 'aws') {
+      const profile = node.accountLabel?.startsWith('aws-') ? node.accountLabel.slice(4) : readLocalAwsProfile()?.profile
+      if (profile)
+        return { ok: true, access: { provider: 'aws', kind: 'profile', profile } }
+    }
+    else {
+      const accessToken = await readLocalGcloudAccessToken()
+      if (accessToken)
+        return { ok: true, access: { provider: 'gcp', kind: 'token', accessToken, projectId: node.projectId } }
+    }
+  }
+  return { ok: false, status: 409, error: `No connected account can act on ${node.name}. Connect one under Cloud Accounts.` }
+}
+
 /**
  * RBAC and account-consent gated operator action executor.
  * Enforces `allowWriteActions` on mutating actions (snapshot/reboot/start/stop)
@@ -1514,62 +1636,43 @@ export async function executeGatedResourceAction(
   }
 
   if (action !== 'healthcheck') {
-    const accounts = listStoredAccounts(ctx.teamId)
-    const matchingAccount = accounts.find(a => a.label === node.accountLabel && a.provider === node.provider)
-      || accounts.find(a => a.provider === node.provider)
-    if (matchingAccount && !matchingAccount.allowWriteActions) {
+    const account = findAccountFor(node, ctx.teamId)
+    if (account && !account.allowWriteActions) {
       return {
         ok: false,
         status: 403,
-        error: `Account "${matchingAccount.label}" (${matchingAccount.provider}) is read-only. Enable opt-in write actions in Cloud Accounts before running "${action}".`,
+        error: `Account "${account.label}" (${account.provider}) is read-only. Enable opt-in write actions in Cloud Accounts before running "${action}".`,
       }
     }
   }
 
-  let status = action === 'healthcheck' ? (node.status === 'degraded' ? 'degraded' : 'healthy') : 'queued'
-  let liveExecuted = false
+  let status = node.status === 'degraded' ? 'degraded' : 'healthy'
   let detail: string | undefined
 
-  if (action !== 'healthcheck' && isLiveLocalEnabled() && node.provider === 'hetzner' && node.externalId) {
-    const hz = readLocalHetznerToken()
-    if (hz?.token) {
-      const base = 'https://api.hetzner.cloud/v1'
-      const headers = { 'Authorization': `Bearer ${hz.token}`, 'Content-Type': 'application/json' }
-      let res: Response | null = null
-      if (action === 'delete' && node.kind === 'firewall') {
-        res = await fetch(`${base}/firewalls/${encodeURIComponent(node.externalId)}`, { method: 'DELETE', headers })
-      }
-      else if (action === 'delete' && node.kind === 'compute') {
-        res = await fetch(`${base}/servers/${encodeURIComponent(node.externalId)}`, { method: 'DELETE', headers })
-      }
-      else if (action === 'reboot' && node.kind === 'compute') {
-        res = await fetch(`${base}/servers/${encodeURIComponent(node.externalId)}/actions/reboot`, { method: 'POST', headers })
-      }
-      else if (action === 'poweroff' && node.kind === 'compute') {
-        res = await fetch(`${base}/servers/${encodeURIComponent(node.externalId)}/actions/poweroff`, { method: 'POST', headers })
-      }
-      else if (action === 'poweron' && node.kind === 'compute') {
-        res = await fetch(`${base}/servers/${encodeURIComponent(node.externalId)}/actions/poweron`, { method: 'POST', headers })
-      }
-      else if (action === 'snapshot' && node.kind === 'compute') {
-        res = await fetch(`${base}/servers/${encodeURIComponent(node.externalId)}/actions/create_image`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ type: 'snapshot', description: `infrahq-${node.name}-${new Date().toISOString().slice(0, 10)}` }),
-        })
-      }
-      if (res) {
-        if (!res.ok) {
-          const errTxt = await res.text()
-          return { ok: false, status: res.status, error: `Hetzner API error (${res.status}): ${errTxt.slice(0, 200)}` }
-        }
-        liveExecuted = true
-        status = 'completed'
-        detail = `Executed live on Hetzner Cloud (${action} ${node.name})`
-        clearLiveFleetCache()
-      }
+  if (action !== 'healthcheck') {
+    if (snap.source === 'baseline')
+      return { ok: false, status: 409, error: `${node.name} is part of the sample fleet. Connect a cloud account to run "${action}" on your own resources.` }
+    const access = await resolveActionAccess(node, ctx.teamId)
+    if (!access.ok)
+      return access
+    const result = await runCloudAction(access.access, node, action)
+    if (!result.ok) {
+      recordAuditLog({
+        teamId: ctx.teamId,
+        actor: ctx.actorEmail,
+        role: ctx.role,
+        action: `resource.${action}.failed`,
+        targetType: 'resource',
+        targetId: node.id,
+        metadata: { provider: node.provider, region: node.region, error: result.error },
+      })
+      return result
     }
+    status = 'accepted'
+    detail = result.detail
+    clearLiveFleetCache()
   }
+  const liveExecuted = action !== 'healthcheck'
 
   const receipt = {
     id: `act-${Date.now().toString(36)}`,
@@ -1603,9 +1706,9 @@ export async function executeGatedResourceAction(
 export async function executeGatedPostureRemediation(
   findingId: string,
   ctx: AuthContext,
-  opts: { execute?: boolean } = {},
+  opts: { execute?: boolean, expectedCommand?: string } = {},
 ): Promise<
-  | { ok: true, dryRun: boolean, findingId: string, command: string, output: string }
+  | { ok: true, dryRun: boolean, executable: boolean, findingId: string, command: string, output: string }
   | { ok: false, status: number, error: string }
 > {
   const snap = await getFleetSnapshot({ teamId: ctx.teamId })
@@ -1613,40 +1716,52 @@ export async function executeGatedPostureRemediation(
   if (!finding)
     return { ok: false, status: 404, error: `Posture finding not found: ${findingId}` }
 
-  const cli = finding.remediationCli || finding.remediation
+  const resource = snap.resources.find(r => r.id === finding.resourceId)
+  const accountLabel = resource?.accountLabel || finding.resourceId.split(':')[1]
+  const plan = planRemediation({ ...finding, ...remediationContext({ ...finding, accountLabel }, snap.resources) })
+  const command = plan?.command || finding.remediationCli || finding.remediation
+
   if (!opts.execute) {
-    return { ok: true, dryRun: true, findingId: finding.id, command: cli, output: 'Dry-run preview. Pass execute: true to apply live remediation.' }
+    return {
+      ok: true,
+      dryRun: true,
+      executable: Boolean(plan) && snap.source !== 'baseline',
+      findingId: finding.id,
+      command,
+      output: plan ? 'Nothing was changed. Confirm to run this command.' : 'InfraHQ cannot fix this one by itself. Run the command, then mark the finding fixed.',
+    }
   }
 
-  let output = 'Remediation recorded.'
-  if (isLiveLocalEnabled() && finding.provider === 'gcp' && /3389|rdp/i.test(`${finding.title} ${finding.resourceName}`)) {
-    const project = readLocalGcloudDefaultProject() || 'statushq-probes'
-    const rule = finding.resourceName.replace(/[^a-z0-9-]/gi, '')
-    const proc = Bun.spawnSync(['gcloud', 'compute', 'firewall-rules', 'delete', rule, '--project', project, '--quiet'], { stdout: 'pipe', stderr: 'pipe', timeout: 15_000 })
-    if (proc.exitCode !== 0)
-      return { ok: false, status: 502, error: proc.stderr.toString().trim() || 'gcloud firewall delete failed' }
-    output = proc.stdout.toString().trim() || `Deleted GCP firewall rule ${rule} in ${project}`
-    clearLiveFleetCache()
-  }
-  else if (isLiveLocalEnabled() && finding.provider === 'hetzner' && /firewall/i.test(finding.title)) {
-    const res = await executeGatedResourceAction(finding.resourceId, 'delete', ctx, { confirmName: finding.resourceName })
-    if (!res.ok)
-      return res
-    output = res.receipt.detail || `Deleted Hetzner resource ${finding.resourceName}`
-  }
+  if (snap.source === 'baseline')
+    return { ok: false, status: 409, error: 'This finding is part of the sample fleet, so there is nothing to change.' }
+  if (!plan)
+    return { ok: false, status: 501, error: `InfraHQ cannot fix this one by itself. Nothing was changed. Run: ${command}` }
+  // The person agreed to a command. If the fleet has moved on since, ask again.
+  if (opts.expectedCommand !== undefined && opts.expectedCommand !== plan.command)
+    return { ok: false, status: 409, error: 'The fix for this finding has changed. Review it again.' }
 
+  const target = { name: finding.resourceName, provider: finding.provider, accountLabel, projectId: resource?.projectId }
+  const account = findAccountFor(target, ctx.teamId)
+  if (account && !account.allowWriteActions)
+    return { ok: false, status: 403, error: `Account "${account.label}" (${account.provider}) is read-only. Enable opt-in write actions in Cloud Accounts first.` }
+  const access = await resolveActionAccess(target, ctx.teamId)
+  if (!access.ok)
+    return access
+  const result = await plan.run(access.access)
   recordAuditLog({
     teamId: ctx.teamId,
     actor: ctx.actorEmail,
     role: ctx.role,
-    action: 'posture.remediate',
+    action: result.ok ? 'posture.remediate' : 'posture.remediate.failed',
     targetType: 'posture',
     targetId: finding.id,
-    metadata: { provider: finding.provider, resourceName: finding.resourceName, command: cli, output },
+    metadata: { provider: finding.provider, resourceName: finding.resourceName, command, output: result.ok ? result.detail : result.error },
   })
-  return { ok: true, dryRun: false, findingId: finding.id, command: cli, output }
+  if (!result.ok)
+    return result
+  clearLiveFleetCache()
+  return { ok: true, dryRun: false, executable: true, findingId: finding.id, command, output: result.detail }
 }
-
 
 /**
  * Builds an interactive multi-cloud service topology graph linking
@@ -1735,15 +1850,33 @@ export function computeUnitEconomics(snapshot: FleetSnapshot, monthlyRequests = 
 }
 
 /**
+ * Providers whose servers could not be listed in full, read from the
+ * collectors' warnings. Their firewalls must not be offered for deletion.
+ */
+export function providersWithoutComputeListing(warnings: string[]): Set<ProviderId> {
+  const incomplete = new Set<ProviderId>()
+  for (const warning of warnings) {
+    if (/^aws\b/i.test(warning) && /ec2|collector|timed out|credential/i.test(warning))
+      incomplete.add('aws')
+    else if (/^(?:gcp|google)\b/i.test(warning) && /compute|collector|timed out|credential|token/i.test(warning))
+      incomplete.add('gcp')
+    else if (/^hetzner\b/i.test(warning))
+      incomplete.add('hetzner')
+  }
+  return incomplete
+}
+
+/**
  * Detects orphaned cloud hygiene items (unattached firewalls whose host was deleted,
  * unattached block volumes, or stopped Hetzner servers still incurring monthly fees).
  */
-export function findOrphanedResources(resources: FleetResource[]): OrphanedResourceItem[] {
+export function findOrphanedResources(resources: FleetResource[], incompleteProviders: ReadonlySet<ProviderId> = new Set()): OrphanedResourceItem[] {
   const items: OrphanedResourceItem[] = []
   const computeNames = new Set(resources.filter(r => r.kind === 'compute').map(r => r.name.toLowerCase()))
 
   for (const r of resources) {
-    if (r.kind === 'firewall' && r.name.endsWith('-fw')) {
+    // Without the provider's server list, a missing host proves nothing.
+    if (r.kind === 'firewall' && r.name.endsWith('-fw') && !incompleteProviders.has(r.provider)) {
       const expectedHost = r.name.slice(0, -3).toLowerCase()
       if (expectedHost && !computeNames.has(expectedHost)) {
         items.push({
