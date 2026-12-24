@@ -1,0 +1,4 @@
+<script server>
+// Takes the place of the framework's page at this address.
+definePageMeta({ middleware: ['sign-in-page'] })
+</script>

@@ -50,5 +50,6 @@ export default defineMiddleware({
   'csrf': 'Csrf',
   'compress': 'Compress',
   'workspace': 'Workspace' as never,
+  'sign-in-page': 'SignInPage' as never,
   'platform-security': 'PlatformSecurityMiddleware' as never,
 })
