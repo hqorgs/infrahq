@@ -94,3 +94,19 @@ Metrics stay as long as the plan says (a year when self-hosting). Webhook delive
 2. Commit, then push the tag `v` followed by that version.
 
 `release.yml` tests the commit, then publishes the image, the Helm chart, the command line files and the editor extension. `desktop-release.yml` adds the Mac app.
+
+The Mac app is signed and notarized with keys kept encrypted in `.env.production`. GitHub opens them with the `DOTENV_PRIVATE_KEY_PRODUCTION` secret of its `production` environment, which has the value in `.env.keys`. Without them the workflow stops, and publishes nothing. No deploy sends them to a server (`deployOnlyEnv` in `config/cloud.ts`).
+
+| Setting | What it is |
+| --- | --- |
+| `APPLE_APPLICATION_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` | The Developer ID certificate as a base64 `.p12`, and its password |
+| `APP_STORE_CONNECT_API_KEY_ID`, `APP_STORE_CONNECT_API_ISSUER_ID`, `APP_STORE_CONNECT_API_KEY` | The App Store Connect key that notarizes. A GitHub secret is used for any that is missing |
+| `PANTRY_TOKEN` | Publishes to Pantry. A GitHub secret is used when it is missing |
+
+To replace one, pipe it in, so that it stays out of your shell's history:
+
+```bash
+base64 -i developer-id.p12 | tr -d '\n' | ./buddy env:set APPLE_APPLICATION_CERTIFICATE --stdin --file .env.production
+```
+
+To try the workflow, start it by hand. It builds, signs, notarizes and checks the app, and publishes only when you tick `publish`.
