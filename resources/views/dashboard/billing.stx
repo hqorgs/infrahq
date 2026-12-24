@@ -84,7 +84,7 @@ onMount(() => {
       plans.set(seed.plans || [])
       if (seed.billing?.subscription?.currency)
         currency.set(seed.billing.subscription.currency)
-      const outcome = searchParams.get?.('checkout') ?? searchParams.checkout
+      const outcome = searchParams.get('checkout')
       if (outcome === 'done')
         notice.set('Payment received. The new plan shows here as soon as Stripe confirms it.')
       return

@@ -2,7 +2,9 @@
 
 <script server>
 import { getLocalCloudDiscoveryStatus } from '../../../app/Services/InfraInventoryService'
+import { getOidcTrust } from '../../../app/Services/OidcTrustService'
 import { pageWorkspace } from '../../../app/Support/page-context'
+import { listProjects } from '../../../app/Support/state-store'
 
 definePageMeta({ middleware: ['workspace'] })
 
@@ -10,7 +12,16 @@ const { teamId } = pageWorkspace()
 const pageTitle = 'Settings'
 const navActive = '/dashboard/settings'
 const initialLocalStatus = getLocalCloudDiscoveryStatus(teamId)
-const settingsSeedJson = JSON.stringify(initialLocalStatus).replace(/</g, '\\u003c')
+const projectSettings = listProjects(teamId).map(project => ({
+  id: project.id,
+  slug: project.slug,
+  name: project.name,
+  repoUrl: project.repoUrl,
+  ciTrusted: getOidcTrust(project.id, teamId)?.enabled ?? false,
+  branches: getOidcTrust(project.id, teamId)?.branches ?? [],
+  statusPublic: Boolean(project.statusPage),
+}))
+const settingsSeedJson = JSON.stringify({ ...initialLocalStatus, projects: projectSettings }).replace(/</g, '\\u003c')
 </script>
 
 <script client>
@@ -20,30 +31,124 @@ const selectedGcpProjects = state<string[]>([])
 const loading = state(true)
 const saving = state(false)
 const copiedSnippet = state('')
-const activeTab = state<'clouds' | 'cli' | 'transfer'>('clouds')
+const activeTab = state<'clouds' | 'projects' | 'security' | 'cli' | 'transfer'>('clouds')
 const importProvider = state<'forge' | 'vapor' | 'cloud' | 'vercel'>('forge')
 const importToken = state('')
 const importDryRun = state(true)
 const importOut = state('')
 const exportPreview = state('')
 const credHealth = state<any[]>([])
+const searchParams = useSearchParams()
+
+// Projects: what others may do or see without signing in.
+const projects = state<Array<{ id: string, slug: string, name: string, repoUrl: string, ciTrusted: boolean, branches: string[], statusPublic: boolean }>>([])
+const workflow = state('')
+
+async function setCiTrust(project: { id: string, name: string }, enabled: boolean) {
+  const res = await apiAction(`/api/projects/${encodeURIComponent(project.id)}/ci-trust`, { method: 'PUT', body: { enabled } })
+  if (res.ok) {
+    projects.set(projects().map(p => p.id === project.id ? { ...p, ciTrusted: res.body.trust.enabled, branches: res.body.trust.branches } : p))
+    showToast(enabled ? `CI can now deploy ${project.name}` : `CI can no longer deploy ${project.name}`)
+  }
+  else {
+    projects.set([...projects()])
+    showToast(res.error, 'error')
+  }
+}
+
+async function setStatusPage(project: { id: string, name: string }, enabled: boolean) {
+  const res = await apiAction(`/api/projects/${encodeURIComponent(project.id)}/status-page`, { method: 'PUT', body: { enabled } })
+  if (res.ok) {
+    projects.set(projects().map(p => p.id === project.id ? { ...p, statusPublic: enabled } : p))
+    showToast(enabled ? `The status page of ${project.name} is public` : `The status page of ${project.name} is private`)
+  }
+  else {
+    projects.set([...projects()])
+    showToast(res.error, 'error')
+  }
+}
+
+async function showWorkflow(project: { slug: string, repoUrl: string, branches: string[] }) {
+  const query = new URLSearchParams({ ci: project.repoUrl.includes('gitlab.com') ? 'gitlab' : 'github', project: project.slug, branch: project.branches[0] || 'main' })
+  const res = await fetch(`/api/export/workflow?${query}`)
+  if (res.ok)
+    workflow.set(await res.text())
+  else
+    showToast('Could not write a workflow for this project.', 'error')
+}
+
+// Sign-in and security: yours alone, whichever workspace is open.
+const me = state<{ mfaEnabled: boolean, passkeys: Array<{ id: string, label: string, createdAt: string }> } | null>(null)
+const securityError = state('')
+const securityBusy = state(false)
+const proof = state('')
+const totpSetup = state<{ secret: string, otpauthUrl: string } | null>(null)
+const totpCode = state('')
+const recoveryCodes = state<string[]>([])
+const passkeyLabel = state('')
+
+async function loadMe() {
+  const res = await apiAction('/api/auth/me', { method: 'GET' })
+  if (res.ok && res.body.authenticated)
+    me.set({ mfaEnabled: res.body.mfaEnabled, passkeys: res.body.passkeys || [] })
+  else
+    securityError.set(res.error || 'Sign in to change how you sign in.')
+}
+
+/** Runs one change at a time and shows what went wrong next to the form. */
+async function secure(change: () => Promise<{ ok: boolean, error: string, body: any }>, done: (body: any) => void) {
+  if (securityBusy())
+    return
+  securityBusy.set(true)
+  securityError.set('')
+  const res = await change()
+  securityBusy.set(false)
+  if (!res.ok) {
+    securityError.set(res.error)
+    return
+  }
+  proof.set('')
+  done(res.body)
+  await loadMe()
+}
+
+const startTotp = () => secure(() => apiAction('/api/auth/totp/setup', { body: { password: proof() } }), (body) => {
+  totpSetup.set({ secret: body.secret, otpauthUrl: body.otpauthUrl })
+  recoveryCodes.set([])
+})
+const confirmTotp = () => secure(() => apiAction('/api/auth/totp/confirm', { body: { code: totpCode().trim() } }), (body) => {
+  totpSetup.set(null)
+  totpCode.set('')
+  recoveryCodes.set(body.recoveryCodes || [])
+  showToast('Two-factor authentication is on')
+})
+const disableTotp = () => secure(() => apiAction('/api/auth/totp/disable', { body: { code: proof().trim() } }), () => {
+  recoveryCodes.set([])
+  showToast('Two-factor authentication is off')
+})
+const createPasskey = () => secure(() => addPasskey(passkeyLabel().trim() || 'Passkey', me()?.mfaEnabled ? { code: proof().trim() } : { password: proof() }), () => {
+  passkeyLabel.set('')
+  showToast('Passkey added')
+})
+const deletePasskey = async (id: string, label: string) => {
+  if (await stxConfirm(`Remove the passkey "${label}"? You can no longer sign in with it.`))
+    await secure(() => apiAction(`/api/auth/passkeys/${encodeURIComponent(id)}`, { method: 'DELETE' }), () => showToast('Passkey removed'))
+}
 
 async function runProviderImport() {
-  const res = await apiFetch('/api/import/provider', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ provider: importProvider(), apiToken: importToken() || undefined, dryRun: importDryRun() }),
-  })
-  const body = await res.json()
-  importOut.set(JSON.stringify(body, null, 2))
-  fireToast(body.ok ? `Imported ${body.importedProjects || 0} project(s) & ${body.importedServers || 0} server(s)` : 'Import returned warning')
+  const { ok, body, error } = await apiAction('/api/import/provider', { body: { provider: importProvider(), apiToken: importToken() || undefined, dryRun: importDryRun() } })
+  importOut.set(ok ? JSON.stringify(body, null, 2) : error)
+  if (ok)
+    showToast(importDryRun() ? 'Read the account. Nothing was imported.' : `Imported ${body.importedProjects || 0} projects and ${body.importedServers || 0} servers`)
+  else
+    showToast(error, 'error')
 }
 
 async function previewExport(url: string, label: string) {
   const res = await fetch(url)
   if (res.ok) {
     exportPreview.set(await res.text())
-    fireToast(`Loaded ${label}`)
+    showToast(`Loaded ${label}`)
   }
 }
 
@@ -55,18 +160,11 @@ async function checkLocalCredHealth() {
   }
 }
 
-function fireToast(text: string) {
-  try {
-    (globalThis as any).window?.dispatchEvent?.(new CustomEvent('ihq:toast', { detail: { text } }))
-  }
-  catch {}
-}
-
 async function copyCliSnippet(id: string, text: string) {
   try {
     await navigator.clipboard.writeText(text)
     copiedSnippet.set(id)
-    fireToast('Copied CLI setup snippet')
+    showToast('Copied CLI setup snippet')
     setTimeout(() => {
       if (copiedSnippet() === id)
         copiedSnippet.set('')
@@ -108,17 +206,8 @@ function toggleGcpProject(id: string) {
 async function saveCloudSelection() {
   saving.set(true)
   try {
-    const res = await apiFetch('/api/clouds/local-selection', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        awsProfiles: selectedAwsProfiles(),
-        gcpProjects: selectedGcpProjects(),
-      }),
-    })
-    if (res.ok) {
-      fireToast('Saved local cloud selection and refreshed fleet cache')
-    }
+    const res = await apiAction('/api/clouds/local-selection', { body: { awsProfiles: selectedAwsProfiles(), gcpProjects: selectedGcpProjects() } })
+    showToast(res.ok ? 'Saved which clouds to show' : res.error, res.ok ? 'success' : 'error')
   }
   finally {
     saving.set(false)
@@ -126,11 +215,16 @@ async function saveCloudSelection() {
 }
 
 onMount(() => {
+  const tab = searchParams.get('tab')
+  if (tab === 'security' || tab === 'projects' || tab === 'cli' || tab === 'transfer')
+    activeTab.set(tab)
+  void loadMe()
   try {
     const raw = (globalThis as any).document?.getElementById?.('ihq-settings-seed')?.getAttribute?.('data-seed')
     if (raw) {
       const data = JSON.parse(raw)
       localStatus.set(data)
+      projects.set(data?.projects || [])
       selectedAwsProfiles.set(data?.selected?.awsProfiles || [])
       selectedGcpProjects.set(data?.selected?.gcpProjects || [])
       loading.set(false)
@@ -148,6 +242,8 @@ onMount(() => {
   <div class="flex flex-wrap gap-3 items-center justify-between">
     <div role="tablist" aria-label="Settings views" class="inline-flex flex-wrap gap-1 p-1 bg-surface/90 border border-line rounded-control select-none">
       <button type="button" role="tab" :aria-selected="activeTab() === 'clouds' ? 'true' : 'false'" @click="activeTab.set('clouds')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'clouds' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">Clouds &amp; Workspace</button>
+      <button type="button" role="tab" :aria-selected="activeTab() === 'projects' ? 'true' : 'false'" @click="activeTab.set('projects')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'projects' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">Projects</button>
+      <button type="button" role="tab" :aria-selected="activeTab() === 'security' ? 'true' : 'false'" @click="activeTab.set('security')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'security' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">Sign-in &amp; Security</button>
       <button type="button" role="tab" :aria-selected="activeTab() === 'cli' ? 'true' : 'false'" @click="activeTab.set('cli')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'cli' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">CLI &amp; SDKs</button>
       <button type="button" role="tab" :aria-selected="activeTab() === 'transfer' ? 'true' : 'false'" @click="activeTab.set('transfer')" class="px-3 py-1.5 font-medium text-xs rounded-[7px] ihq-btn" :class="activeTab() === 'transfer' ? 'bg-panel text-fg-strong shadow-xs border border-line/80' : 'text-fg-muted hover:text-fg-strong border border-transparent'">Import &amp; Export</button>
     </div>
@@ -155,7 +251,7 @@ onMount(() => {
       <a href="/download" class="inline-flex gap-1.5 items-center px-3 py-1.5 font-medium text-fg-strong text-xs bg-panel hover:bg-surface border border-line rounded-control">
         <i class="h-3.5 w-3.5 i-hugeicons-apple"></i> Native Apps
       </a>
-      <button type="button" @click="saveCloudSelection()" :disabled="saving()" class="px-3.5 py-1.5 min-w-[104px] font-semibold text-accent-ink text-center text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control" :text="saving() ? 'Saving...' : 'Apply & Sync'">Apply &amp; Sync</button>
+      <button :show="activeTab() === 'clouds'" type="button" @click="saveCloudSelection()" :disabled="saving()" class="px-3.5 py-1.5 min-w-[104px] font-semibold text-accent-ink text-center text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control" :text="saving() ? 'Saving...' : 'Apply & Sync'">Apply &amp; Sync</button>
     </div>
   </div>
 
@@ -228,6 +324,87 @@ onMount(() => {
   </div>
 
   <!-- Streamlined Drop-In CLI & SDK Compatibility Hub (Cloud + Vapor + Forge + Pantry) -->
+  <!-- What others may do with a project without signing in -->
+  <section :show="activeTab() === 'projects'" class="flex flex-col gap-3 ihq-tab-panel">
+    <p :show="projects().length === 0" class="p-4 text-fg-muted text-sm bg-panel border border-line rounded-panel">There are no projects yet. <a href="/dashboard/deployments" class="text-accent hover:underline">Add one</a></p>
+    <template :for="project in projects()" :key="project.id">
+      <article class="flex flex-wrap gap-4 items-center justify-between p-4 bg-panel border border-line rounded-panel">
+        <div class="min-w-0">
+          <h2 class="font-semibold text-fg-strong text-sm" :text="project.name"></h2>
+          <p class="font-mono text-fg-muted text-xs truncate" :text="project.repoUrl"></p>
+        </div>
+        <div class="flex flex-wrap gap-5 items-center">
+          <label class="flex gap-2 items-center text-fg-strong text-xs">
+            <input type="checkbox" :checked="project.ciTrusted" @change="setCiTrust(project, $event.target.checked)" />
+            <span :text="project.ciTrusted ? `CI may deploy from ${project.branches.join(', ')}` : 'Let its CI deploy without a stored key'"></span>
+          </label>
+          <label class="flex gap-2 items-center text-fg-strong text-xs">
+            <input type="checkbox" :checked="project.statusPublic" @change="setStatusPage(project, $event.target.checked)" />
+            <span>Public status page</span>
+          </label>
+          <button type="button" @click="showWorkflow(project)" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control disabled:opacity-60">Show CI Workflow</button>
+        </div>
+      </article>
+    </template>
+    <pre :show="workflow() !== ''" class="overflow-x-auto p-3 max-h-96 font-mono text-[11px] text-fg-strong bg-surface border border-line rounded-control" :text="workflow()"></pre>
+  </section>
+
+  <!-- How you sign in -->
+  <section :show="activeTab() === 'security'" class="flex flex-col gap-4 max-w-2xl ihq-tab-panel">
+    <p :show="securityError() !== ''" role="alert" class="px-3 py-2 text-danger text-xs bg-danger/10 border border-danger/30 rounded-control" :text="securityError()"></p>
+
+    <div :show="me() !== null && totpSetup() === null" class="p-4 bg-panel border border-line rounded-panel">
+      <label for="security-proof" class="block mb-1 font-medium text-fg-strong text-xs" :text="me()?.mfaEnabled ? 'Code from your authenticator app' : 'Your password'">Your password</label>
+      <input id="security-proof" :type="me()?.mfaEnabled ? 'text' : 'password'" :autocomplete="me()?.mfaEnabled ? 'one-time-code' : 'current-password'" :value="proof()" @input="proof.set($event.target.value)" class="px-3 py-2 w-full max-w-sm text-fg-strong text-sm bg-surface border border-line rounded-control" />
+      <p class="mt-1 text-fg-muted text-xs">Needed for the changes below, so nobody else can make them on your open browser.</p>
+    </div>
+
+    <div class="p-4 bg-panel border border-line rounded-panel">
+      <h2 class="font-semibold text-fg-strong text-sm">Two-factor authentication</h2>
+      <p class="mt-1 text-fg-muted text-xs" :text="me()?.mfaEnabled ? 'On. Signing in with your password also takes a code from your phone.' : 'Off. Turn it on to need a code from your phone as well as your password.'"></p>
+      <div class="mt-3">
+        <button :show="me() !== null && !me()?.mfaEnabled && totpSetup() === null" type="button" @click="startTotp()" :disabled="securityBusy() || !proof()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control disabled:opacity-60">Turn On</button>
+        <button :show="me()?.mfaEnabled" type="button" @click="disableTotp()" :disabled="securityBusy() || !proof()" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control disabled:opacity-60">Turn Off</button>
+      </div>
+      <form :show="totpSetup() !== null" class="flex flex-col gap-3 mt-3" @submit.prevent="confirmTotp()">
+        <p class="text-fg-strong text-xs">Add this key to your authenticator app, or <a :href="totpSetup()?.otpauthUrl || '#'" class="text-accent hover:underline">open the app on this device</a>.</p>
+        <code class="px-3 py-2 font-mono text-fg-strong text-sm break-all bg-surface border border-line rounded-control select-all" :text="totpSetup()?.secret || ''"></code>
+        <div>
+          <label for="totp-code" class="block mb-1 font-medium text-fg-strong text-xs">Code the app shows</label>
+          <input id="totp-code" type="text" inputmode="numeric" autocomplete="one-time-code" :value="totpCode()" @input="totpCode.set($event.target.value)" class="px-3 py-2 w-full max-w-sm text-fg-strong text-sm bg-surface border border-line rounded-control" />
+        </div>
+        <div class="flex gap-2">
+          <button type="submit" :disabled="securityBusy() || !totpCode().trim()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control disabled:opacity-60">Confirm</button>
+          <button type="button" @click="totpSetup.set(null)" class="px-3 py-1.5 font-medium text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control disabled:opacity-60">Cancel</button>
+        </div>
+      </form>
+      <div :show="recoveryCodes().length > 0" class="mt-3 p-3 bg-surface border border-line rounded-control">
+        <p class="font-medium text-fg-strong text-xs">Save these recovery codes now. Each signs you in once if you lose your phone, and they are not shown again.</p>
+        <pre class="mt-2 font-mono text-fg-strong text-xs select-all" :text="recoveryCodes().join('\n')"></pre>
+      </div>
+    </div>
+
+    <div class="p-4 bg-panel border border-line rounded-panel">
+      <h2 class="font-semibold text-fg-strong text-sm">Passkeys</h2>
+      <p class="mt-1 text-fg-muted text-xs">Sign in with your fingerprint, face or a security key instead of a password.</p>
+      <ul class="flex flex-col gap-1.5 mt-3">
+        <template :for="key in me()?.passkeys || []" :key="key.id">
+          <li class="flex gap-3 items-center justify-between px-3 py-2 bg-surface border border-line rounded-control">
+            <span class="text-fg-strong text-xs" :text="`${key.label}, added ${key.createdAt.slice(0, 10)}`"></span>
+            <button type="button" @click="deletePasskey(key.id, key.label)" class="text-danger text-xs hover:underline">Remove</button>
+          </li>
+        </template>
+      </ul>
+      <form class="flex flex-wrap gap-2 items-end mt-3" @submit.prevent="createPasskey()">
+        <div class="flex-1 max-w-sm">
+          <label for="passkey-label" class="block mb-1 font-medium text-fg-strong text-xs">Name for a new passkey</label>
+          <input id="passkey-label" type="text" placeholder="MacBook" :value="passkeyLabel()" @input="passkeyLabel.set($event.target.value)" class="px-3 py-2 w-full max-w-sm text-fg-strong text-sm bg-surface border border-line rounded-control" />
+        </div>
+        <button type="submit" :disabled="securityBusy() || !proof()" class="px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid hover:bg-accent-solid-hover rounded-control disabled:opacity-60">Add Passkey</button>
+      </form>
+    </div>
+  </section>
+
   <section :show="activeTab() === 'cli'" class="p-4 bg-panel border border-line rounded-panel ihq-tab-panel">
     <div class="flex flex-wrap gap-2 items-center justify-between mb-3">
       <div>
@@ -293,19 +470,19 @@ pantry start php-fpm postgres redis</pre>
     <div class="flex flex-col gap-3 p-4 bg-panel border border-line rounded-panel">
       <div class="flex items-center justify-between">
         <div>
-          <h2 class="font-semibold text-fg-strong text-sm">1-Click Competitor Importer</h2>
+          <h2 class="font-semibold text-fg-strong text-sm">Import from another provider</h2>
           <p class="text-fg-muted text-xs">Import servers, apps, and environments from Forge, Vapor, Cloud, or Vercel.</p>
         </div>
         <button type="button" @click="checkLocalCredHealth()" class="px-2.5 py-1 font-mono text-[11px] text-fg-strong bg-surface border border-line rounded-control">Check Local Auth</button>
       </div>
       <div class="flex flex-wrap gap-2 items-center">
-        <select :value="importProvider()" @change="importProvider.set($event.target.value)" class="px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">
+        <select aria-label="Provider to import from" :value="importProvider()" @change="importProvider.set($event.target.value)" class="px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control">
           <option value="forge">Laravel Forge</option>
           <option value="vapor">Laravel Vapor</option>
           <option value="cloud">Laravel Cloud</option>
           <option value="vercel">Vercel</option>
         </select>
-        <input type="password" placeholder="Optional API token (blank = dry-run)" :value="importToken()" @input="importToken.set($event.target.value)" class="flex-1 px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control" />
+        <input type="password" aria-label="API token of that provider" autocomplete="off" placeholder="API token" :value="importToken()" @input="importToken.set($event.target.value)" class="flex-1 px-2.5 py-1.5 text-fg-strong text-xs bg-surface border border-line rounded-control" />
         <label class="inline-flex gap-1.5 items-center text-fg-muted text-xs">
           <input type="checkbox" :checked="importDryRun()" @change="importDryRun.set($event.target.checked)" />
           Dry-run
@@ -323,12 +500,10 @@ pantry start php-fpm postgres redis</pre>
     <div class="flex flex-col gap-3 p-4 bg-panel border border-line rounded-panel">
       <div>
         <h2 class="font-semibold text-fg-strong text-sm">Infrastructure-as-Code, CI/CD &amp; Self-Host Export</h2>
-        <p class="text-fg-muted text-xs">Export live Terraform/OpenTofu HCL, keyless OIDC workflows, or Pantry self-host installer.</p>
+        <p class="text-fg-muted text-xs">Terraform for what this workspace runs, or the installer for hosting InfraHQ yourself. CI workflows are under Projects.</p>
       </div>
       <div class="flex flex-wrap gap-1.5">
         <button type="button" @click="previewExport('/api/export/terraform', 'Terraform HCL')" class="px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface hover:bg-accent-soft border border-line rounded-control">Terraform HCL</button>
-        <button type="button" @click="previewExport('/api/export/workflow?ci=github&mode=vapor', 'GitHub OIDC (Vapor)')" class="px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface hover:bg-accent-soft border border-line rounded-control">GitHub Actions OIDC</button>
-        <button type="button" @click="previewExport('/api/export/workflow?ci=gitlab', 'GitLab CI OIDC')" class="px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface hover:bg-accent-soft border border-line rounded-control">GitLab CI OIDC</button>
         <button type="button" @click="previewExport('/install.sh', 'Self-Host install.sh')" class="px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface hover:bg-accent-soft border border-line rounded-control">install.sh</button>
         <a href="/docs/api" class="px-2.5 py-1.5 font-mono text-accent text-xs bg-accent-soft/60 rounded-control">API Playground</a>
       </div>
