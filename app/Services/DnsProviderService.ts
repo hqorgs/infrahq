@@ -6,7 +6,8 @@
  *   - Live TLS certificate expiry socket probe
  */
 import * as tls from 'node:tls'
-import type { FetchLike } from '../Support/crypto'
+import type { DnsLookupFn, FetchLike } from '../Support/crypto'
+import { resolveAndValidateSafeUrl } from '../Support/crypto'
 import { signAwsSigV4Request } from './CloudRuntimeEngineService'
 
 export interface DnsRecordUpsertInput {
@@ -183,15 +184,18 @@ export interface TlsProbeResult {
  * Nothing is sent over the connection, and the result says whether the chain
  * was trusted, so an untrusted certificate is never reported as healthy.
  */
-export async function probeTlsCertificateExpiry(domain: string, port = 443, timeoutMs = 5000): Promise<TlsProbeResult> {
-  const cleanDomain = domain.trim().replace(/^https?:\/\//, '').split('/')[0] || ''
-  if (!cleanDomain || cleanDomain.includes('localhost') || cleanDomain.endsWith('.local')) {
-    return { ok: false, domain: cleanDomain, expiringSoon: false, error: 'Non-public domain skipped' }
-  }
+export async function probeTlsCertificateExpiry(domain: string, port = 443, timeoutMs = 5000, lookupFn?: DnsLookupFn): Promise<TlsProbeResult> {
+  const cleanDomain = domain.trim().toLowerCase().replace(/^https?:\/\//, '').split(/[/:?#]/)[0] || ''
+  // Connect only to the address that was checked, or this would tell anyone who
+  // may view the workspace what answers on the private network.
+  const check = await resolveAndValidateSafeUrl(`https://${cleanDomain}/`, lookupFn)
+  if (!check.ok)
+    return { ok: false, domain: cleanDomain, expiringSoon: false, error: check.error }
+  const host = check.resolvedIps?.[0] ?? cleanDomain
 
   return await new Promise<TlsProbeResult>((resolve) => {
     // security-ignore code/insecure-tls a probe that reads the certificate and sends nothing; trust is reported, not assumed
-    const socket = tls.connect({ host: cleanDomain, port, servername: cleanDomain, rejectUnauthorized: false })
+    const socket = tls.connect({ host, port, servername: cleanDomain, rejectUnauthorized: false })
     let settled = false
     const done = (result: TlsProbeResult) => {
       if (settled)
@@ -232,6 +236,8 @@ export async function probeTlsCertificateExpiry(domain: string, port = 443, time
   })
 }
 
+export const MAX_AUDITED_DOMAINS = 50
+
 /**
  * Batch ACME TLS certificate expiry monitor across domains (#903).
  */
@@ -244,10 +250,11 @@ export async function auditDomainCertificatesExpiry(
   expiringSoon: TlsProbeResult[]
   results: TlsProbeResult[]
 }> {
+  const wanted = [...new Set(domains.map(d => d.trim()).filter(Boolean))].slice(0, MAX_AUDITED_DOMAINS)
   const results: TlsProbeResult[] = []
-  for (const domain of domains) {
-    results.push(await probeFn(domain))
-  }
+  // A few at a time, so that one slow host does not hold up the others.
+  for (let i = 0; i < wanted.length; i += 5)
+    results.push(...await Promise.all(wanted.slice(i, i + 5).map(domain => probeFn(domain))))
   const expiringSoon = results.filter(r => r.expiringSoon || !r.ok)
   return {
     checked: results.length,
