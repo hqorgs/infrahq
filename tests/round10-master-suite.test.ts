@@ -56,7 +56,7 @@ import {
   generateGitLabCiOidcPipeline,
   generateSelfHostInstallScript,
 } from '../app/Services/DevWorkflowExportService'
-import { auditDomainCertificatesExpiry, upsertDnsRecord } from '../app/Services/DnsProviderService'
+import { auditDomainCertificatesExpiry } from '../app/Services/DnsProviderService'
 import {
   buildExternalSecretsSyncPlan,
   configureEnterpriseSso,
@@ -283,21 +283,6 @@ describe('Round 10 Pillar 1: Compat HTTP Contracts, Transactional Store, Vapor, 
 
 describe('Round 10 Pillars 2-6: Cloud Execution, Pantry Polyglot, Security, FinOps, HQ AI Ops & Craft Native', () => {
   it('supports Route53 XML SigV4, GCP DNS, S3 presign, Hetzner infra, atomic 3x healthcheck auto-rollback, canary gate & SSH cast (#893-#903, #977)', async () => {
-    const r53Dry = await upsertDnsRecord({ provider: 'route53', zoneId: 'Z123', type: 'A', name: 'api.example.com', content: '1.2.3.4' })
-    expect(r53Dry.ok).toBe(true)
-
-    const gcpLive = await upsertDnsRecord({
-      provider: 'gcp-dns',
-      zoneId: 'main-zone',
-      type: 'CNAME',
-      name: 'www.example.com',
-      content: 'edge.infrahq.app.',
-      apiToken: 'gcp-tok',
-      gcpProjectId: 'my-proj',
-    }, async () => new Response(JSON.stringify({ id: 'chg-99' }), { status: 200 }))
-    expect(gcpLive.ok).toBe(true)
-    expect(gcpLive.mode).toBe('live')
-
     // One failed check out of three is enough to turn a release away.
     let call = 0
     const failedGate = await checkReleaseHealth({ healthUrl: 'https://app.example.com/up', fetchImpl: async () => new Response('', { status: ++call === 2 ? 502 : 200 }) })

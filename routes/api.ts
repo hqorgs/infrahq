@@ -2217,6 +2217,7 @@ route.post('/mcp', async (request: any) => {
       const res = await provisionSingleHqService({
         service: String(args.service || 'bughq') as HqServiceSlug,
         projectSlug: String(args.projectSlug || 'infrahq'),
+        orgToken: args.orgToken ? String(args.orgToken) : undefined,
         domain: args.domain ? String(args.domain) : undefined,
       }, writeGate.ctx)
       return response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] } })

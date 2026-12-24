@@ -26,7 +26,7 @@ export async function runHqSetupSelf(orgToken?: string) {
     },
   )
   const matrix = getSelfObservabilityMatrix('team-default')
-  return { ok: res.ok, summary: res.summary, matrix }
+  return { ok: res.ok, error: res.error, summary: res.summary, matrix }
 }
 
 export default defineCommand({
@@ -35,6 +35,8 @@ export default defineCommand({
   async handle() {
     const out = await runHqSetupSelf()
     log.info(JSON.stringify(out, null, 2))
+    if (!out.ok)
+      process.exitCode = 1
   },
 })
 

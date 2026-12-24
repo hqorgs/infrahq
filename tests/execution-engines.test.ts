@@ -25,7 +25,7 @@ import {
   testEdgeRuleMatch,
   triggerDeployment,
 } from '../app/Services/DeploymentEngineService'
-import { checkDnsPropagation, upsertDnsRecord } from '../app/Services/DnsProviderService'
+import { addCloudflareRecord, checkDnsPropagation } from '../app/Services/DnsProviderService'
 import { provisionServer } from '../app/Services/ForgeServerService'
 import { buildStickyPrPreviewBody, createGitHubAppJwt, upsertStickyPrComment } from '../app/Services/GitHubAppService'
 import {
@@ -122,10 +122,24 @@ describe('Round 2 Real PaaS Execution Engines', () => {
   })
 
   it('upserts Cloudflare DNS records and verifies DoH propagation (#212)', async () => {
-    const cfMock = async () => new Response(JSON.stringify({ success: true, result: { id: 'cf-rec-1' } }), { status: 200 })
-    const res = await upsertDnsRecord({ provider: 'cloudflare', zoneId: 'z1', type: 'CNAME', name: 'app.example.com', content: 'infrahq.app', apiToken: 'cf_tok' }, cfMock)
-    expect(res.ok).toBe(true)
-    expect(res.recordId).toBe('cf-rec-1')
+    const zone = [{ id: 'spf', content: '"v=spf1 -all"' }]
+    const posted: string[] = []
+    const cloudflare = async (_url: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === 'POST')
+        posted.push(String(init.body))
+      return Response.json({ success: true, result: init?.method === 'POST' ? { id: 'cf-rec-1' } : zone })
+    }
+    const add = (type: 'CNAME' | 'TXT', content: string) => addCloudflareRecord({ zoneId: 'z1', type, name: 'app.example.com', content, apiToken: 'cf_tok' }, cloudflare)
+    // A second SPF record breaks mail, so the first stays; one that is there already is not added twice.
+    expect(await add('TXT', 'v=spf1 include:other ~all')).toMatchObject({ ok: false })
+    expect(await add('TXT', 'v=spf1 -all')).toEqual({ ok: true, recordId: 'spf' })
+    expect(posted).toEqual([])
+    expect(await add('CNAME', 'other.app')).toMatchObject({ ok: false })
+    expect(await add('TXT', 'site-verification=1')).toMatchObject({ ok: true })
+    posted.length = 0
+    zone.length = 0
+    expect(await add('CNAME', 'infrahq.app')).toEqual({ ok: true, recordId: 'cf-rec-1' })
+    expect(posted).toHaveLength(1)
 
     const dohMock = async () => new Response(JSON.stringify({ Answer: [{ data: '49.13.84.210' }] }), { status: 200 })
     const prop = await checkDnsPropagation('infrahq.org', 'A', dohMock)

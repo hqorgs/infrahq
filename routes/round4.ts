@@ -141,7 +141,11 @@ route.post('/api/hq/provision', async (request: any) => {
     domain: b.domain ? String(b.domain) : undefined,
     url: b.url ? String(b.url) : undefined,
     orgToken: b.orgToken ? String(b.orgToken) : undefined,
+    cloudflareZoneId: b.cloudflareZoneId ? String(b.cloudflareZoneId) : undefined,
+    cloudflareToken: b.cloudflareToken ? String(b.cloudflareToken) : undefined,
   }, auth.ctx)
+  if (!data.ok)
+    return jsonRes({ ok: false, error: data.error, data }, 422)
   void trackOwnUsageEvent('hq_addon.enabled', { service }, { teamId: auth.ctx.teamId })
   return jsonRes({ ok: true, data })
 }).skipCsrf()
@@ -157,9 +161,12 @@ route.post('/api/hq/provision-stack', async (request: any) => {
     domain: b.domain ? String(b.domain) : undefined,
     services: Array.isArray(b.services) ? b.services : undefined,
     orgToken: b.orgToken ? String(b.orgToken) : undefined,
+    cloudflareZoneId: b.cloudflareZoneId ? String(b.cloudflareZoneId) : undefined,
+    cloudflareToken: b.cloudflareToken ? String(b.cloudflareToken) : undefined,
   }, auth.ctx)
-  void trackOwnUsageEvent('hq_stack.provisioned', { count: out.summary.provisioned }, { teamId: auth.ctx.teamId })
-  return jsonRes(out)
+  if (out.summary.provisioned)
+    void trackOwnUsageEvent('hq_stack.provisioned', { count: out.summary.provisioned }, { teamId: auth.ctx.teamId })
+  return jsonRes(out, out.ok ? 200 : 422)
 }).skipCsrf()
 
 route.post('/api/hq/verify-all', async (request: any) => {
@@ -179,8 +186,11 @@ route.post('/api/hq/rotate', async (request: any) => {
     projectId: b.projectId ? String(b.projectId) : undefined,
     projectSlug: String(b.projectSlug || 'infrahq'),
     domain: b.domain ? String(b.domain) : undefined,
+    orgToken: b.orgToken ? String(b.orgToken) : undefined,
+    cloudflareZoneId: b.cloudflareZoneId ? String(b.cloudflareZoneId) : undefined,
+    cloudflareToken: b.cloudflareToken ? String(b.cloudflareToken) : undefined,
   }, auth.ctx)
-  return jsonRes({ ok: true, data })
+  return data.ok ? jsonRes({ ok: true, data }) : jsonRes({ ok: false, error: data.error, data }, 422)
 }).skipCsrf()
 
 route.post('/api/hq/teardown', (request: any) => {

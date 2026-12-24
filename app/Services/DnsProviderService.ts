@@ -1,143 +1,52 @@
 /**
  * Real DNS Automation & TLS Expiry Probe Engine:
- *   - Cloudflare API v4 record upsert
- *   - Hetzner DNS API record upsert
+ *   - Adding records to a Cloudflare zone
  *   - DNS-over-HTTPS propagation verification
  *   - Live TLS certificate expiry socket probe
  */
 import * as tls from 'node:tls'
 import type { DnsLookupFn, FetchLike } from '../Support/crypto'
 import { resolveAndValidateSafeUrl } from '../Support/crypto'
-import { signAwsSigV4Request } from './CloudRuntimeEngineService'
 
-export interface DnsRecordUpsertInput {
-  provider: 'cloudflare' | 'hetzner' | 'route53' | 'gcp-dns'
+export interface DnsRecordInput {
   zoneId: string
+  apiToken: string
   type: 'A' | 'AAAA' | 'CNAME' | 'TXT' | 'MX'
   name: string
   content: string
   ttl?: number
-  proxied?: boolean
-  apiToken?: string
-  awsAccessKeyId?: string
-  awsSecretAccessKey?: string
-  gcpProjectId?: string
 }
 
-export async function upsertDnsRecord(
-  input: DnsRecordUpsertInput,
-  fetchImpl: FetchLike = fetch,
-): Promise<{ ok: boolean, mode: 'live' | 'dry-run', recordId?: string, error?: string }> {
-  if (input.provider === 'route53') {
-    const accessKeyId = input.awsAccessKeyId || process.env.AWS_ACCESS_KEY_ID || ''
-    const secretAccessKey = input.awsSecretAccessKey || process.env.AWS_SECRET_ACCESS_KEY || ''
-    if (!accessKeyId || !secretAccessKey) {
-      return { ok: true, mode: 'dry-run', recordId: `route53-changeset-${Date.now().toString(36)}` }
-    }
-    const cleanZone = input.zoneId.replace(/^\/hostedzone\//, '')
-    const url = `https://route53.amazonaws.com/2013-04-01/hostedzone/${encodeURIComponent(cleanZone)}/rrset/`
-    const fqdn = input.name.endsWith('.') ? input.name : `${input.name}.`
-    const val = input.type === 'TXT' && !input.content.startsWith('"') ? `"${input.content}"` : input.content
-    const xmlBody = `<?xml version="1.0" encoding="UTF-8"?><ChangeResourceRecordSetsRequest xmlns="https://route53.amazonaws.com/doc/2013-04-01/"><ChangeBatch><Changes><Change><Action>UPSERT</Action><ResourceRecordSet><Name>${fqdn}</Name><Type>${input.type}</Type><TTL>${input.ttl ?? 300}</TTL><ResourceRecords><ResourceRecord><Value>${val}</Value></ResourceRecord></ResourceRecords></ResourceRecordSet></Change></Changes></ChangeBatch></ChangeResourceRecordSetsRequest>`
-    const sigHeaders = signAwsSigV4Request({
-      method: 'POST',
-      url,
-      region: 'us-east-1',
-      service: 'route53',
-      accessKeyId,
-      secretAccessKey,
-      body: xmlBody,
-    })
-    const res = await fetchImpl(url, {
-      method: 'POST',
-      headers: { ...sigHeaders, 'content-type': 'application/xml' },
-      body: xmlBody,
-    })
-    const text = await res.text()
-    if (!res.ok)
-      return { ok: false, mode: 'live', error: `Route53 HTTP ${res.status}: ${text.slice(0, 160)}` }
-    const changeId = text.match(/<Id>([^<]+)<\/Id>/)?.[1] || `route53-${Date.now().toString(36)}`
-    return { ok: true, mode: 'live', recordId: changeId }
+/**
+ * Adds a record to a Cloudflare zone, unless it is there already.
+ *
+ * One of the same name and kind that says something else is left alone: a second
+ * SPF record breaks mail, and the first may be in use.
+ */
+export async function addCloudflareRecord(input: DnsRecordInput, fetchImpl: FetchLike = fetch): Promise<{ ok: true, recordId: string } | { ok: false, error: string }> {
+  type Answer = { success?: boolean, result?: any, errors?: Array<{ message: string }> } | null
+  const records = `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(input.zoneId)}/dns_records`
+  const headers = { 'authorization': `Bearer ${input.apiToken}`, 'content-type': 'application/json' }
+  const ask = async (url: string, init: RequestInit): Promise<{ ok: true, result: any } | { ok: false, error: string }> => {
+    const res = await fetchImpl(url, { ...init, headers, signal: AbortSignal.timeout(10_000) }).catch(() => null)
+    const data = await res?.json().catch(() => null) as Answer
+    return res?.ok && data?.success ? { ok: true, result: data.result } : { ok: false, error: `Cloudflare: ${data?.errors?.[0]?.message ?? (res ? `HTTP ${res.status}` : 'no answer')}` }
   }
 
-  if (input.provider === 'gcp-dns') {
-    const gcpToken = input.apiToken || process.env.GCP_ACCESS_TOKEN || ''
-    const project = input.gcpProjectId || process.env.GCP_PROJECT || ''
-    if (!gcpToken || !project) {
-      return { ok: true, mode: 'dry-run', recordId: `gcp-dns-${Date.now().toString(36)}` }
-    }
-    const fqdn = input.name.endsWith('.') ? input.name : `${input.name}.`
-    const url = `https://dns.googleapis.com/dns/v1/projects/${encodeURIComponent(project)}/managedZones/${encodeURIComponent(input.zoneId)}/changes`
-    const res = await fetchImpl(url, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${gcpToken}`, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        additions: [{ name: fqdn, type: input.type, ttl: input.ttl ?? 300, rrdatas: [input.content] }],
-      }),
-    })
-    const json = await res.json().catch(() => ({})) as any
-    if (!res.ok)
-      return { ok: false, mode: 'live', error: json?.error?.message || `Google Cloud DNS HTTP ${res.status}` }
-    return { ok: true, mode: 'live', recordId: String(json.id || `gcp-dns-${Date.now().toString(36)}`) }
-  }
-
-  const token = input.apiToken
-    || (input.provider === 'cloudflare' ? process.env.CLOUDFLARE_API_TOKEN : process.env.HETZNER_DNS_TOKEN)
-    || ''
-
-  if (!token) {
-    return {
-      ok: true,
-      mode: 'dry-run',
-      recordId: `dry-${input.provider}-${input.type.toLowerCase()}-${Date.now().toString(36)}`,
-    }
-  }
-
-  if (input.provider === 'cloudflare') {
-    const res = await fetchImpl(`https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(input.zoneId)}/dns_records`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${token}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        type: input.type,
-        name: input.name,
-        content: input.content,
-        ttl: input.ttl ?? 300,
-        proxied: input.proxied ?? false,
-      }),
-    })
-    const data = await res.json() as { success?: boolean, result?: { id?: string }, errors?: Array<{ message: string }> }
-    if (!res.ok || !data.success) {
-      return { ok: false, mode: 'live', error: data.errors?.[0]?.message || `Cloudflare DNS error (HTTP ${res.status})` }
-    }
-    return { ok: true, mode: 'live', recordId: data.result?.id }
-  }
-
-  if (input.provider === 'hetzner') {
-    const res = await fetchImpl('https://dns.hetzner.com/api/v1/records', {
-      method: 'POST',
-      headers: {
-        'auth-api-token': token,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        zone_id: input.zoneId,
-        type: input.type,
-        name: input.name,
-        value: input.content,
-        ttl: input.ttl ?? 300,
-      }),
-    })
-    const data = await res.json() as { record?: { id?: string }, error?: { message?: string } }
-    if (!res.ok) {
-      return { ok: false, mode: 'live', error: data.error?.message || `Hetzner DNS error (HTTP ${res.status})` }
-    }
-    return { ok: true, mode: 'live', recordId: data.record?.id }
-  }
-
-  return { ok: true, mode: 'dry-run', recordId: `route53-changeset-${Date.now().toString(36)}` }
+  const found = await ask(`${records}?${new URLSearchParams({ type: input.type, name: input.name })}`, { method: 'GET' })
+  if (!found.ok)
+    return found
+  const says = (content: string) => content.replace(/^"|"$/g, '')
+  const existing = found.result as Array<{ id: string, content: string }>
+  const same = existing.find(r => says(r.content) === input.content)
+  if (same)
+    return { ok: true, recordId: same.id }
+  // Any number of TXT records may share a name, except the ones that open with a version (SPF, DMARC, DKIM).
+  const version = input.type === 'TXT' ? input.content.match(/^v=\w+/)?.[0] : ''
+  if (version !== undefined && existing.some(r => says(r.content).startsWith(version)))
+    return { ok: false, error: `${input.name} already has another ${input.type} record.` }
+  const created = await ask(records, { method: 'POST', body: JSON.stringify({ type: input.type, name: input.name, content: input.content, ttl: input.ttl ?? 300, proxied: false }) })
+  return created.ok ? { ok: true, recordId: String(created.result.id) } : created
 }
 
 /**

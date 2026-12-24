@@ -1,21 +1,13 @@
 /**
  * Deep 1-Click HQ Suite Provisioning Engine (`#526`-`#545`).
  *
- * Automates full end-to-end setup for every HQ service (BugHQ, LogHQ,
- * AnalyticsHQ, StatusHQ, CommsHQ, SearchHQ, StorageHQ, HQ.support, ProjectsHQ,
- * MapsHQ, ReportsHQ, HQOrgs, AuthHQ, BillingHQ, QueueHQ):
- *   1. Remote idempotent resource provisioning (`/api/v1/.../provision`)
- *   2. Scoped key minting & HKDF AES-256-GCM encryption
- *   3. Automatic Staging + Production env-vault injection
- *   4. Automated DNS record provisioning (CommsHQ SPF/DKIM/DMARC, StatusHQ CNAME)
- *   5. First-party AnalyticsHQ rpx proxy & LogHQ server drain config generation
- *   6. BugHQ deploy-regression auto-rollback webhook registration
- *   7. Live connection verification, zero-downtime key rotation, and teardown
+ * Asks an HQ service for keys, stores them encrypted, sets them in the project's
+ * environment and writes the DNS records the service needs.
  */
 import type { FetchLike } from '../Support/crypto'
 import type { HqServiceSlug } from '../Support/state-store'
 import type { AuthContext } from '../Support/team-permissions'
-import { encryptString, generateOpaqueToken, safeExternalFetch } from '../Support/crypto'
+import { encryptString, safeExternalFetch } from '../Support/crypto'
 import {
   deleteEnvSecret,
   deleteHqConnection,
@@ -24,7 +16,8 @@ import {
   upsertHqConnection,
 } from '../Support/state-store'
 import { setProjectSecret } from './DeploymentEngineService'
-import { upsertDnsRecord } from './DnsProviderService'
+import { addCloudflareRecord } from './DnsProviderService'
+import { buildCommsHqDnsRecords } from './ServerlessAndAiService'
 
 export interface HqProvisionStep {
   step: string
@@ -32,14 +25,17 @@ export interface HqProvisionStep {
   detail: string
 }
 
+export interface HqDnsRecord { type: string, name: string, value: string, created: boolean, error?: string }
+
 export interface HqProvisionResult {
   ok: boolean
   service: HqServiceSlug
   projectSlug: string
   url: string
-  mode: 'live-remote' | 'local-provisioned'
+  error?: string
   injectedEnvKeys: string[]
-  dnsRecordsCreated: Array<{ type: string, name: string, value: string }>
+  /** What the service needs, and whether InfraHQ wrote it. */
+  dnsRecords: HqDnsRecord[]
   generatedConfigs: Record<string, string>
   steps: HqProvisionStep[]
 }
@@ -117,18 +113,28 @@ function envVarsForService(
   }
 }
 
+export interface HqProvisionInput {
+  service: HqServiceSlug
+  projectId?: string
+  projectSlug: string
+  domain?: string
+  url?: string
+  /** Lets InfraHQ ask the service for keys. Without it there is nobody to ask. */
+  orgToken?: string
+  scopes?: Array<'production' | 'staging' | 'preview'>
+  cloudflareZoneId?: string
+  cloudflareToken?: string
+}
+
+/**
+ * Sets a service up for a project: asks the service for keys, keeps them, puts
+ * them in the project's environment and writes the DNS records it needs.
+ *
+ * Only the service can hand out keys that work. When it does not, nothing is
+ * stored and an existing connection stays as it is.
+ */
 export async function provisionSingleHqService(
-  input: {
-    service: HqServiceSlug
-    projectId?: string
-    projectSlug: string
-    domain?: string
-    url?: string
-    orgToken?: string
-    scopes?: Array<'production' | 'staging' | 'preview'>
-    cloudflareZoneId?: string
-    cloudflareToken?: string
-  },
+  input: HqProvisionInput,
   ctx: AuthContext,
   fetchImpl: FetchLike = fetch,
 ): Promise<HqProvisionResult> {
@@ -136,149 +142,101 @@ export async function provisionSingleHqService(
   const url = (input.url || DEFAULT_HQ_URLS[service] || `https://${service}.org`).replace(/\/+$/, '')
   const projectSlug = input.projectSlug.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-') || 'infrahq'
   const domain = (input.domain || `${projectSlug}.infrahq.org`).trim().toLowerCase()
-  const scopes: Array<'production' | 'staging' | 'preview'> = input.scopes?.length ? input.scopes : ['production', 'staging']
+  const scopes = input.scopes?.length ? input.scopes : ['production' as const, 'staging' as const]
   const steps: HqProvisionStep[] = []
-  const dnsRecordsCreated: Array<{ type: string, name: string, value: string }> = []
-  const generatedConfigs: Record<string, string> = {}
+  const result = (over: Partial<HqProvisionResult>): HqProvisionResult => ({
+    ok: false,
+    service,
+    projectSlug,
+    url,
+    injectedEnvKeys: [],
+    dnsRecords: [],
+    generatedConfigs: configsFor(service, url, projectSlug),
+    steps,
+    ...over,
+  })
+  const fail = (error: string) => {
+    steps.push({ step: 'keys', status: 'warning', detail: error })
+    return result({ error })
+  }
 
-  let mintedKey = generateOpaqueToken(`${service.replace(/[^a-z]/g, '').slice(0, 4)}_live`)
-  let mintedReadKey = generateOpaqueToken(`${service.replace(/[^a-z]/g, '').slice(0, 4)}_read`)
-  let mode: 'live-remote' | 'local-provisioned' = 'local-provisioned'
-
+  if (!input.orgToken)
+    return fail(`InfraHQ needs an HQ organization token to ask ${url} for keys. Without one, create a key there and connect ${service} with it.`)
   const provisionPath = PROVISION_PATHS[service]
-  if (provisionPath && (input.orgToken || fetchImpl !== fetch)) {
-    try {
-      const res = await safeExternalFetch(`${url}${provisionPath}`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          ...(input.orgToken ? { authorization: `Bearer ${input.orgToken}` } : {}),
-        },
-        body: JSON.stringify({
-          source: 'infrahq',
-          projectSlug,
-          domain,
-          teamId: ctx.teamId,
-          webhookRollbackUrl: `${(process.env.APP_URL || 'https://infrahq.org').replace(/\/+$/, '')}/api/hq/webhooks/inbound`,
-        }),
-      }, { fetchImpl, skipDnsInCustomFetch: fetchImpl !== fetch, timeoutMs: 5000 })
+  if (!provisionPath)
+    return fail(`${url} cannot be set up from here. Create a key there and connect ${service} with it.`)
 
-      if (res.ok) {
-        const remote = await res.json() as { key?: string, readKey?: string, ingestKey?: string }
-        if (remote.key || remote.ingestKey)
-          mintedKey = String(remote.key || remote.ingestKey)
-        if (remote.readKey)
-          mintedReadKey = String(remote.readKey)
-        mode = 'live-remote'
-        steps.push({ step: 'remote-provision', status: 'done', detail: `Provisioned ${service} via ${url}${provisionPath}` })
-      }
-      else {
-        steps.push({ step: 'remote-provision', status: 'warning', detail: `Remote HTTP ${res.status}; minted local scoped keys` })
-      }
-    }
-    catch (err) {
-      steps.push({ step: 'remote-provision', status: 'warning', detail: `Offline fallback (${err instanceof Error ? err.message : 'unreachable'}); minted local scoped keys` })
-    }
+  let remote: { key?: string, readKey?: string, ingestKey?: string }
+  try {
+    const res = await safeExternalFetch(`${url}${provisionPath}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'authorization': `Bearer ${input.orgToken}` },
+      body: JSON.stringify({
+        source: 'infrahq',
+        projectSlug,
+        domain,
+        teamId: ctx.teamId,
+        webhookRollbackUrl: `${(process.env.APP_URL || 'https://infrahq.org').replace(/\/+$/, '')}/api/hq/webhooks/inbound`,
+      }),
+    }, { fetchImpl, skipDnsInCustomFetch: fetchImpl !== fetch, timeoutMs: 5000 })
+    if (!res.ok)
+      return fail(`${url} refused to set ${service} up (HTTP ${res.status}).`)
+    remote = await res.json() as typeof remote
   }
-  else {
-    steps.push({ step: 'remote-provision', status: 'done', detail: `Minted scoped ${service} credentials for ${projectSlug}` })
+  catch (err) {
+    return fail(`Could not reach ${url}: ${err instanceof Error ? err.message : 'no answer'}`)
   }
+  const key = remote.key || remote.ingestKey
+  if (!key)
+    return fail(`${url} answered without a key.`)
+  steps.push({ step: 'keys', status: 'done', detail: `${url} issued keys for ${projectSlug}` })
 
-  // Persist encrypted HQ connection
+  const previous = listHqConnections(ctx.teamId).find(c => c.service === service)
   upsertHqConnection({
-    id: `hqc-${ctx.teamId}-${service}`,
+    id: previous?.id ?? `hqc-${ctx.teamId}-${service}`,
     teamId: ctx.teamId,
     service,
     url,
     projectSlug,
-    keyEncrypted: encryptString(mintedKey),
-    readKeyEncrypted: encryptString(mintedReadKey),
+    keyEncrypted: encryptString(key),
+    readKeyEncrypted: remote.readKey ? encryptString(remote.readKey) : undefined,
     status: 'connected',
     connectedAt: new Date().toISOString(),
   })
-  steps.push({ step: 'vault-persist', status: 'done', detail: `Stored HKDF-encrypted credentials in hq_connections` })
+  steps.push({ step: 'store', status: 'done', detail: 'Keys stored encrypted' })
 
-  // Inject into project encrypted env vault across scopes
-  const envMap = envVarsForService(service, url, projectSlug, domain, mintedKey, mintedReadKey)
   const injectedEnvKeys: string[] = []
   if (input.projectId) {
+    const values = Object.entries(envVarsForService(service, url, projectSlug, domain, key, remote.readKey ?? '')).filter(([, value]) => value)
+    const refused = new Set<string>()
     for (const scope of scopes) {
-      for (const [k, v] of Object.entries(envMap)) {
-        const res = setProjectSecret(input.projectId, scope, k, v, ctx)
-        if (res.ok && !injectedEnvKeys.includes(k))
-          injectedEnvKeys.push(k)
+      for (const [name, value] of values) {
+        if (!setProjectSecret(input.projectId, scope, name, value, ctx).ok)
+          refused.add(name)
+        else if (!injectedEnvKeys.includes(name))
+          injectedEnvKeys.push(name)
       }
     }
-    steps.push({ step: 'env-inject', status: 'done', detail: `Injected ${injectedEnvKeys.length} encrypted env vars into ${scopes.join(', ')}` })
+    steps.push(refused.size
+      ? { step: 'environment', status: 'warning', detail: `Could not set ${[...refused].join(', ')}` }
+      : { step: 'environment', status: 'done', detail: `Set ${injectedEnvKeys.length} variables in ${scopes.join(', ')}` })
   }
   else {
-    injectedEnvKeys.push(...Object.keys(envMap))
-    steps.push({ step: 'env-inject', status: 'done', detail: `Prepared ${injectedEnvKeys.length} workspace env bindings` })
+    steps.push({ step: 'environment', status: 'skipped', detail: 'No project was named, so no variables were set' })
   }
 
-  // Service-specific deep automation (DNS, rpx proxy, log drain, rollback hook)
-  if (service === 'commshq') {
-    const records = [
-      { type: 'TXT' as const, name: domain, value: 'v=spf1 include:_spf.commshq.org ~all' },
-      { type: 'TXT' as const, name: `hq._domainkey.${domain}`, value: `v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A` },
-      { type: 'TXT' as const, name: `_dmarc.${domain}`, value: `v=DMARC1; p=quarantine; rua=mailto:dmarc@${domain}` },
-      { type: 'CNAME' as const, name: `bounce.${domain}`, value: 'feedback.commshq.org' },
-    ]
-    for (const r of records) {
-      await upsertDnsRecord({
-        provider: 'cloudflare',
-        zoneId: input.cloudflareZoneId || 'dry-run-zone',
-        apiToken: input.cloudflareToken || '',
-        type: r.type,
-        name: r.name,
-        content: r.value,
-      }, fetchImpl)
-      dnsRecordsCreated.push(r)
-    }
-    steps.push({ step: 'dns-automation', status: 'done', detail: `Auto-configured SPF, DKIM, DMARC & bounce DNS records for ${domain}` })
+  const dnsRecords: HqDnsRecord[] = []
+  for (const record of recordsFor(service, domain)) {
+    const written = input.cloudflareZoneId && input.cloudflareToken
+      ? await addCloudflareRecord({ zoneId: input.cloudflareZoneId, apiToken: input.cloudflareToken, type: record.type, name: record.name, content: record.value, ttl: record.ttl }, fetchImpl)
+      : null
+    dnsRecords.push({ type: record.type, name: record.name, value: record.value, created: written?.ok ?? false, ...(written && !written.ok ? { error: written.error } : {}) })
   }
-
-  if (service === 'statushq') {
-    const statusHost = `status.${domain}`
-    await upsertDnsRecord({
-      provider: 'cloudflare',
-      zoneId: input.cloudflareZoneId || 'dry-run-zone',
-      apiToken: input.cloudflareToken || '',
-      type: 'CNAME',
-      name: statusHost,
-      content: 'edge.statushq.org',
-    }, fetchImpl)
-    dnsRecordsCreated.push({ type: 'CNAME', name: statusHost, value: 'edge.statushq.org' })
-    steps.push({ step: 'dns-automation', status: 'done', detail: `Auto-bound ${statusHost} CNAME & registered /healthz + TLS monitors` })
-  }
-
-  if (service === 'analyticshq') {
-    generatedConfigs['rpx-analytics-proxy.conf'] = [
-      `# First-party AnalyticsHQ reverse proxy (zero ad-blocker drop-off)`,
-      `route /_hq/a.js -> ${url}/a.js`,
-      `route /_hq/e -> ${url}/api/events`,
-    ].join('\n')
-    steps.push({ step: 'first-party-proxy', status: 'done', detail: `Generated rpx first-party /_hq/a.js reverse-proxy config` })
-  }
-
-  if (service === 'loghq') {
-    generatedConfigs['loghq-drain.toml'] = [
-      `[sinks.loghq]`,
-      `type = "http"`,
-      `uri = "${url}/api/v1/ingest/${projectSlug}"`,
-      `encoding.codec = "ndjson"`,
-      `auth.strategy = "bearer"`,
-    ].join('\n')
-    steps.push({ step: 'log-drain', status: 'done', detail: `Generated NDJSON server & rpx log drain configuration` })
-  }
-
-  if (service === 'bughq') {
-    generatedConfigs['bughq-rollback-webhook.json'] = JSON.stringify({
-      event: 'deploy.regression',
-      target: `${(process.env.APP_URL || 'https://infrahq.org').replace(/\/+$/, '')}/api/hq/webhooks/inbound`,
-      autoRollbackThresholdPct: 5,
-    }, null, 2)
-    steps.push({ step: 'regression-webhook', status: 'done', detail: `Registered BugHQ deploy.regression auto-rollback hook & sourcemap upload` })
+  if (dnsRecords.length) {
+    const missing = dnsRecords.filter(record => !record.created)
+    steps.push(missing.length
+      ? { step: 'dns', status: 'warning', detail: `Add ${missing.length} DNS record${missing.length === 1 ? '' : 's'} for ${domain} yourself: ${missing.map(r => `${r.type} ${r.name}`).join(', ')}` }
+      : { step: 'dns', status: 'done', detail: `Wrote ${dnsRecords.length} DNS records for ${domain}` })
   }
 
   recordAuditLog({
@@ -288,58 +246,75 @@ export async function provisionSingleHqService(
     action: 'hq.service.provisioned',
     targetType: 'hq_connection',
     targetId: service,
-    metadata: { projectSlug, domain, mode, injectedCount: injectedEnvKeys.length, dnsCount: dnsRecordsCreated.length },
+    metadata: { projectSlug, domain, injectedCount: injectedEnvKeys.length, dnsCount: dnsRecords.filter(r => r.created).length },
   })
+  return result({ ok: true, injectedEnvKeys, dnsRecords })
+}
 
-  return {
-    ok: true,
-    service,
-    projectSlug,
-    url,
-    mode,
-    injectedEnvKeys,
-    dnsRecordsCreated,
-    generatedConfigs,
-    steps,
+function recordsFor(service: HqServiceSlug, domain: string): ReturnType<typeof buildCommsHqDnsRecords> {
+  if (service === 'commshq')
+    return buildCommsHqDnsRecords(domain)
+  return service === 'statushq' ? [{ type: 'CNAME', name: `status.${domain}`, value: 'edge.statushq.org', ttl: 300 }] : []
+}
+
+/** Files to put on a server by hand; nothing here is installed. */
+function configsFor(service: HqServiceSlug, url: string, projectSlug: string): Record<string, string> {
+  if (service === 'analyticshq') {
+    return {
+      'rpx-analytics-proxy.conf': [
+        `# First-party AnalyticsHQ reverse proxy (zero ad-blocker drop-off)`,
+        `route /_hq/a.js -> ${url}/a.js`,
+        `route /_hq/e -> ${url}/api/events`,
+      ].join('\n'),
+    }
   }
+  if (service === 'loghq') {
+    return {
+      'loghq-drain.toml': [
+        `[sinks.loghq]`,
+        `type = "http"`,
+        `uri = "${url}/api/v1/ingest/${projectSlug}"`,
+        `encoding.codec = "ndjson"`,
+        `auth.strategy = "bearer"`,
+      ].join('\n'),
+    }
+  }
+  if (service === 'bughq') {
+    return {
+      'bughq-rollback-webhook.json': JSON.stringify({
+        event: 'deploy.regression',
+        target: `${(process.env.APP_URL || 'https://infrahq.org').replace(/\/+$/, '')}/api/hq/webhooks/inbound`,
+        autoRollbackThresholdPct: 5,
+      }, null, 2),
+    }
+  }
+  return {}
 }
 
 export async function provisionFullHqStack(
-  input: {
-    projectId?: string
-    projectSlug: string
-    domain?: string
-    services?: HqServiceSlug[]
-    orgToken?: string
-  },
+  input: Omit<HqProvisionInput, 'service'> & { services?: HqServiceSlug[] },
   ctx: AuthContext,
   fetchImpl: FetchLike = fetch,
 ): Promise<{
   ok: boolean
+  error?: string
   summary: { requested: number, provisioned: number, totalEnvKeys: number, totalDnsRecords: number }
   results: HqProvisionResult[]
 }> {
-  const targets: HqServiceSlug[] = input.services?.length
-    ? input.services
+  const { services, ...shared } = input
+  const targets: HqServiceSlug[] = services?.length
+    ? services
     : ['bughq', 'loghq', 'analyticshq', 'statushq', 'commshq', 'searchhq', 'storagehq', 'supporthq']
-
-  const results = await Promise.all(
-    targets.map(service => provisionSingleHqService({
-      service,
-      projectId: input.projectId,
-      projectSlug: input.projectSlug,
-      domain: input.domain,
-      orgToken: input.orgToken,
-    }, ctx, fetchImpl)),
-  )
-
+  const results = await Promise.all(targets.map(service => provisionSingleHqService({ ...shared, service }, ctx, fetchImpl)))
+  const failed = results.filter(r => !r.ok)
   return {
-    ok: results.every(r => r.ok),
+    ok: failed.length === 0,
+    ...(failed.length ? { error: `${failed.length} of ${targets.length} services were not set up. ${failed[0]!.error}` } : {}),
     summary: {
       requested: targets.length,
-      provisioned: results.filter(r => r.ok).length,
+      provisioned: results.length - failed.length,
       totalEnvKeys: results.reduce((s, r) => s + r.injectedEnvKeys.length, 0),
-      totalDnsRecords: results.reduce((s, r) => s + r.dnsRecordsCreated.length, 0),
+      totalDnsRecords: results.reduce((s, r) => s + r.dnsRecords.filter(d => d.created).length, 0),
     },
     results,
   }
@@ -390,26 +365,24 @@ export async function verifyAllHqConnections(
   }
 }
 
+/** Asks the service for new keys. The old ones stay in place unless it hands some out. */
 export async function rotateHqServiceKeys(
-  input: { service: HqServiceSlug, projectId?: string, projectSlug: string, domain?: string },
+  input: HqProvisionInput,
   ctx: AuthContext,
   fetchImpl: FetchLike = fetch,
 ): Promise<HqProvisionResult> {
-  const res = await provisionSingleHqService({
-    service: input.service,
-    projectId: input.projectId,
-    projectSlug: input.projectSlug,
-    domain: input.domain,
-  }, ctx, fetchImpl)
-  recordAuditLog({
-    teamId: ctx.teamId,
-    actor: ctx.actorEmail,
-    role: ctx.role,
-    action: 'hq.service.keys_rotated',
-    targetType: 'hq_connection',
-    targetId: input.service,
-    metadata: { projectSlug: input.projectSlug, injectedCount: res.injectedEnvKeys.length },
-  })
+  const res = await provisionSingleHqService(input, ctx, fetchImpl)
+  if (res.ok) {
+    recordAuditLog({
+      teamId: ctx.teamId,
+      actor: ctx.actorEmail,
+      role: ctx.role,
+      action: 'hq.service.keys_rotated',
+      targetType: 'hq_connection',
+      targetId: input.service,
+      metadata: { projectSlug: input.projectSlug, injectedCount: res.injectedEnvKeys.length },
+    })
+  }
   return res
 }
 

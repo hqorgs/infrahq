@@ -18,6 +18,7 @@ const integrationsSeedJson = JSON.stringify({
 const catalog = state<any[]>([])
 const selfMatrix = state<{ configuredCount: number, totalCoreServices: number, rows: any[] }>({ configuredCount: 0, totalCoreServices: 8, rows: [] })
 const stackBusy = state(false)
+const orgToken = state('')
 const verifyBusy = state(false)
 const notice = state('')
 const errorNotice = state('')
@@ -95,7 +96,7 @@ async function provisionFullStack() {
     const res = await apiFetch('/api/hq/provision-stack', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ projectSlug: projectSlugInput().trim() || 'infrahq', domain: dnsDomain().trim() || 'infrahq.org' }),
+      body: JSON.stringify({ projectSlug: projectSlugInput().trim() || 'infrahq', domain: dnsDomain().trim() || 'infrahq.org', orgToken: orgToken().trim() || undefined }),
     })
     const body = await res.json()
     if (res.ok && body.ok) {
@@ -127,16 +128,21 @@ async function verifyAllConnections() {
 
 async function connectService(slug: string, defaultUrl: string) {
   connectingSlug.set(slug)
+  errorNotice.set('')
   try {
     const res = await apiFetch('/api/hq/provision', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ service: slug, url: defaultUrl, projectSlug: projectSlugInput().trim() || 'infrahq', domain: dnsDomain().trim() || 'infrahq.org' }),
+      body: JSON.stringify({ service: slug, url: defaultUrl, projectSlug: projectSlugInput().trim() || 'infrahq', domain: dnsDomain().trim() || 'infrahq.org', orgToken: orgToken().trim() || undefined }),
     })
     const body = await res.json()
     if (body.ok) {
-      notice.set(`Deep 1-click setup complete for ${slug.toUpperCase()} (${body.data?.injectedEnvKeys?.length || 0} env vars, ${body.data?.dnsRecordsCreated?.length || 0} DNS records).`)
+      const byHand = (body.data?.dnsRecords || []).filter((r: any) => !r.created)
+      notice.set(`${slug} is connected.${byHand.length ? ` Add these DNS records yourself: ${byHand.map((r: any) => `${r.type} ${r.name} -> ${r.value}`).join('; ')}` : ''}`)
       await loadCatalog()
+    }
+    else {
+      errorNotice.set(body.error || `Could not connect ${slug}.`)
     }
   }
   finally {
@@ -225,6 +231,12 @@ onMount(() => {
     </div>
   </div>
 
+  <div class="p-4 bg-panel border border-line rounded-panel">
+    <label for="hq-org-token" class="block mb-1 font-medium text-fg-strong text-xs">HQ organization token</label>
+    <input id="hq-org-token" type="password" autocomplete="off" :value="orgToken()" @input="orgToken.set($event.target.value)" class="px-3 py-2 w-full max-w-md font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+    <p class="mt-1 text-fg-muted text-xs">InfraHQ uses it once to ask each service for keys, and does not keep it. Create one in your HQ organization.</p>
+  </div>
+
   <div class="grid gap-4 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
     <template :for="svc in catalog()" :key="svc.name">
       <article class="flex flex-col gap-4 justify-between p-5 bg-panel border border-line rounded-panel">
@@ -251,8 +263,8 @@ onMount(() => {
   <div class="p-6 bg-panel border border-line rounded-panel">
     <div class="flex flex-wrap gap-3 items-end justify-between mb-4">
       <div>
-        <h2 class="font-semibold text-base text-fg-strong">CommsHQ Zero-Pain DNS Auto-Provisioning Preview</h2>
-        <p class="mt-1 text-fg-muted text-xs">When you connect a domain in InfraHQ + CommsHQ, ts-cloud writes SPF, DKIM, DMARC, and Return-Path records directly into Cloudflare or Route53.</p>
+        <h2 class="font-semibold text-base text-fg-strong">DNS Records for CommsHQ</h2>
+        <p class="mt-1 text-fg-muted text-xs">A domain that sends mail through CommsHQ needs these SPF, DKIM, DMARC and Return-Path records.</p>
       </div>
       <div class="flex gap-2">
         <input type="text" :value="dnsDomain()" @input="dnsDomain.set($event.target.value)" class="px-3 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
