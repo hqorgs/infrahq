@@ -6,84 +6,87 @@ const canonicalPath = '/auth/login'
 </script>
 
 <script client>
+const searchParams = useSearchParams()
+const inviteToken = state('')
+const nextPage = state('/dashboard')
 const email = state('')
 const password = state('')
-const notice = state('')
+const code = state('')
+const codeNeeded = state(false)
 const errorMsg = state('')
 const submitting = state(false)
+const codeInput = useRef('code')
+
+onMount(() => {
+  inviteToken.set(searchParams.get('invite') || '')
+  nextPage.set(safeNextPage(searchParams.get('next')))
+})
+
+function finish(res: { ok: boolean, error: string }) {
+  if (res.ok) {
+    // A full load, so the dashboard is rendered for the account that just signed in.
+    location.assign(nextPage())
+    return
+  }
+  errorMsg.set(res.error)
+  submitting.set(false)
+}
 
 async function submitLogin() {
+  if (submitting())
+    return
   errorMsg.set('')
-  notice.set('')
   if (!email().trim().includes('@') || !password()) {
     errorMsg.set('Enter your email address and password.')
     return
   }
   submitting.set(true)
-  try {
-    const res = await apiFetch('/api/auth/login', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ email: email().trim(), password: password() }),
-    })
-    const body = await res.json()
-    if (!res.ok || !body.ok) {
-      errorMsg.set(body.error || 'Invalid email or password')
-      return
-    }
-    notice.set(`Welcome back, ${body.user.name} (${body.role}). Redirecting...`)
-    setTimeout(() => navigate('/dashboard'), 300)
-  }
-  catch {
-    errorMsg.set('Could not reach InfraHQ authentication server.')
-  }
-  finally {
+  const res = await apiAction('/api/auth/login', {
+    body: { email: email().trim(), password: password(), code: code().trim() || undefined, inviteToken: inviteToken() || undefined },
+  })
+  if (res.body.mfaRequired && !codeNeeded()) {
+    codeNeeded.set(true)
     submitting.set(false)
+    nextTick(() => codeInput.current?.focus())
+    return
   }
+  finish(res)
 }
 
-async function startPasskeyLogin() {
+async function submitPasskey() {
+  if (submitting())
+    return
   errorMsg.set('')
-  const res = await apiFetch('/api/auth/passkey/challenge', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ email: email().trim() || undefined }),
-  })
-  const body = await res.json()
-  if (body.ok) {
-    notice.set(`WebAuthn Passkey challenge issued (${body.data.challengeId}). Complete prompt on your authenticator.`)
-  }
+  submitting.set(true)
+  finish(await signInWithPasskey({ inviteToken: inviteToken() || undefined }))
 }
 </script>
 
 @section('content')
 <section class="mx-auto px-4 py-20 max-w-md">
   <div class="p-8 bg-panel border border-line rounded-panel">
-    <p class="font-mono text-accent text-xs tracking-wider uppercase">InfraHQ Control Plane</p>
-    <h1 class="mt-2 font-bold text-2xl text-fg-strong tracking-tight">Sign in with Passkey or Email</h1>
-    <p class="mt-1 text-fg-muted text-xs">Supports WebAuthn Passkeys, TOTP 2FA, HttpOnly session cookies, and HQOrgs Suite SSO.</p>
+    <h1 class="font-bold text-2xl text-fg-strong tracking-tight">Sign in to InfraHQ</h1>
+    <p :show="inviteToken() !== ''" class="mt-3 px-3 py-2 text-accent text-xs bg-accent-soft/50 rounded-control">Sign in to accept your invitation.</p>
+    <div :show="errorMsg() !== ''" role="alert" class="mt-4 px-3 py-2 text-danger text-xs bg-danger/10 border border-danger/30 rounded-control" :text="errorMsg()"></div>
 
-    <div :show="notice() !== ''" role="status" aria-live="polite" class="mt-4 px-3 py-2 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
-    <div :show="errorMsg() !== ''" role="alert" aria-live="assertive" class="mt-4 px-3 py-2 font-mono text-danger text-xs bg-danger/10 border border-danger/30 rounded-control" :text="errorMsg()"></div>
-
-    <div class="flex flex-col gap-4 mt-6">
+    <form class="flex flex-col gap-4 mt-6" @submit.prevent="submitLogin()">
       <div>
-        <label class="block mb-1 font-medium text-fg-strong text-xs">Work Email</label>
-        <input type="email" placeholder="you@company.com" :value="email()" @input="email.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
+        <label for="login-email" class="block mb-1 font-medium text-fg-strong text-xs">Email</label>
+        <input id="login-email" type="email" name="email" autocomplete="username" required placeholder="you@company.com" :value="email()" @input="email.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
       </div>
       <div>
-        <label class="block mb-1 font-medium text-fg-strong text-xs">Password</label>
-        <input type="password" placeholder="••••••••••••" :value="password()" @input="password.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
+        <label for="login-password" class="block mb-1 font-medium text-fg-strong text-xs">Password</label>
+        <input id="login-password" type="password" name="password" autocomplete="current-password" required :value="password()" @input="password.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
       </div>
-      <button type="button" @click="submitLogin()" :disabled="submitting()" class="px-4 py-2.5 w-full font-semibold text-accent-ink text-sm bg-accent-solid hover:bg-accent-solid-hover rounded-control">
-        <span :text="submitting() ? 'Signing in...' : 'Sign In'">Sign In</span>
-      </button>
-      <div class="flex gap-2">
-        <button type="button" @click="startPasskeyLogin()" class="flex-1 px-3 py-2 font-medium text-center text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">Passkey (WebAuthn)</button>
-        <a href="https://hqorgs.org" class="flex-1 px-3 py-2 font-medium text-center text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control">HQOrgs SSO</a>
+      <div :show="codeNeeded()">
+        <label for="login-code" class="block mb-1 font-medium text-fg-strong text-xs">Code from your authenticator app</label>
+        <input id="login-code" ref="code" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" aria-describedby="login-code-hint" :value="code()" @input="code.set($event.target.value)" class="px-3 py-2 w-full font-mono text-fg-strong text-sm bg-surface border border-line rounded-control" />
+        <p id="login-code-hint" class="mt-1 text-fg-muted text-xs">Lost your phone? Enter one of your recovery codes instead.</p>
       </div>
-    </div>
-    <p class="mt-6 text-center text-fg-muted text-xs">New workspace? <a href="/auth/register" class="text-accent hover:underline">Create an account</a></p>
+      <button type="submit" :disabled="submitting()" class="px-4 py-2.5 w-full font-semibold text-accent-ink text-sm bg-accent-solid hover:bg-accent-solid-hover rounded-control disabled:opacity-60" :text="submitting() ? 'Signing in...' : 'Sign In'">Sign In</button>
+      <button type="button" @click="submitPasskey()" :disabled="submitting()" class="px-3 py-2 w-full font-medium text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control disabled:opacity-60">Sign In with a Passkey</button>
+    </form>
+    <p class="mt-6 text-center text-fg-muted text-xs">New to InfraHQ? <a :href="inviteToken() ? `/auth/register?invite=${encodeURIComponent(inviteToken())}` : '/auth/register'" href="/auth/register" class="text-accent hover:underline">Create an account</a></p>
   </div>
 </section>
 @endsection

@@ -12,88 +12,71 @@ const name = state('')
 const email = state('')
 const password = state('')
 const workspace = state('')
-const notice = state('')
 const errorMsg = state('')
 const submitting = state(false)
 
 onMount(() => {
-  const inv = searchParams.get('invite')
-  if (inv)
-    inviteToken.set(inv)
+  inviteToken.set(searchParams.get('invite') || '')
 })
 
 async function submitRegister() {
+  if (submitting())
+    return
   errorMsg.set('')
-  notice.set('')
   if (!email().trim().includes('@')) {
-    errorMsg.set('Please enter a valid email address.')
+    errorMsg.set('Enter a valid email address.')
     return
   }
   if (password().length < 10) {
-    errorMsg.set('Password must be at least 10 characters.')
+    errorMsg.set('Use a password of at least 10 characters.')
     return
   }
   submitting.set(true)
-  try {
-    const res = await apiFetch('/api/auth/register', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        name: name().trim(),
-        email: email().trim(),
-        password: password(),
-        workspaceName: workspace().trim() || undefined,
-        inviteToken: inviteToken().trim() || undefined,
-      }),
-    })
-    const body = await res.json()
-    if (!res.ok || !body.ok) {
-      errorMsg.set(body.error || 'Could not create workspace account')
-      return
-    }
-    notice.set(`Workspace ready (${body.teamId}, role: ${body.role}). Redirecting...`)
-    setTimeout(() => navigate('/dashboard'), 300)
+  const res = await apiAction('/api/auth/register', {
+    body: {
+      name: name().trim(),
+      email: email().trim(),
+      password: password(),
+      workspaceName: workspace().trim() || undefined,
+      inviteToken: inviteToken() || undefined,
+    },
+  })
+  if (res.ok) {
+    location.assign('/dashboard')
+    return
   }
-  catch {
-    errorMsg.set('Network error creating account.')
-  }
-  finally {
-    submitting.set(false)
-  }
+  errorMsg.set(res.error)
+  submitting.set(false)
 }
 </script>
 
 @section('content')
 <section class="mx-auto px-4 py-20 max-w-md">
   <div class="p-8 bg-panel border border-line rounded-panel">
-    <p class="font-mono text-accent text-xs tracking-wider uppercase">Get Started Free</p>
-    <h1 class="mt-2 font-bold text-2xl text-fg-strong tracking-tight">Create your InfraHQ Workspace</h1>
-    <p :show="inviteToken() !== ''" class="mt-2 px-3 py-1.5 font-mono text-accent text-xs bg-accent-soft/50 rounded-control">Accepting verified workspace invitation</p>
-    <div :show="notice() !== ''" role="status" aria-live="polite" class="mt-4 px-3 py-2 font-mono text-success text-xs bg-success/10 border border-success/30 rounded-control" :text="notice()"></div>
-    <div :show="errorMsg() !== ''" role="alert" aria-live="assertive" class="mt-4 px-3 py-2 font-mono text-danger text-xs bg-danger/10 border border-danger/30 rounded-control" :text="errorMsg()"></div>
+    <h1 class="font-bold text-2xl text-fg-strong tracking-tight" :text="inviteToken() ? 'Join your team on InfraHQ' : 'Create your workspace'">Create your workspace</h1>
+    <p :show="inviteToken() !== ''" class="mt-3 px-3 py-2 text-accent text-xs bg-accent-soft/50 rounded-control">Use the email address the invitation was sent to.</p>
+    <div :show="errorMsg() !== ''" role="alert" class="mt-4 px-3 py-2 text-danger text-xs bg-danger/10 border border-danger/30 rounded-control" :text="errorMsg()"></div>
 
-    <div class="flex flex-col gap-4 mt-6">
+    <form class="flex flex-col gap-4 mt-6" @submit.prevent="submitRegister()">
       <div>
-        <label class="block mb-1 font-medium text-fg-strong text-xs">Full Name</label>
-        <input type="text" placeholder="Chris Breuer" :value="name()" @input="name.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
+        <label for="reg-name" class="block mb-1 font-medium text-fg-strong text-xs">Full name</label>
+        <input id="reg-name" type="text" name="name" autocomplete="name" required :value="name()" @input="name.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
       </div>
       <div>
-        <label class="block mb-1 font-medium text-fg-strong text-xs">Work Email</label>
-        <input type="email" placeholder="you@company.com" :value="email()" @input="email.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
+        <label for="reg-email" class="block mb-1 font-medium text-fg-strong text-xs">Email</label>
+        <input id="reg-email" type="email" name="email" autocomplete="username" required placeholder="you@company.com" :value="email()" @input="email.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
       </div>
       <div>
-        <label class="block mb-1 font-medium text-fg-strong text-xs">Password (min 10 chars)</label>
-        <input type="password" placeholder="••••••••••••" :value="password()" @input="password.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
+        <label for="reg-password" class="block mb-1 font-medium text-fg-strong text-xs">Password (at least 10 characters)</label>
+        <input id="reg-password" type="password" name="password" autocomplete="new-password" required minlength="10" :value="password()" @input="password.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
       </div>
       <div :show="inviteToken() === ''">
-        <label class="block mb-1 font-medium text-fg-strong text-xs">Workspace Name</label>
-        <input type="text" placeholder="Stacks Engineering" :value="workspace()" @input="workspace.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
+        <label for="reg-workspace" class="block mb-1 font-medium text-fg-strong text-xs">Workspace name</label>
+        <input id="reg-workspace" type="text" name="workspace" autocomplete="organization" :value="workspace()" @input="workspace.set($event.target.value)" class="px-3 py-2 w-full text-fg-strong text-sm bg-surface border border-line rounded-control" />
       </div>
-      <button type="button" @click="submitRegister()" :disabled="submitting()" class="px-4 py-2.5 w-full font-semibold text-accent-ink text-sm bg-accent-solid hover:bg-accent-solid-hover rounded-control">
-        <span :text="submitting() ? 'Provisioning...' : 'Create Workspace'">Create Workspace</span>
-      </button>
-    </div>
-    <p class="mt-6 text-center text-fg-muted text-xs">Already have an account? <a href="/auth/login" class="text-accent hover:underline">Sign in</a></p>
+      <button type="submit" :disabled="submitting()" class="px-4 py-2.5 w-full font-semibold text-accent-ink text-sm bg-accent-solid hover:bg-accent-solid-hover rounded-control disabled:opacity-60" :text="submitting() ? 'Creating...' : inviteToken() ? 'Join Team' : 'Create Workspace'">Create Workspace</button>
+    </form>
+    <p class="mt-6 text-center text-fg-muted text-xs">Already have an account? <a :href="inviteToken() ? `/auth/login?invite=${encodeURIComponent(inviteToken())}` : '/auth/login'" href="/auth/login" class="text-accent hover:underline">Sign in</a></p>
   </div>
 </section>
 @endsection
