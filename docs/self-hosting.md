@@ -43,6 +43,25 @@ Someone who forgot their password asks for a link on the sign-in page. It is mai
 
 To use your company's identity provider, open Governance, then Firewall, sign-on & secrets. It works with any OpenID Connect provider on a public https address.
 
+## Database backups
+
+InfraHQ backs up MySQL and Postgres databases on servers it is connected to. Each is dumped on its server and sent from there to S3-compatible storage of yours. The storage keys stay in InfraHQ: the server only gets addresses for single files, which stop working after three hours.
+
+Set it up with the Forge API, SDK or CLI:
+
+1. Add the storage with `POST /orgs/{organization}/storage-providers`: `name`, `provider`, `region`, `bucket`, `access_key`, `secret_key`, and an `endpoint` for a `custom` provider.
+2. Add a schedule with `POST /orgs/{organization}/servers/{server}/database/backups`. Times are in UTC.
+3. Take one right away with `POST .../database/backups/{id}/instances`, and restore one with `POST .../instances/{backup}/restores`.
+
+Good to know:
+
+- A restore replaces everything in the database. If the backup does not load, the database is left as it was.
+- A compressed dump can be at most 5 GB, and the server needs that much free space for a moment.
+- InfraHQ does not encrypt the files. Turn on encryption in your storage.
+- Deleting a schedule leaves its files in the storage.
+- The first backup to fail after a good one is reported to your alert webhooks and to the schedule's `notification_email`.
+- Databases of cloud providers are not backed up by InfraHQ. Use the provider's own backups.
+
 ## Settings
 
 | Variable | Meaning |
