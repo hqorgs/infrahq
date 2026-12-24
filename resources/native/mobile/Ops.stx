@@ -20,8 +20,6 @@ const notice = state('')
 const errorText = state('')
 const approvals = keptState<NativeApprovalItem[]>('ihq.mobile.ops.approvals', [])
 const hqServices = keptState<NativeHqServiceItem[]>('ihq.mobile.ops.hqServices', [])
-const underAttack = keptState('ihq.mobile.ops.underAttack', false)
-const deployFrozen = keptState('ihq.mobile.ops.deployFrozen', false)
 
 const connectedHqCount = derived(() => hqServices().filter(s => s.connected).length)
 const clearNoticeTimer = useTimeout(() => {
@@ -102,61 +100,6 @@ async function decideApproval(id: string, decision: 'approved' | 'rejected'): Pr
   }
 }
 
-async function toggleUnderAttackMode(): Promise<void> {
-  const current = profile()
-  if (!current || busy())
-    return
-  const next = !underAttack()
-  if (!await verifyBiometricAction(next ? 'Enable DDoS Under-Attack Shield' : 'Disable Under-Attack Shield'))
-    return
-  busy.set(true)
-  try {
-    const res = await infraFetch(current, '/api/edge/under-attack', {
-      method: 'POST',
-      body: JSON.stringify({ enabled: next }),
-    })
-    if (res.ok) {
-      underAttack.set(next)
-      showNotice(next ? 'Under-Attack Shield ENABLED.' : 'Under-Attack Shield disabled.')
-      triggerHaptic('success')
-    }
-  }
-  finally {
-    busy.set(false)
-  }
-}
-
-async function provisionFullHqStack(): Promise<void> {
-  const current = profile()
-  if (!current || busy())
-    return
-  if (!await verifyBiometricAction('1-Click Provision Full HQ Stack (BugHQ, LogHQ, AnalyticsHQ, StatusHQ, CommsHQ, SearchHQ, StorageHQ, HQ.support)'))
-    return
-  busy.set(true)
-  try {
-    const res = await infraFetch(current, '/api/hq/provision-stack', {
-      method: 'POST',
-      body: JSON.stringify({
-        projectSlug: current.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
-        services: ['bughq', 'loghq', 'analyticshq', 'statushq', 'commshq', 'searchhq', 'storagehq', 'supporthq'],
-      }),
-    })
-    const body = await res.json() as any
-    if (res.ok && body.ok) {
-      showNotice(`Provisioned ${body.summary?.provisioned || 8} HQ services in 1 click.`)
-      triggerHaptic('success')
-      await refresh()
-    }
-    else {
-      showNotice(body.error || 'Stack provisioning failed.', true)
-      triggerHaptic('error')
-    }
-  }
-  finally {
-    busy.set(false)
-  }
-}
-
 async function verifyAllHq(): Promise<void> {
   const current = profile()
   if (!current || busy())
@@ -165,10 +108,13 @@ async function verifyAllHq(): Promise<void> {
   try {
     const res = await infraFetch(current, '/api/hq/verify-all', { method: 'POST' })
     const body = await res.json() as any
-    if (res.ok && body.ok) {
-      showNotice(`Verified ${body.checked || 0} HQ connections (${body.healthy || 0} healthy).`)
-      triggerHaptic('success')
-    }
+    if (!res.ok || !body.ok)
+      showNotice(body.error || 'Could not check the connections.', true)
+    else
+      showNotice(body.checked ? `${body.healthy} of ${body.checked} connections answer.` : 'Nothing is connected yet.')
+  }
+  catch {
+    showNotice('InfraHQ did not answer.', true)
   }
   finally {
     busy.set(false)
@@ -179,16 +125,18 @@ async function copyWireGuardProfile(): Promise<void> {
   const current = profile()
   if (!current)
     return
-  const res = await infraFetch(current, '/api/ops/vpn-profile', {
-    method: 'POST',
-    body: JSON.stringify({ deviceName: 'infrahq-mobile' }),
-  })
-  if (res.ok) {
+  try {
+    const res = await infraFetch(current, '/api/mesh/client-profile?device=infrahq-mobile')
     const body = await res.json() as any
-    if (body.data?.config && await copyToClipboard(body.data.config)) {
-      showNotice('Copied WireGuard .conf profile for mobile VPN import.')
-      triggerHaptic('success')
-    }
+    if (!res.ok || !body.data?.config)
+      showNotice(body.error || 'Could not make a VPN profile.', true)
+    else if (!body.data.peerCount)
+      showNotice('No server is in the private network yet.', true)
+    else if (await copyToClipboard(body.data.config))
+      showNotice('Copied. Import it in WireGuard and add this device to your servers.')
+  }
+  catch {
+    showNotice('InfraHQ did not answer.', true)
   }
 }
 
@@ -204,7 +152,7 @@ onMount(() => {
       <view class="flex-row items-center justify-between">
         <view class="flex-1 pr-3">
           <text class="font-bold text-2xl text-white" :numberOfLines="1">Ops &amp; HQ Suite</text>
-          <text class="text-white/80 text-xs" :numberOfLines="1">Approvals, kill-switches &amp; 1-click HQ stack</text>
+          <text class="text-white/80 text-xs" :numberOfLines="1">Approvals, VPN and HQ services</text>
         </view>
         <a class="items-center justify-center shrink-0 py-2 w-[78px] bg-white/20 rounded-full" @click="refresh">
           <text class="font-semibold text-white text-xs" :numberOfLines="1" :text="loading() ? 'Syncing' : 'Refresh'"></text>
@@ -220,25 +168,12 @@ onMount(() => {
           <text class="text-white/75 text-xs" :numberOfLines="1">HQ Connected</text>
           <text class="font-bold text-2xl text-white" :numberOfLines="1" :text="connectedHqCount() + '/' + (hqServices().length || 15)"></text>
         </view>
-        <view class="flex-1 justify-between p-3.5 h-[76px] bg-white/15 rounded-2xl">
-          <text class="text-white/75 text-xs" :numberOfLines="1">WAF Shield</text>
-          <text class="font-bold text-white text-xl" :numberOfLines="1" :text="underAttack() ? 'STRICT' : 'NORMAL'"></text>
-        </view>
       </view>
     </view>
 
     <view class="pb-16 pt-4 px-4">
-      <text class="pb-2 pt-1 px-1 font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">Emergency Kill-Switches &amp; VPN</text>
+      <text class="pb-2 pt-1 px-1 font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">Private network</text>
       <view class="overflow-hidden mb-4 bg-white dark:bg-neutral-900 border border-stone-200/80 rounded-2xl dark:border-neutral-800">
-        <view class="flex-row items-center justify-between px-4 py-3.5 border-b border-neutral-100 dark:border-neutral-800">
-          <view class="flex-1 pr-3">
-            <text class="font-semibold text-neutral-900 text-sm dark:text-white">DDoS Under-Attack Mode</text>
-            <text class="text-neutral-500 text-xs dark:text-neutral-400">Challenge suspicious edge traffic immediately</text>
-          </view>
-          <a class="items-center justify-center shrink-0 py-2 w-[72px] rounded-xl" :class="underAttack() ? 'bg-rose-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="toggleUnderAttackMode">
-            <text class="font-semibold text-xs" :class="underAttack() ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'" :numberOfLines="1" :text="underAttack() ? 'Disable' : 'Enable'"></text>
-          </a>
-        </view>
         <view class="flex-row items-center justify-between px-4 py-3.5">
           <view class="flex-1 pr-3">
             <text class="font-semibold text-neutral-900 text-sm dark:text-white">WireGuard Private Mesh VPN</text>
@@ -275,16 +210,13 @@ onMount(() => {
       </view>
 
       <view class="flex-row items-center justify-between pb-2 pt-1 px-1">
-        <text class="font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">1-Click HQ Suite Federation</text>
+        <text class="font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">HQ services</text>
         <a @click="verifyAllHq">
           <text class="font-semibold text-amber-600 text-xs dark:text-amber-400">Verify All</text>
         </a>
       </view>
-      <view class="gap-3 mb-4 p-4 bg-white dark:bg-neutral-900 border border-stone-200/80 rounded-2xl dark:border-neutral-800">
-        <text class="text-neutral-600 text-xs dark:text-neutral-300">Auto-provision projects, keys, encrypted env vars, DNS records, log drains, and rollback webhooks across all HQ apps in one tap.</text>
-        <a class="items-center py-2.5 bg-amber-600 rounded-xl" @click="provisionFullHqStack">
-          <text class="font-bold text-sm text-white" :text="busy() ? 'Provisioning HQ Stack...' : '1-Click Provision Full HQ Stack'"></text>
-        </a>
+      <view class="mb-4 p-4 bg-white dark:bg-neutral-900 border border-stone-200/80 rounded-2xl dark:border-neutral-800">
+        <text class="text-neutral-600 text-xs dark:text-neutral-300">Connect services in the dashboard, where you can enter their keys.</text>
       </view>
 
       <view class="overflow-hidden bg-white dark:bg-neutral-900 border border-stone-200/80 rounded-2xl dark:border-neutral-800">
