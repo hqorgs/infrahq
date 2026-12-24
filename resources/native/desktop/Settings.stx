@@ -448,7 +448,7 @@ onMount(() => {
   </SettingsPane>
 
   <SettingsPane id="themes" title="Themes" keywords="themes palette colors light dark swatch rex">
-    <SettingsGroup :header="scheme() === 'light' ? 'Light Mode — Active' : 'Light Mode'" footer="Choose any of the 14 Rex light palettes. InfraHQ opens with Alpine Milk.">
+    <SettingsGroup :header="scheme() === 'light' ? 'Light Mode (active)' : 'Light Mode'" footer="Choose any of the 14 Rex light palettes. InfraHQ opens with Alpine Milk.">
       <View class="flex-col gap-[10px] p-[12px]">
         <ScrollView horizontal class="pb-[4px]">
           <View class="flex-row gap-[10px] items-start">
@@ -457,14 +457,14 @@ onMount(() => {
               :key="sw.id"
               :testID="'swatch-' + sw.id"
               class="flex-col items-center gap-[5px] w-[108px]"
-              @click="lightId.set(selectTheme('light', sw.id))"
+              @click="pickTheme('light', sw.id)"
             >
               <View
                 class="flex-col justify-between p-[8px] h-[64px] w-[104px] rounded-[11px]"
                 :style="{
                   backgroundColor: sw.backgroundHex,
-                  borderColor: lightId() === sw.id ? sw.accentSolid : theme().strokeSubtle,
-                  borderWidth: lightId() === sw.id ? 2.5 : 1,
+                  borderColor: lightThemeId() === sw.id ? sw.accentSolid : theme().strokeSubtle,
+                  borderWidth: lightThemeId() === sw.id ? 2.5 : 1,
                 }"
               >
                 <View class="flex-row items-center justify-between">
@@ -482,8 +482,8 @@ onMount(() => {
               </View>
               <Text
                 class="text-[11px] text-center"
-                :class="lightId() === sw.id ? 'font-semibold' : ''"
-                :style="lightId() === sw.id ? theme().text : theme().secondary"
+                :class="lightThemeId() === sw.id ? 'font-semibold' : ''"
+                :style="lightThemeId() === sw.id ? theme().text : theme().secondary"
                 :numberOfLines="1"
                 :text="sw.isDefault ? (sw.name + ' ★') : sw.name"
               />
@@ -496,7 +496,7 @@ onMount(() => {
       </SettingsRow>
     </SettingsGroup>
 
-    <SettingsGroup :header="scheme() === 'dark' ? 'Dark Mode — Active' : 'Dark Mode'" footer="Choose any of the 27 Rex dark palettes. InfraHQ opens with Cobalt Foundry.">
+    <SettingsGroup :header="scheme() === 'dark' ? 'Dark Mode (active)' : 'Dark Mode'" footer="Choose any of the 27 Rex dark palettes. InfraHQ opens with Cobalt Foundry.">
       <View class="flex-col gap-[10px] p-[12px]">
         <ScrollView horizontal class="pb-[4px]">
           <View class="flex-row gap-[10px] items-start">
@@ -505,14 +505,14 @@ onMount(() => {
               :key="sw.id"
               :testID="'swatch-' + sw.id"
               class="flex-col items-center gap-[5px] w-[108px]"
-              @click="darkId.set(selectTheme('dark', sw.id))"
+              @click="pickTheme('dark', sw.id)"
             >
               <View
                 class="flex-col justify-between p-[8px] h-[64px] w-[104px] rounded-[11px]"
                 :style="{
                   backgroundColor: sw.backgroundHex,
-                  borderColor: darkId() === sw.id ? sw.accentSolid : theme().strokeSubtle,
-                  borderWidth: darkId() === sw.id ? 2.5 : 1,
+                  borderColor: darkThemeId() === sw.id ? sw.accentSolid : theme().strokeSubtle,
+                  borderWidth: darkThemeId() === sw.id ? 2.5 : 1,
                 }"
               >
                 <View class="flex-row items-center justify-between">
@@ -530,8 +530,8 @@ onMount(() => {
               </View>
               <Text
                 class="text-[11px] text-center"
-                :class="darkId() === sw.id ? 'font-semibold' : ''"
-                :style="darkId() === sw.id ? theme().text : theme().secondary"
+                :class="darkThemeId() === sw.id ? 'font-semibold' : ''"
+                :style="darkThemeId() === sw.id ? theme().text : theme().secondary"
                 :numberOfLines="1"
                 :text="sw.isDefault ? (sw.name + ' ★') : sw.name"
               />

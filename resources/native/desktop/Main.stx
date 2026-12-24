@@ -371,7 +371,7 @@ onMount(() => {
       ],
     },
     {
-      title: 'Ops',
+      label: 'Ops',
       items: [
         { id: 'trigger-deploy', label: 'Trigger Production Deploy', shortcut: 'cmd+shift+d', icon: 'arrow.up.circle.fill' },
         { id: 'rollback-deploy', label: 'Instant Rollback Selected', shortcut: 'cmd+shift+b', icon: 'arrow.uturn.backward' },
