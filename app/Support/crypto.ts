@@ -1,26 +1,26 @@
 import * as crypto from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
+import { isLocalEnvironment } from './environment'
 
 const ALGO = 'aes-256-gcm'
 const HKDF_INFO = Buffer.from('infrahq-envelope-v2', 'utf8')
 const HKDF_SALT = Buffer.from('infrahq.org/vault/v2', 'utf8')
 const CROCKFORD_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
 
-function isProductionEnv(): boolean {
-  const appEnv = (process.env.APP_ENV || '').toLowerCase()
-  const nodeEnv = (process.env.NODE_ENV || '').toLowerCase()
-  return appEnv === 'production' || appEnv === 'prod' || nodeEnv === 'production' || nodeEnv === 'prod'
-}
-
 function resolveRawSecret(secret?: string): string {
   const candidate = (secret ?? process.env.APP_KEY ?? '').trim()
   if (candidate.length >= 16) {
     return candidate
   }
-  if (isProductionEnv()) {
-    throw new Error('APP_KEY must be configured (minimum 16 characters) in production before encrypting or decrypting secrets')
-  }
+  // The fallback is in the source, so it protects nothing outside a development machine.
+  if (!isLocalEnvironment())
+    throw new Error('APP_KEY must be configured (minimum 16 characters) before encrypting, decrypting or signing anything')
   return 'infrahq-dev-ephemeral-key-do-not-use-in-prod'
+}
+
+/** A key for signing one kind of thing, so a signature made for another never passes for it. */
+export function signingKey(purpose: string): Buffer {
+  return Buffer.from(crypto.hkdfSync('sha256', Buffer.from(resolveRawSecret(), 'utf8'), HKDF_SALT, Buffer.from(`infrahq-sign:${purpose}`, 'utf8'), 32))
 }
 
 function deriveLegacyV1Key(raw: string): Buffer {
