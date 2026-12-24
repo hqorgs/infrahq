@@ -40,7 +40,6 @@ import {
   exportProjectDotEnv,
   getDeploymentHubSnapshot,
   getSecretHistory,
-  handleGitWebhookPayload,
   listPendingDeployApprovals,
   removeProjectSecret,
   requestDeployApproval,
@@ -75,6 +74,8 @@ import {
   PANTRY_STACK_PROFILES,
   type OptimizedFramework,
 } from '../app/Services/PantryStackOptimizerService'
+import { receiveGitWebhook } from '../app/Services/GitWebhookService'
+import { getPreviewAllowedIps, setPreviewAllowedIps } from '../app/Services/PreviewAuthService'
 import { processInboundHqWebhook } from '../app/Services/HqFederationClient'
 import {
   buildServiceTopologyGraph,
@@ -111,6 +112,7 @@ import {
   getBudgetSettings,
   getCloudCredits,
   getDeployment,
+  getEnvironment,
   getOverrideMap,
   insertAlertRule,
   insertApiToken,
@@ -154,6 +156,7 @@ import {
   listTeamsVisibleTo,
   readRequestHeader,
   ROLE_RANK,
+  roleCan,
   verifyOidcWorkloadJwt,
 } from '../app/Support/team-permissions'
 
@@ -1146,7 +1149,7 @@ route.post('/deployments', (request: any) => {
     breakGlassReason: body.breakGlassReason ? String(body.breakGlassReason) : undefined,
   }, g.ctx)
   if (!res.ok)
-    return jsonStatus({ ok: false, error: res.error, freeze: res.freeze }, res.status)
+    return jsonStatus({ ok: false, error: res.error, freeze: res.freeze, approval: res.approval }, res.status)
   return response.json(res, 201)
 })
 
@@ -1264,47 +1267,17 @@ route.delete('/previews/{projectId}/{prNumber}', (request: any) => {
   return response.json(res)
 })
 
+// Signed by the provider, so no session or token is asked for.
 route.post('/webhooks/git', async (request: any) => {
-  // Real GitHub/GitLab webhook endpoint: authenticates via raw-body HMAC signature
-  // (never requires interactive user session cookie / PAT)
-  const raw = await readRawBody(request)
-  const eventName = readRequestHeader(request, 'x-github-event') || 'push'
-  const sig = readRequestHeader(request, 'x-hub-signature-256')
-  const secret = process.env.GITHUB_WEBHOOK_SECRET || ''
-
-  if (!secret) {
-    return response.json({ ok: false, error: 'GITHUB_WEBHOOK_SECRET is not configured on the server' }, 500)
-  }
-
-  let parsedTeamId = 'team-default'
-  try {
-    const parsed = JSON.parse(raw) as Record<string, any>
-    const fullName = String(parsed.repository?.full_name || '').toLowerCase()
-    if (fullName) {
-      const allProjects = listProjects('team-default')
-      const matched = allProjects.find(p => p.repoUrl.toLowerCase().includes(fullName))
-      if (matched)
-        parsedTeamId = matched.teamId
-    }
-  }
-  catch {
-    return response.json({ ok: false, error: 'Invalid JSON webhook body' }, 400)
-  }
-
-  const webhookCtx = {
-    authenticated: true,
-    userId: 'webhook:github',
-    actorEmail: 'github-webhook@infrahq.org',
-    teamId: parsedTeamId,
-    role: 'operator' as const,
-    authMethod: 'api-token' as const,
-    scopes: ['*'],
-  }
-
-  const res = handleGitWebhookPayload(raw, sig, eventName, secret, webhookCtx)
-  if (!res.ok)
-    return jsonStatus(res, res.status)
-  return response.json(res)
+  const bitbucket = readRequestHeader(request, 'x-event-key')
+  const result = receiveGitWebhook({
+    provider: bitbucket ? 'bitbucket' : 'github',
+    rawBody: await readRawBody(request),
+    proof: readRequestHeader(request, bitbucket ? 'x-hub-signature' : 'x-hub-signature-256'),
+    secret: (bitbucket && process.env.BITBUCKET_WEBHOOK_SECRET) || process.env.GITHUB_WEBHOOK_SECRET || '',
+    event: bitbucket || readRequestHeader(request, 'x-github-event'),
+  })
+  return jsonStatus(result, result.status)
 }).skipCsrf().rateLimit(120, 'minute')
 
 route.post('/hooks/deploy/{token}', (request: any) => {
@@ -1315,6 +1288,7 @@ route.post('/hooks/deploy/{token}', (request: any) => {
   const res = triggerDeployment({
     projectId: project.id,
     commitMessage: 'Triggered via InfraHQ Deploy Hook',
+    trigger: 'hook',
   }, {
     authenticated: true,
     userId: `hook:${project.id}`,
@@ -1335,18 +1309,37 @@ route.patch('/environments/{id}', (request: any) => {
     return g.denied
   const id = readParam(request, 'id')
   const body = readBody(request)
+  const invalid = Object.entries(ENVIRONMENT_CHOICES).find(([field, choices]) => body[field] !== undefined && !choices.includes(body[field]))
+  if (invalid)
+    return jsonStatus({ ok: false, error: `${invalid[0]} must be one of ${invalid[1].join(', ')}` }, 422)
+  // Whoever deploys must not be able to lift the approval they are waiting for.
+  if (body.requireApproval !== undefined && !roleCan(g.ctx.role, 'deployments.approve'))
+    return jsonStatus({ ok: false, error: 'Only someone who may approve deployments can change whether they need approval.' }, 403)
+  if (!getEnvironment(id, g.ctx.teamId))
+    return response.json({ ok: false, error: 'Environment not found' }, 404)
+  if (body.allowedIps !== undefined) {
+    const allowed = setPreviewAllowedIps(id, g.ctx.teamId, Array.isArray(body.allowedIps) ? body.allowedIps.map(String) : [])
+    if (!allowed.ok)
+      return jsonStatus(allowed, 422)
+  }
   const res = updateEnvironmentRuntime(id, {
     status: body.status,
     scaleMin: body.scaleMin !== undefined ? Number(body.scaleMin) : undefined,
     scaleMax: body.scaleMax !== undefined ? Number(body.scaleMax) : undefined,
     hibernationIdleMinutes: body.hibernationIdleMinutes !== undefined ? Number(body.hibernationIdleMinutes) : undefined,
     protectionMode: body.protectionMode,
+    requireApproval: body.requireApproval !== undefined ? Boolean(body.requireApproval) : undefined,
     customDomain: body.customDomain,
   }, g.ctx)
   if (!res.ok)
     return response.json(res, 404)
-  return response.json(res)
+  return response.json({ ...res, allowedIps: getPreviewAllowedIps(id, g.ctx.teamId) })
 })
+
+const ENVIRONMENT_CHOICES: Record<string, string[]> = {
+  status: ['active', 'hibernating', 'maintenance', 'stopped'],
+  protectionMode: ['none', 'password', 'team-sso', 'ip-allowlist'],
+}
 
 route.get('/projects/{id}/secrets', (request: any) => {
   const g = guard(request, 'secrets.view')
@@ -1852,7 +1845,9 @@ route.post('/approvals', (request: any) => {
     commitSha: body.commitSha ? String(body.commitSha) : undefined,
     commitMessage: body.commitMessage ? String(body.commitMessage) : undefined,
   }, g.ctx)
-  return response.json({ ok: true, data: apr }, 201)
+  if (!apr.ok)
+    return jsonStatus(apr, apr.status)
+  return response.json({ ok: true, data: apr.approval }, 201)
 })
 
 route.post('/approvals/{id}/decide', (request: any) => {

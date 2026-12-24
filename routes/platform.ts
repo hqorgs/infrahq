@@ -36,7 +36,7 @@ import {
   switchSessionTeam,
 } from '../app/Services/AuthSessionService'
 import { beginPasskeyLogin, beginPasskeyRegistration, finishPasskeyRegistration, listPasskeys, removePasskey, verifyPasskeyLogin } from '../app/Services/PasskeyService'
-import { handleGitLabOrBitbucketWebhook } from '../app/Services/DeploymentEngineService'
+import { receiveGitWebhook } from '../app/Services/GitWebhookService'
 import {
   captureTunnelWebhookRequest,
   createLocalDevTunnel,
@@ -388,16 +388,14 @@ route.get('/projects/{id}/skew-resolve', (request: any) => {
 })
 
 route.post('/webhooks/gitlab', async (request: any) => {
-  const raw = typeof request?.rawBody === 'string' ? request.rawBody : JSON.stringify(readBody(request))
-  const res = handleGitLabOrBitbucketWebhook({
+  const result = receiveGitWebhook({
     provider: 'gitlab',
-    rawBody: raw,
-    tokenOrSig: readRequestHeader(request, 'x-gitlab-token'),
-    expectedSecret: process.env.GITLAB_WEBHOOK_SECRET || process.env.GITHUB_WEBHOOK_SECRET || '',
-    eventHeader: readRequestHeader(request, 'x-gitlab-event') || 'Push Hook',
-    ctx: { authenticated: true, userId: 'webhook:gitlab', actorEmail: 'gitlab-webhook@infrahq.org', teamId: 'team-default', role: 'operator', authMethod: 'api-token', scopes: ['*'] },
+    rawBody: typeof request?.rawBody === 'string' ? request.rawBody : JSON.stringify(readBody(request)),
+    proof: readRequestHeader(request, 'x-gitlab-token'),
+    secret: process.env.GITLAB_WEBHOOK_SECRET || process.env.GITHUB_WEBHOOK_SECRET || '',
+    event: readRequestHeader(request, 'x-gitlab-event'),
   })
-  return jsonWithStatus(res, res.status)
+  return jsonWithStatus(result, result.status)
 }).skipCsrf().rateLimit(120, 'minute')
 
 // --- Supply-Chain Gates: SQL Linter, Secret Scanner, Guardian Malware, SBOM/SLSA, Bundle Budget, Sovereign EU ---

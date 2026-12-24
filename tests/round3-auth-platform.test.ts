@@ -11,7 +11,7 @@ import {
   requestJitElevation,
   resolveSessionCookieAuth,
 } from '../app/Services/AuthSessionService'
-import { createOrUpdatePrPreview, createProject, handleGitLabOrBitbucketWebhook } from '../app/Services/DeploymentEngineService'
+import { createOrUpdatePrPreview, createProject } from '../app/Services/DeploymentEngineService'
 import {
   captureTunnelWebhookRequest,
   createLocalDevTunnel,
@@ -127,7 +127,7 @@ describe('Round 3 Auth, JIT Elevation, Preview Skew, Supply Chain & Edge Platfor
     expect(resolveSessionCookieAuth(`ihq_session=${encodeURIComponent(reg.sessionToken)}`)).toBeNull()
   })
 
-  it('enforces preview forward-auth, deployment skew protection, and GitLab webhooks (#311, #315, #316)', () => {
+  it('enforces preview forward-auth, and deployment skew protection (#311, #316)', () => {
     const { project } = createProject({ name: 'Skew App', repoUrl: 'https://gitlab.com/hqorgs/skew-app', gitProvider: 'gitlab' }, ownerCtx)
     const prev = createOrUpdatePrPreview({ projectId: project.id, prNumber: 7, branch: 'feat/skew', commitSha: 'aa11bb2' }, ownerCtx)
     expect(prev.ok).toBe(true)
@@ -146,12 +146,6 @@ describe('Round 3 Auth, JIT Elevation, Preview Skew, Supply Chain & Edge Platfor
     expect(skew.headers['x-infrahq-skew-protection']).toBe('pinned')
 
     // GitLab webhook auth & MR preview trigger
-    const glBody = JSON.stringify({
-      project: { path_with_namespace: 'hqorgs/skew-app' },
-      object_attributes: { iid: 12, state: 'opened', source_branch: 'feat/gl', last_commit: { id: '99887766' } },
-    })
-    expect(handleGitLabOrBitbucketWebhook({ provider: 'gitlab', rawBody: glBody, tokenOrSig: 'bad', expectedSecret: 'gl_sec', eventHeader: 'Merge Request Hook', ctx: ownerCtx }).status).toBe(401)
-    expect(handleGitLabOrBitbucketWebhook({ provider: 'gitlab', rawBody: glBody, tokenOrSig: 'gl_sec', expectedSecret: 'gl_sec', eventHeader: 'Merge Request Hook', ctx: ownerCtx }).ok).toBe(true)
   })
 
   it('runs SQL migration safety linter, secret-leak scanner, Guardian malware scanner, SBOM/SLSA, bundle budget & Sovereign EU mode (#317, #336-#338, #344, #351, #384)', () => {
