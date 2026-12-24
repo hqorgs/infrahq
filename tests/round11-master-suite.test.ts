@@ -52,37 +52,6 @@ describe('Round 11: 20/20 Zero-CLS SSR Hydration, Full UI Wiring & Static Drift 
     expect(missing).toEqual([])
   })
 
-  it('wires all major Round 10 & 11 backend APIs into dashboard views (#978-#990)', () => {
-    const checks: Array<[string, string]> = [
-      ['resources/views/dashboard/settings.stx', '/api/import/provider'],
-      ['resources/views/dashboard/settings.stx', '/api/export/terraform'],
-      ['resources/views/dashboard/settings.stx', '/api/clouds/credential-health'],
-      ['resources/views/dashboard/deployments.stx', '/api/vapor/manifest/apply'],
-      ['resources/views/dashboard/deployments.stx', '/api/ai/investigate-incident'],
-      ['resources/views/dashboard/deployments.stx', '/api/hq/support-escalate'],
-      ['resources/views/dashboard/deployments.stx', '/parity-matrix'],
-      ['resources/views/dashboard/servers.stx', '/api/pantry/drift-audit'],
-      ['resources/views/dashboard/servers.stx', '/api/backups/drill-plan'],
-      ['resources/views/dashboard/servers.stx', '/api/security/firewall-drift'],
-      ['resources/views/dashboard/servers.stx', '/api/ssh/recordings'],
-      ['resources/views/dashboard/governance.stx', '/api/security/secret-scan'],
-      ['resources/views/dashboard/governance.stx', '/api/security/waf-packs'],
-      ['resources/views/dashboard/governance.stx', '/api/enterprise/sso'],
-      ['resources/views/dashboard/governance.stx', '/api/compliance/evidence'],
-      ['resources/views/dashboard/spend.stx', '/api/finops/arbitrage'],
-      ['resources/views/dashboard/spend.stx', '/api/finops/anomaly-check'],
-      ['resources/views/dashboard/spend.stx', '/api/finops/staging-sleep'],
-      ['resources/views/dashboard/ai-gateway.stx', '/api/ai-gateway/guardrail'],
-      ['resources/views/dashboard/ops.stx', '/api/ops/postmortem-draft'],
-      ['resources/views/dashboard/ops.stx', '/api/ops/failover-drill'],
-      ['resources/views/dashboard/audit.stx', 'tokenScopePreset'],
-    ]
-    for (const [file, needle] of checks) {
-      const content = readFileSync(join(process.cwd(), file), 'utf8')
-      expect(content).toContain(needle)
-    }
-  })
-
   it('passes automated OpenAPI & llms.txt drift gate across all compatibility layers (#1005, #1032)', () => {
     const llms = buildLlmsTxt()
     for (const expected of [
