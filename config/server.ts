@@ -39,8 +39,9 @@ export default {
    * unreachable.
    */
   proxy: {
-    prefixes: ['/api/'],
-    paths: ['/llms.txt', '/llms-full.txt', '/health'],
+    // Public status pages and the Turborepo cache live outside /api.
+    prefixes: ['/api/', '/status/', '/v8/artifacts/'],
+    paths: ['/llms.txt', '/llms-full.txt', '/health', '/healthz', '/readyz', '/metrics', '/install.sh', '/.well-known/oauth-protected-resource'],
   },
 
   /**
@@ -75,7 +76,11 @@ export default {
    *
    * `buddy dev` prints the effective rules at boot.
    */
-  redirects: {},
+  redirects: {
+    '/demo': '/dashboard',
+    '/dashboard/fleet': '/dashboard',
+    '/dashboard/security': '/dashboard/posture',
+  },
 
   /**
    * **Domains**
