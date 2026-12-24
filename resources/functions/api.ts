@@ -103,6 +103,22 @@ export async function apiAction(url: string, options: { method?: string, body?: 
   return first.body.stepUpRequired === true && await confirmIdentity() ? send() : first
 }
 
+/**
+ * `apiAction` for a button: shows how it ended and returns what came back, or null when refused.
+ * `done` is the line to show, or a function that makes one from the answer.
+ */
+export async function apiDo(url: string, options: { method?: string, body?: unknown } = {}, done?: string | ((body: any) => string)): Promise<any> {
+  const res = await apiAction(url, options)
+  if (!res.ok) {
+    showToast(res.error, 'error')
+    return null
+  }
+  const text = typeof done === 'function' ? done(res.body) : done
+  if (text)
+    showToast(text)
+  return res.body
+}
+
 /** Where to go after signing in: a page of this site, and never another one. */
 export function safeNextPage(next: string | null | undefined): string {
   const origin = 'https://here.invalid'
