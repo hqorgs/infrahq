@@ -29,10 +29,16 @@ import {
   upsertTeamMember,
   withStateTransaction,
 } from '../Support/state-store'
+import type { SsoRole } from '../Support/sso-settings'
+import { isSsoRequired, markSsoSession, ssoSessionTeam } from '../Support/sso-settings'
 import { isTotpEnabled, verifySecondFactor } from './AccountSecurityService'
+import { enforceWorkspaceQuota } from './BillingService'
 
 const SESSION_TTL_SEC = 7 * 86_400
 export const MIN_PASSWORD_LENGTH = 10
+/** Shorter than a session of ours: whoever loses their account at the provider should be out the same day. */
+const SSO_SESSION_TTL_SEC = 12 * 3600
+const USE_SSO = 'This workspace uses single sign-on. Sign in with SSO instead.'
 const STEP_UP_TTL_MS = 5 * 60_000
 const ROLE_ORDER: InfraRole[] = ['viewer', 'operator', 'admin', 'owner']
 
@@ -91,6 +97,8 @@ function readInvite(token: string, email: string): TeamInviteRecord | Refused {
     return { ok: false, status: 400, error: 'This invitation is invalid or has expired. Ask for a new one.' }
   if (invite.email.toLowerCase() !== email.toLowerCase())
     return { ok: false, status: 403, error: 'This invitation was sent to a different email address.' }
+  if (isSsoRequired(invite.teamId, email, invite.role))
+    return { ok: false, status: 403, error: USE_SSO }
   return invite
 }
 
@@ -105,7 +113,8 @@ function joinWithInvite(invite: TeamInviteRecord, user: { id: string, email: str
   return true
 }
 
-function openSession(user: AppUserRecord, teamId: string, options: { stepUp?: boolean } = {}): string {
+function openSession(user: AppUserRecord, teamId: string, options: { stepUp?: boolean, sso?: boolean } = {}): string {
+  const expiresAt = Date.now() + (options.sso ? SSO_SESSION_TTL_SEC : SESSION_TTL_SEC) * 1000
   const rawSession = generateOpaqueToken('ihq_sess')
   const id = generateId('sess')
   insertAppSession({
@@ -113,22 +122,24 @@ function openSession(user: AppUserRecord, teamId: string, options: { stepUp?: bo
     userId: user.id,
     teamId,
     tokenHash: hashApiToken(rawSession),
-    expiresAt: new Date(Date.now() + SESSION_TTL_SEC * 1000).toISOString(),
+    expiresAt: new Date(expiresAt).toISOString(),
     createdAt: new Date().toISOString(),
   })
+  if (options.sso)
+    markSsoSession(id, { teamId, expiresAt })
   if (options.stepUp)
     markSessionStepUpVerified(id)
   return rawSession
 }
 
-function signedIn(user: AppUserRecord, teamId: string, sessionToken: string): SignedIn {
+function signedIn(user: AppUserRecord, teamId: string, sessionToken: string, maxAgeSec?: number): SignedIn {
   return {
     ok: true,
     user: { id: user.id, email: user.email, name: user.name },
     teamId,
     role: roleInTeam(teamId, user)?.role ?? 'viewer',
     sessionToken,
-    setCookie: buildSessionSetCookieHeader(sessionToken),
+    setCookie: buildSessionSetCookieHeader(sessionToken, maxAgeSec),
   }
 }
 
@@ -237,9 +248,13 @@ function enterWorkspace(user: AppUserRecord, options: { teamId?: string, inviteT
   }
   if (teamId && !findTeamMember(teamId, user.id))
     return { ok: false, status: 403, error: 'You are not a member of that workspace.' }
+  const own = teamId ? [] : listTeamsForUser(user.id)
+  teamId ||= own.find(team => !mustUseSso(team.id, user))?.id
   // Someone who left their last workspace gets a new one rather than a dead end.
-  teamId ||= listTeamsForUser(user.id)[0]?.id
-    ?? createTeamRecord({ name: `${user.name} Workspace`, createdBy: user.id, ownerEmail: user.email }).id
+  if (!teamId && own.length === 0)
+    teamId = createTeamRecord({ name: `${user.name} Workspace`, createdBy: user.id, ownerEmail: user.email }).id
+  if (!teamId || mustUseSso(teamId, user))
+    return { ok: false, status: 403, error: USE_SSO }
 
   const result = signedIn(user, teamId, openSession(user, teamId, { stepUp: options.method !== 'password' }))
   recordAuditLog({
@@ -251,6 +266,38 @@ function enterWorkspace(user: AppUserRecord, options: { teamId?: string, inviteT
     targetId: user.id,
     metadata: { method: options.method },
   })
+  return result
+}
+
+function mustUseSso(teamId: string, user: { id: string, email: string }): boolean {
+  const membership = findTeamMember(teamId, user.id)
+  return Boolean(membership && isSsoRequired(teamId, user.email, membership.role))
+}
+
+/**
+ * Signs in someone the workspace's own identity provider vouched for. An address
+ * seen for the first time gets an account, and a place in that workspace.
+ */
+export function signInWithSso(input: { teamId: string, email: string, name: string, role: SsoRole | null }): SignedIn | Refused {
+  const email = input.email.toLowerCase()
+  const known = findAppUserByEmail(email)
+  const user: AppUserRecord = known ?? { id: generateId('usr'), email, name: input.name.trim() || email.split('@')[0]!, passwordHash: '', createdAt: new Date().toISOString() }
+  const current = known && findTeamMember(input.teamId, known.id)
+  if (!current) {
+    const quota = enforceWorkspaceQuota(input.teamId, 'seats')
+    if (!quota.allowed)
+      return { ok: false, status: quota.status, error: quota.error }
+  }
+  // The provider's groups decide, except about an owner, who could otherwise be locked out of their own workspace.
+  const role = current?.role === 'owner' ? 'owner' : input.role ?? current?.role ?? 'viewer'
+  withStateTransaction(() => {
+    if (!known)
+      insertAppUser(user)
+    if (role !== current?.role)
+      upsertTeamMember({ id: current?.id ?? generateId('tm'), teamId: input.teamId, userId: user.id, email, role, joinedAt: current?.joinedAt ?? new Date().toISOString() })
+  })
+  const result = signedIn(user, input.teamId, openSession(user, input.teamId, { stepUp: true, sso: true }), SSO_SESSION_TTL_SEC)
+  recordAuditLog({ teamId: input.teamId, actor: email, role: result.role, action: 'auth.login', targetType: 'user', targetId: user.id, metadata: { method: 'sso', newAccount: !known, previousRole: current?.role ?? null } })
   return result
 }
 
@@ -272,6 +319,11 @@ export function switchSessionTeam(cookieHeader: string, teamId: string): { ok: t
   const access = roleInTeam(teamId, { id: session.userId, email: session.email })
   if (!access)
     return { ok: false, status: 403, error: 'You are not a member of that workspace.' }
+  const ssoTeam = ssoSessionTeam(session.sessionId)
+  if (ssoTeam && ssoTeam !== teamId)
+    return { ok: false, status: 403, error: 'You signed in with SSO, which is for this workspace only. Sign in with your password to open another one.' }
+  if (!ssoTeam && isSsoRequired(teamId, session.email, access.baseRole))
+    return { ok: false, status: 403, error: USE_SSO }
   updateSessionTeam(session.sessionId, teamId)
   return { ok: true, teamId, role: access.role }
 }
@@ -286,6 +338,8 @@ export interface SessionAuth {
   /** The role held permanently, without any temporary elevation. */
   baseRole: InfraRole
   mfaEnabled: boolean
+  /** Opened by the workspace's identity provider, which has no say over the account itself. */
+  viaSso: boolean
   stepUpRecent: boolean
 }
 
@@ -301,6 +355,10 @@ export function resolveSessionCookieAuth(cookieHeader: string): SessionAuth | nu
   const access = user && roleInTeam(session.teamId, user)
   if (!user || !access)
     return null
+  // A provider vouches for its own workspace, and one that insists on it accepts nothing else.
+  const ssoTeam = ssoSessionTeam(session.id)
+  if (ssoTeam ? ssoTeam !== session.teamId : isSsoRequired(session.teamId, user.email, access.baseRole))
+    return null
   return {
     sessionId: session.id,
     userId: user.id,
@@ -309,6 +367,7 @@ export function resolveSessionCookieAuth(cookieHeader: string): SessionAuth | nu
     teamId: session.teamId,
     ...access,
     mfaEnabled: Boolean(user.totpSecretEncrypted),
+    viaSso: Boolean(ssoTeam),
     stepUpRecent: Boolean(session.stepUpVerifiedAt && Date.now() - Date.parse(session.stepUpVerifiedAt) < STEP_UP_TTL_MS),
   }
 }

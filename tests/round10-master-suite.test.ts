@@ -58,12 +58,10 @@ import {
 import { auditDomainCertificatesExpiry } from '../app/Services/DnsProviderService'
 import {
   buildExternalSecretsSyncPlan,
-  configureEnterpriseSso,
   evaluateApprovalQuorum,
   generateComplianceEvidenceBundle,
   listWafRulePacks,
   planZeroDowntimeKeyRotation,
-  resolveScimRoleForGroups,
   scanPayloadForSecretLeaks,
   toggleWafRulePack,
   verifyAuditLogHashChain,
@@ -367,9 +365,6 @@ describe('Round 10 Pillars 2-6: Cloud Execution, Pantry Polyglot, Security, FinO
     expect(syncPlan.toPull).toEqual(['C'])
 
     expect(planZeroDowntimeKeyRotation({ keyType: 'laravel_app_key', currentKeyMask: 'base64:old' }).phases.length).toBe(4)
-
-    configureEnterpriseSso({ provider: 'okta', protocol: 'oidc', issuerUrl: 'https://okta.example.com', domain: 'team-a.io', enforced: true, scimEnabled: true, groupRoleMap: { SRE: 'admin', Devs: 'operator' } }, CTX_A)
-    expect(resolveScimRoleForGroups(CTX_A.teamId, ['Devs', 'SRE'])).toBe('admin')
 
     // 2-person approval blocks self-approval
     expect(evaluateApprovalQuorum({ requesterEmail: 'a@x.com', approverEmails: ['a@x.com', 'b@x.com'], requiredApprovals: 2 }).approved).toBe(false)

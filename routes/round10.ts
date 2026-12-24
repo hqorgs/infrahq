@@ -14,6 +14,7 @@ import { route } from '@stacksjs/router'
 import { evaluateAiGatewayBudgetGuardrail, investigateDeploymentOrCrashIncident } from '../app/Services/AiCopilotService'
 import { inspectLocalCredentialHealth } from '../app/Desktop/local-discovery'
 import { isCron } from '../app/Support/cron'
+import { configureSso, describeSso, disableSso, verifySsoDomain } from '../app/Services/SsoService'
 import { publicStatusPage, renderStatusPage, setPublicStatusPage } from '../app/Services/PublicStatusService'
 import { teamCloudAccess } from '../app/Services/CloudAccountAccess'
 import { buildAwsS3PresignedUrl,
@@ -31,10 +32,8 @@ import { buildSdkGeneratorManifest, exportWorkspaceTerraformHcl, generateGitHubA
 import { auditDomainCertificatesExpiry, MAX_AUDITED_DOMAINS } from '../app/Services/DnsProviderService'
 import {
   buildExternalSecretsSyncPlan,
-  configureEnterpriseSso,
   evaluateApprovalQuorum,
   generateComplianceEvidenceBundle,
-  getEnterpriseSsoConfig,
   listWafRulePacks,
   planZeroDowntimeKeyRotation,
   scanPayloadForSecretLeaks,
@@ -170,32 +169,47 @@ route.get('/api/compliance/evidence', (request: any) => {
 })
 
 route.get('/api/enterprise/sso', (request: any) => {
-  const g = guardCompat(request, 'inventory.view')
-  if (g.denied)
-    return g.denied
-  return compatJson({ sso: getEnterpriseSsoConfig(g.ctx.teamId) })
-})
-
-route.put('/api/enterprise/sso', (request: any) => {
   const g = guardCompat(request, 'teams.manage')
   if (g.denied)
     return g.denied
-  const body = readCompatBody(request)
-  if (!body.issuerUrl || !body.domain)
-    return compatValidationError('issuerUrl', 'issuerUrl and domain are required.')
-  // Whatever is not sent stays as it was.
-  const saved = getEnterpriseSsoConfig(g.ctx.teamId)
-  const cfg = configureEnterpriseSso({
-    provider: body.provider || saved?.provider || 'okta',
-    protocol: body.protocol ? (body.protocol === 'saml2' ? 'saml2' : 'oidc') : saved?.protocol ?? 'oidc',
-    issuerUrl: String(body.issuerUrl),
-    domain: String(body.domain),
-    enforced: Boolean(body.enforced ?? saved?.enforced),
-    scimEnabled: Boolean(body.scimEnabled ?? saved?.scimEnabled),
-    groupRoleMap: (body.groupRoleMap && typeof body.groupRoleMap === 'object') ? body.groupRoleMap : saved?.groupRoleMap ?? {},
-  }, g.ctx)
-  return compatJson({ sso: cfg })
+  return compatJson({ sso: describeSso(g.ctx.teamId) })
 })
+
+route.put('/api/enterprise/sso', (request: any) => {
+  const g = guardCompat(request, 'sso.manage')
+  if (g.denied)
+    return g.denied
+  const body = readCompatBody(request)
+  if (body.protocol && body.protocol !== 'oidc')
+    return compatValidationError('protocol', 'InfraHQ signs people in with OpenID Connect. SAML is not supported.')
+  const res = configureSso({
+    issuerUrl: String(body.issuerUrl || ''),
+    clientId: String(body.clientId || ''),
+    clientSecret: body.clientSecret ? String(body.clientSecret) : undefined,
+    domain: String(body.domain || ''),
+    enforced: typeof body.enforced === 'boolean' ? body.enforced : undefined,
+    groupRoleMap: body.groupRoleMap && typeof body.groupRoleMap === 'object' ? body.groupRoleMap : undefined,
+  }, g.ctx)
+  if (!res.ok)
+    return res.field ? compatValidationError(res.field, res.error) : compatJson({ message: res.error }, res.status)
+  return compatJson({ sso: res.sso })
+})
+
+route.delete('/api/enterprise/sso', (request: any) => {
+  const g = guardCompat(request, 'sso.manage')
+  if (g.denied)
+    return g.denied
+  disableSso(g.ctx)
+  return compatJson({ sso: describeSso(g.ctx.teamId) })
+})
+
+route.post('/api/enterprise/sso/verify-domain', async (request: any) => {
+  const g = guardCompat(request, 'sso.manage')
+  if (g.denied)
+    return g.denied
+  const res = await verifySsoDomain(g.ctx)
+  return res.ok ? compatJson({ sso: res.sso }) : compatJson({ message: res.error }, res.status)
+}).rateLimit(20, 'minute')
 
 route.post('/api/security/quorum/evaluate', (request: any) => {
   const g = guardCompat(request, 'deployments.create')

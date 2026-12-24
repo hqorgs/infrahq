@@ -1,12 +1,13 @@
 /**
  * Enterprise Security, Secret Leak Scanning, External KMS Sync, Dual-Key Rotation,
- * SAML/OIDC SSO + SCIM, 2-Person Approval Quorum, Hash-Chain Audit Verification,
+ * 2-Person Approval Quorum, Hash-Chain Audit Verification,
  * SOC 2 / HIPAA Evidence Bundles, and WAF Rule Packs (#942-#949).
  */
 import { createHash, randomBytes } from 'node:crypto'
 import type { AuthContext } from '../Support/team-permissions'
 import { generateId } from '../Support/crypto'
 import { listBackupSnapshots, listTeamMembers, recordAuditLog, verifyAuditLogChain } from '../Support/state-store'
+import { getSsoSettings, isSsoReady } from '../Support/sso-settings'
 import { PersistentCompatStore } from './Compat/CompatStore'
 
 // ---------------------------------------------------------------------------
@@ -116,60 +117,6 @@ export function planZeroDowntimeKeyRotation(input: {
 }
 
 // ---------------------------------------------------------------------------
-// #945 SAML 2.0 / OIDC Enterprise SSO & SCIM Group Mapping
-// ---------------------------------------------------------------------------
-export interface EnterpriseSsoConfig {
-  teamId: string
-  provider: 'okta' | 'google-workspace' | 'entra-id' | 'custom-oidc'
-  protocol: 'saml2' | 'oidc'
-  issuerUrl: string
-  domain: string
-  enforced: boolean
-  scimEnabled: boolean
-  groupRoleMap: Record<string, 'owner' | 'admin' | 'operator' | 'viewer'>
-  updatedAt: string
-}
-
-const ssoConfigStore = new PersistentCompatStore<EnterpriseSsoConfig>('enterprise:sso')
-
-export function configureEnterpriseSso(input: Omit<EnterpriseSsoConfig, 'teamId' | 'updatedAt'>, ctx: AuthContext): EnterpriseSsoConfig {
-  const cfg: EnterpriseSsoConfig = {
-    ...input,
-    teamId: ctx.teamId,
-    updatedAt: new Date().toISOString(),
-  }
-  ssoConfigStore.set(ctx.teamId, cfg)
-  recordAuditLog({
-    teamId: ctx.teamId,
-    actor: ctx.actorEmail,
-    role: ctx.role,
-    action: 'enterprise.sso_configured',
-    targetType: 'sso',
-    targetId: ctx.teamId,
-    metadata: { provider: cfg.provider, protocol: cfg.protocol, scimEnabled: cfg.scimEnabled },
-  })
-  return cfg
-}
-
-export function getEnterpriseSsoConfig(teamId: string): EnterpriseSsoConfig | null {
-  return ssoConfigStore.get(teamId) || null
-}
-
-export function resolveScimRoleForGroups(teamId: string, groups: string[]): 'owner' | 'admin' | 'operator' | 'viewer' {
-  const cfg = ssoConfigStore.get(teamId)
-  if (!cfg)
-    return 'viewer'
-  const rank: Record<'owner' | 'admin' | 'operator' | 'viewer', number> = { viewer: 1, operator: 2, admin: 3, owner: 4 }
-  let best: 'owner' | 'admin' | 'operator' | 'viewer' = 'viewer'
-  for (const g of groups) {
-    const mapped = cfg.groupRoleMap[g]
-    if (mapped && rank[mapped] > rank[best])
-      best = mapped
-  }
-  return best
-}
-
-// ---------------------------------------------------------------------------
 // #946 2-Person Approval Quorum Enforcement
 // ---------------------------------------------------------------------------
 export function evaluateApprovalQuorum(input: {
@@ -220,7 +167,7 @@ export function generateComplianceEvidenceBundle(teamId: string, profile: 'soc2'
   const auditChain = verifyAuditLogHashChain(teamId)
   const members = listTeamMembers(teamId)
   const backups = listBackupSnapshots(teamId).filter(b => b.status !== 'simulated')
-  const sso = getEnterpriseSsoConfig(teamId)
+  const sso = getSsoSettings(teamId)
   const generatedAt = new Date().toISOString()
   const bundle = {
     bundleId: generateId('evd'),
@@ -232,7 +179,7 @@ export function generateComplianceEvidenceBundle(teamId: string, profile: 'soc2'
       auditLogIntegrity: { status: auditChain.valid ? 'pass' : 'fail', ...auditChain },
       rbacAccessMatrix: { status: 'pass', memberCount: members.length, roles: members.map(m => ({ email: m.email, role: m.role })) },
       backupVerification: { status: backups.some(b => b.status === 'verified') ? 'pass' : 'warning', verifiedCount: backups.filter(b => b.status === 'verified').length, totalSnapshots: backups.length },
-      enterpriseSso: { status: sso?.enforced ? 'pass' : 'advisory', provider: sso?.provider || 'not-configured' },
+      enterpriseSso: { status: isSsoReady(sso) && sso.enforced ? 'pass' : 'advisory', provider: isSsoReady(sso) ? sso.issuerUrl : 'not-configured' },
     },
   }
   const bundleSha256 = createHash('sha256').update(JSON.stringify(bundle)).digest('hex')

@@ -86,5 +86,7 @@ export default {
     'teams.manage': ['owner', 'admin'],
     'audit.view': ['owner', 'admin'],
     'billing.manage': ['owner'],
+    // Whoever sets the identity provider can sign in as anybody of its domain.
+    'sso.manage': ['owner'],
   } as const,
 } as const

@@ -4,6 +4,7 @@ import { emitInfraEvent } from './Listeners/InfraEventListener'
 import { evaluatePolicyRunbooks } from './Services/AdvancedOpsService'
 import { purgeExpiredPasskeyChallenges } from './Services/PasskeyService'
 import { purgeExpiredPasswordResets } from './Services/PasswordResetService'
+import { purgeExpiredSsoRecords } from './Services/SsoService'
 import { getFleetSnapshot } from './Services/InfraInventoryService'
 import { sendOwnStatusHeartbeat, shipOwnStructuredLog } from './Services/SelfTelemetryService'
 import { enforceBudgetCircuitBreaker } from './Services/ServerlessAndAiService'
@@ -201,6 +202,7 @@ export const scheduledJobs = [
     handler: async () => {
       pruneExpiredRecords()
       purgeExpiredPasswordResets()
+      purgeExpiredSsoRecords()
     },
   },
 ]

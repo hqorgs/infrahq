@@ -20,6 +20,7 @@ const codeInput = useRef('code')
 onMount(() => {
   inviteToken.set(searchParams.get('invite') || '')
   nextPage.set(safeNextPage(searchParams.get('next')))
+  errorMsg.set(ssoFailureMessage(searchParams.get('sso')))
 })
 
 function finish(res: { ok: boolean, error: string }) {
@@ -51,6 +52,24 @@ async function submitLogin() {
     return
   }
   finish(res)
+}
+
+async function submitSso() {
+  if (submitting())
+    return
+  errorMsg.set('')
+  if (!email().trim().includes('@')) {
+    errorMsg.set('Enter your work email address first.')
+    return
+  }
+  submitting.set(true)
+  const res = await apiAction('/api/auth/sso/start', { body: { email: email().trim(), next: nextPage() } })
+  if (res.ok) {
+    location.assign(res.body.url)
+    return
+  }
+  errorMsg.set(res.error)
+  submitting.set(false)
 }
 
 async function submitPasskey() {
@@ -88,6 +107,7 @@ async function submitPasskey() {
       </div>
       <button type="submit" :disabled="submitting()" class="px-4 py-2.5 w-full font-semibold text-accent-ink text-sm bg-accent-solid hover:bg-accent-solid-hover rounded-control disabled:opacity-60" :text="submitting() ? 'Signing in...' : 'Sign In'">Sign In</button>
       <button type="button" @click="submitPasskey()" :disabled="submitting()" class="px-3 py-2 w-full font-medium text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control disabled:opacity-60">Sign In with a Passkey</button>
+      <button type="button" @click="submitSso()" :disabled="submitting()" class="px-3 py-2 w-full font-medium text-fg-strong text-xs bg-surface hover:bg-panel border border-line rounded-control disabled:opacity-60">Sign In with SSO</button>
     </form>
     <p class="mt-6 text-center text-fg-muted text-xs">New to InfraHQ? <a :href="inviteToken() ? `/auth/register?invite=${encodeURIComponent(inviteToken())}` : '/auth/register'" href="/auth/register" class="text-accent hover:underline">Create an account</a></p>
   </div>

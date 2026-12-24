@@ -27,6 +27,8 @@ export interface AuthContext {
   expiresAt?: string
   /** The role held permanently, when `role` is a temporary elevation of it. */
   baseRole?: InfraRole
+  /** Signed in through a workspace's identity provider, which vouches for that workspace alone. */
+  oneWorkspace?: boolean
   /** The account uses two-factor authentication and has not confirmed a code lately. */
   stepUpRequired?: boolean
 }
@@ -123,7 +125,7 @@ export function canIssueTokenWith(
 export function listTeamsVisibleTo(ctx: AuthContext): TeamRecord[] {
   if (ctx.authMethod === 'local-dev')
     return listTeams()
-  const own = ctx.authMethod === 'session' ? listTeamsForUser(ctx.userId) : []
+  const own = ctx.authMethod === 'session' && !ctx.oneWorkspace ? listTeamsForUser(ctx.userId) : []
   const active = getTeam(ctx.teamId)
   return own.length || !active ? own : [active]
 }
@@ -204,6 +206,7 @@ export function resolveAuthContext(request: any): AuthContext | null {
         role: sess.role,
         baseRole: sess.baseRole,
         stepUpRequired: sess.mfaEnabled && !sess.stepUpRecent,
+        oneWorkspace: sess.viaSso,
         authMethod: 'session',
         scopes: ['*'],
       }

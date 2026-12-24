@@ -71,8 +71,10 @@ import {
   signPreviewUnlockToken,
 } from '../app/Services/PreviewAuthService'
 import { canMailResetLinks, mailPasswordResetLink, resetPassword } from '../app/Services/PasswordResetService'
+import { beginSso, finishSso } from '../app/Services/SsoService'
 import { publicStatusPage } from '../app/Services/PublicStatusService'
 import { requestIp } from '../app/Support/client-ip'
+import { safeNextPage } from '../resources/functions/api'
 import { guard, jsonStatus, readBody, readParam } from '../app/Support/http'
 import { activeRealtimeChannelStats } from '../app/Support/realtime-bus'
 import {
@@ -94,6 +96,16 @@ import { readRequestHeader } from '../app/Support/team-permissions'
 /** The signed-in person behind a request. Account settings are theirs alone, so no API token will do. */
 function readSession(request: any): SessionAuth | null {
   return resolveSessionCookieAuth(readRequestHeader(request, 'cookie'))
+}
+
+/** For what belongs to the account and not to one workspace: its second factors and its invitations. */
+function readAccountSession(request: any): SessionAuth | Response {
+  const session = readSession(request)
+  if (!session)
+    return signInRequired()
+  return session.viaSso
+    ? jsonStatus({ ok: false, error: 'You signed in with SSO. Sign in with your password to change this.' }, 403)
+    : session
 }
 
 function signInRequired(): Response {
@@ -150,6 +162,23 @@ route.post('/auth/password/reset', (request: any) => {
   return jsonStatus(res, res.ok ? 200 : res.status, { 'cache-control': 'no-store' })
 }).skipCsrf().rateLimit(10, 'minute')
 
+route.post('/auth/sso/start', async (request: any) => {
+  const body = readBody(request)
+  const res = await beginSso(String(body.email || ''), safeNextPage(text(body.next)))
+  return res.ok
+    ? jsonStatus({ ok: true, url: res.url }, 200, { 'set-cookie': res.setCookie, 'cache-control': 'no-store' })
+    : jsonStatus(res, res.status)
+}).skipCsrf().rateLimit(20, 'minute')
+
+route.get('/auth/sso/callback', async (request: any) => {
+  const query = new URL(request.url).searchParams
+  const res = await finishSso({ state: query.get('state') ?? '', code: query.get('code') ?? '', cookieHeader: readRequestHeader(request, 'cookie') })
+  const headers = new Headers({ 'location': res.ok ? res.next : `/auth/login?sso=${res.reason}`, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'set-cookie': res.clearCookie })
+  if (res.ok)
+    headers.append('set-cookie', res.setCookie)
+  return new Response(null, { status: 302, headers })
+}).rateLimit(30, 'minute')
+
 route.post('/auth/logout', (request: any) => {
   const clearCookie = logoutSessionCookie(readRequestHeader(request, 'cookie'))
   return jsonStatus({ ok: true }, 200, { 'set-cookie': clearCookie })
@@ -167,7 +196,7 @@ route.get('/auth/me', (request: any) => {
     stepUpRecent: sess.stepUpRecent,
     mfaEnabled: sess.mfaEnabled,
     passkeys: listPasskeys(sess.userId),
-    teams: listTeamsForUser(sess.userId),
+    teams: listTeamsForUser(sess.userId).filter(team => !sess.viaSso || team.id === sess.teamId),
   })
 })
 
@@ -177,9 +206,9 @@ route.post('/auth/switch-team', (request: any) => {
 })
 
 route.post('/auth/invites/accept', (request: any) => {
-  const sess = readSession(request)
-  if (!sess)
-    return signInRequired()
+  const sess = readAccountSession(request)
+  if (sess instanceof Response)
+    return sess
   const res = acceptInvite(String(readBody(request).inviteToken || ''), { id: sess.userId, email: sess.email })
   if (res.ok)
     switchSessionTeam(readRequestHeader(request, 'cookie'), res.teamId)
@@ -196,9 +225,9 @@ route.post('/auth/step-up', (request: any) => {
 }).rateLimit(10, 'minute')
 
 route.post('/auth/totp/setup', (request: any) => {
-  const sess = readSession(request)
-  if (!sess)
-    return signInRequired()
+  const sess = readAccountSession(request)
+  if (sess instanceof Response)
+    return sess
   // Someone who walked up to an open browser must not be able to lock its owner out.
   const confirmed = stepUpSession(sess, { password: text(readBody(request).password) })
   if (!sess.mfaEnabled && !confirmed.ok)
@@ -208,25 +237,25 @@ route.post('/auth/totp/setup', (request: any) => {
 }).rateLimit(10, 'minute')
 
 route.post('/auth/totp/confirm', (request: any) => {
-  const sess = readSession(request)
-  if (!sess)
-    return signInRequired()
+  const sess = readAccountSession(request)
+  if (sess instanceof Response)
+    return sess
   const res = confirmTotpEnrollment(sess, String(readBody(request).code || ''))
   return jsonStatus(res, res.ok ? 200 : res.status, { 'cache-control': 'no-store' })
 }).rateLimit(10, 'minute')
 
 route.post('/auth/totp/disable', (request: any) => {
-  const sess = readSession(request)
-  if (!sess)
-    return signInRequired()
+  const sess = readAccountSession(request)
+  if (sess instanceof Response)
+    return sess
   const res = disableTotp(sess, String(readBody(request).code || ''))
   return jsonStatus(res, res.ok ? 200 : res.status)
 }).rateLimit(10, 'minute')
 
 route.post('/auth/passkeys/setup', (request: any) => {
-  const sess = readSession(request)
-  if (!sess)
-    return signInRequired()
+  const sess = readAccountSession(request)
+  if (sess instanceof Response)
+    return sess
   const body = readBody(request)
   if (!sess.stepUpRecent) {
     const confirmed = stepUpSession(sess, { code: text(body.code), password: text(body.password) })
@@ -237,18 +266,18 @@ route.post('/auth/passkeys/setup', (request: any) => {
 }).rateLimit(10, 'minute')
 
 route.post('/auth/passkeys', async (request: any) => {
-  const sess = readSession(request)
-  if (!sess)
-    return signInRequired()
+  const sess = readAccountSession(request)
+  if (sess instanceof Response)
+    return sess
   const body = readBody(request)
   const res = await finishPasskeyRegistration(sess, { challengeId: String(body.challengeId || ''), credential: body.credential, label: text(body.label) })
   return jsonStatus(res, res.ok ? 201 : res.status)
 }).rateLimit(10, 'minute')
 
 route.delete('/auth/passkeys/{id}', (request: any) => {
-  const sess = readSession(request)
-  if (!sess)
-    return signInRequired()
+  const sess = readAccountSession(request)
+  if (sess instanceof Response)
+    return sess
   return removePasskey(sess, readParam(request, 'id'))
     ? response.json({ ok: true })
     : jsonStatus({ ok: false, error: 'Passkey not found' }, 404)

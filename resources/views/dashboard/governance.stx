@@ -1,17 +1,19 @@
 @extends('layouts/dashboard')
 
 <script server>
-import { getEnterpriseSsoConfig, listWafRulePacks } from '../../../app/Services/EnterpriseSecurityService'
+import { listWafRulePacks } from '../../../app/Services/EnterpriseSecurityService'
+import { describeSso } from '../../../app/Services/SsoService'
 import { pageWorkspace } from '../../../app/Support/page-context'
 
 definePageMeta({ middleware: ['workspace'] })
 
-const { teamId } = pageWorkspace()
+const { teamId, can } = pageWorkspace()
 const pageTitle = 'Enterprise Governance, Policy-as-Code & OSCAL Compliance'
 const navActive = '/dashboard/governance'
 const govSeedJson = JSON.stringify({
   wafPacks: listWafRulePacks(teamId),
-  sso: getEnterpriseSsoConfig(teamId),
+  sso: can('teams.manage') ? describeSso(teamId) : null,
+  isOwner: can('sso.manage'),
 }).replace(/</g, '\\u003c')
 </script>
 
@@ -32,9 +34,14 @@ const licenseResult = state<any>(null)
 const secretScanInput = state('')
 const secretScanOut = state<any>(null)
 const wafPacks = state<any[]>([])
+const isOwner = state(false)
+const sso = state<any>(null)
 const ssoIssuer = state('')
+const ssoClientId = state('')
+const ssoSecret = state('')
 const ssoDomain = state('')
-const ssoScim = state(false)
+const ssoGroups = state('')
+const ssoEnforced = state(false)
 const rotationPlan = state<any>(null)
 
 const names = (text: string) => text.split(/[\s,]+/).filter(Boolean)
@@ -49,11 +56,41 @@ async function toggleWafPack(pack: any) {
     wafPacks.set(body.packs || [])
 }
 
+function showSso(next: any) {
+  if (!next)
+    return
+  sso.set(next)
+  ssoIssuer.set(next.issuerUrl)
+  ssoClientId.set(next.clientId)
+  ssoSecret.set('')
+  ssoDomain.set(next.domain)
+  ssoEnforced.set(next.enforced)
+  ssoGroups.set(Object.entries(next.groupRoleMap).map(([group, role]) => `${group} = ${role}`).join('\n'))
+}
+
 async function saveSsoConfig() {
-  await apiDo('/api/enterprise/sso', {
+  const groups = ssoGroups().split('\n').map(line => line.split('=').map(part => part.trim())).filter(parts => parts[0])
+  const body = await apiDo('/api/enterprise/sso', {
     method: 'PUT',
-    body: { issuerUrl: ssoIssuer().trim(), domain: ssoDomain().trim(), scimEnabled: ssoScim() },
-  }, 'Saved. Sign-in does not use it yet.')
+    body: {
+      issuerUrl: ssoIssuer().trim(),
+      clientId: ssoClientId().trim(),
+      clientSecret: ssoSecret() || undefined,
+      domain: ssoDomain().trim(),
+      enforced: ssoEnforced(),
+      groupRoleMap: Object.fromEntries(groups.map(([group, role = '']) => [group, role.toLowerCase()])),
+    },
+  }, 'Single sign-on saved')
+  showSso(body?.sso)
+}
+
+async function verifySsoDomain() {
+  showSso((await apiDo('/api/enterprise/sso/verify-domain', {}, 'Domain verified'))?.sso)
+}
+
+async function removeSso() {
+  if (await stxConfirm('Turn single sign-on off? Everyone signs in with a password again.'))
+    showSso((await apiDo('/api/enterprise/sso', { method: 'DELETE' }, 'Single sign-on is off'))?.sso)
 }
 
 async function planKeyRotation() {
@@ -97,11 +134,8 @@ onMount(() => {
     const raw = (globalThis as any).document?.getElementById?.('ihq-governance-seed')?.getAttribute?.('data-seed')
     if (raw) {
       const seed = JSON.parse(raw)
-      if (seed.sso) {
-        ssoIssuer.set(seed.sso.issuerUrl || '')
-        ssoDomain.set(seed.sso.domain || '')
-        ssoScim.set(Boolean(seed.sso.scimEnabled))
-      }
+      isOwner.set(Boolean(seed.isOwner))
+      showSso(seed.sso)
       if (Array.isArray(seed.wafPacks))
         wafPacks.set(seed.wafPacks)
     }
@@ -206,13 +240,50 @@ onMount(() => {
       </div>
       <div class="pt-3 border-line border-t">
         <h2 class="font-semibold text-fg-strong text-sm">Single sign-on</h2>
-        <p class="mt-0.5 text-fg-muted text-xs">You can store the details of your identity provider. Sign-in does not use them yet.</p>
+        <p class="mt-0.5 text-fg-muted text-xs">People of your company sign in with Okta, Entra ID, Google Workspace or any other OpenID Connect provider.</p>
       </div>
-      <div class="flex flex-wrap gap-2 items-center">
-        <input aria-label="OIDC Issuer URL" type="text" :value="ssoIssuer()" @input="ssoIssuer.set($event.target.value)" placeholder="OIDC Issuer URL" class="flex-1 px-2.5 py-1.5 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
-        <input aria-label="Domain" type="text" :value="ssoDomain()" @input="ssoDomain.set($event.target.value)" placeholder="Domain" class="px-2.5 py-1.5 w-32 font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
-        <button type="button" @click="saveSsoConfig()" :disabled="!ssoIssuer().trim() || !ssoDomain().trim()" class="disabled:opacity-50 px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Save</button>
-      </div>
+      <p :show="!isOwner()" class="text-fg-muted text-xs" :text="sso()?.ready ? `On for ${sso().domain}. Only an owner can change it.` : 'Only an owner can set this up.'"></p>
+      <form :show="isOwner()" class="flex flex-col gap-3" @submit.prevent="saveSsoConfig()">
+        <p class="text-fg-muted text-xs">Give your provider this redirect address: <code class="font-mono text-fg-strong break-all" :text="sso()?.redirectUri || ''"></code></p>
+        <div class="grid gap-3 grid-cols-1 sm:grid-cols-2">
+          <div>
+            <label for="sso-issuer" class="block mb-1 text-fg-muted text-xs">Issuer address</label>
+            <input id="sso-issuer" type="url" :value="ssoIssuer()" @input="ssoIssuer.set($event.target.value)" placeholder="https://example.okta.com" class="px-2.5 py-1.5 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          </div>
+          <div>
+            <label for="sso-domain" class="block mb-1 text-fg-muted text-xs">Email domain</label>
+            <input id="sso-domain" type="text" :value="ssoDomain()" @input="ssoDomain.set($event.target.value)" placeholder="example.com" class="px-2.5 py-1.5 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          </div>
+          <div>
+            <label for="sso-client" class="block mb-1 text-fg-muted text-xs">Client ID</label>
+            <input id="sso-client" type="text" :value="ssoClientId()" @input="ssoClientId.set($event.target.value)" placeholder="" class="px-2.5 py-1.5 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          </div>
+          <div>
+            <label for="sso-secret" class="block mb-1 text-fg-muted text-xs">Client secret</label>
+            <input id="sso-secret" type="password" :value="ssoSecret()" @input="ssoSecret.set($event.target.value)"  autocomplete="off" :placeholder="sso()?.hasClientSecret ? 'Saved. Enter one to replace it' : ''" class="px-2.5 py-1.5 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control" />
+          </div>
+        </div>
+        <div>
+          <label for="sso-groups" class="block mb-1 text-fg-muted text-xs">Roles by group, one per line. Anyone else starts as a viewer.</label>
+          <textarea id="sso-groups" rows="3" placeholder="platform-team = admin" :value="ssoGroups()" @input="ssoGroups.set($event.target.value)" class="px-2.5 py-1.5 w-full font-mono text-fg-strong text-xs bg-surface border border-line rounded-control"></textarea>
+        </div>
+        <label class="flex gap-2 items-start text-fg text-xs">
+          <input type="checkbox" :checked="ssoEnforced()" @change="ssoEnforced.set($event.target.checked)" :disabled="!sso()?.ready" />
+          <span>Refuse passwords for this domain. Owners keep theirs, so nobody is locked out if the provider fails.</span>
+        </label>
+        <div class="flex flex-wrap gap-2">
+          <button type="submit" :disabled="!ssoIssuer().trim() || !ssoClientId().trim() || !ssoDomain().trim()" class="disabled:opacity-50 px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Save</button>
+          <button type="button" :show="Boolean(sso()?.configured)" @click="removeSso()" class="px-3 py-1.5 font-medium text-danger text-xs bg-surface border border-line rounded-control">Turn off</button>
+        </div>
+        <div :show="Boolean(sso()?.dnsRecord)" class="p-3 bg-surface border border-line rounded-control">
+          <p class="font-medium text-xs" :class="sso()?.domainVerified ? 'text-success' : 'text-fg-strong'" :text="sso()?.domainVerified ? 'The domain is verified.' : 'Show that the domain is yours: add this TXT record, then verify.'"></p>
+          <div :show="!sso()?.domainVerified" class="flex flex-col gap-1 mt-2">
+            <code class="font-mono text-fg-strong text-xs break-all" :text="sso()?.dnsRecord?.name || ''"></code>
+            <code class="font-mono text-fg-strong text-xs break-all" :text="sso()?.dnsRecord?.value || ''"></code>
+            <button type="button" @click="verifySsoDomain()" class="self-start mt-1 px-3 py-1.5 font-semibold text-accent-ink text-xs bg-accent-solid rounded-control">Verify</button>
+          </div>
+        </div>
+      </form>
     </div>
   </div>
 </div>

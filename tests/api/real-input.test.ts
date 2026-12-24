@@ -61,11 +61,14 @@ describe('answers that depend on what is sent', () => {
     expect((await call('POST', path, { environmentId: 'env-nowhere' })).status).toBe(404)
   })
 
-  it('keep the sign-in settings that were not sent again', async () => {
-    const first = { provider: 'entra-id', protocol: 'saml2', issuerUrl: 'https://login.example.com', domain: 'example.com', groupRoleMap: { sre: 'operator' }, scimEnabled: true }
-    expect((await call('PUT', '/api/enterprise/sso', first)).status).toBe(200)
-    const { body } = await call('PUT', '/api/enterprise/sso', { issuerUrl: 'https://sso.example.com', domain: 'example.com' })
-    expect(body.sso).toMatchObject({ ...first, issuerUrl: 'https://sso.example.com' })
+  it('say what is missing from the sign-in settings', async () => {
+    const good = { issuerUrl: 'https://login.example.com', clientId: 'infrahq', clientSecret: 'shh', domain: 'example.com' }
+    for (const [field, value] of [['issuerUrl', 'http://10.0.0.1'], ['clientId', ''], ['clientSecret', ''], ['domain', 'not a domain'], ['groupRoleMap', { sre: 'owner' }], ['protocol', 'saml2']] as const) {
+      const { status, body } = await call('PUT', '/api/enterprise/sso', { ...good, [field]: value })
+      expect({ field, status, named: Object.keys(body.errors ?? {}) }).toEqual({ field, status: 422, named: [field] })
+    }
+    const { status, body } = await call('PUT', '/api/enterprise/sso', good)
+    expect({ status, ready: body.sso?.ready, says: JSON.stringify(body).includes('shh') }).toEqual({ status: 200, ready: false, says: false })
   })
 })
 
