@@ -3,16 +3,14 @@
  * Deployment Skew Protection (`#316`) for zero-ChunkLoadError atomic swaps.
  */
 import * as crypto from 'node:crypto'
-import { getDeployment, getEnvironment, listDeployments } from '../Support/state-store'
-
-function previewSigningKey(): string {
-  return process.env.APP_KEY || 'infrahq-preview-auth-dev-key-012345'
-}
+import { ipInRanges, isValidCidr } from '../Support/client-ip'
+import { signingKey } from '../Support/crypto'
+import { getDeployment, getEnvironment, getOverrideValue, listDeployments, setOverride } from '../Support/state-store'
 
 export function signPreviewUnlockToken(environmentId: string, subject: string, ttlSeconds = 14_400): string {
   const exp = Math.floor(Date.now() / 1000) + ttlSeconds
   const payload = Buffer.from(JSON.stringify({ envId: environmentId, sub: subject, exp })).toString('base64url')
-  const sig = crypto.createHmac('sha256', previewSigningKey()).update(payload).digest('base64url')
+  const sig = crypto.createHmac('sha256', signingKey('preview-unlock')).update(payload).digest('base64url')
   return `${payload}.${sig}`
 }
 
@@ -20,7 +18,7 @@ export function verifyPreviewUnlockToken(token: string, expectedEnvId: string): 
   const [payload, sig] = token.trim().split('.')
   if (!payload || !sig)
     return { ok: false, error: 'Malformed preview unlock token' }
-  const expected = crypto.createHmac('sha256', previewSigningKey()).update(payload).digest('base64url')
+  const expected = crypto.createHmac('sha256', signingKey('preview-unlock')).update(payload).digest('base64url')
   const a = Buffer.from(sig, 'utf8')
   const b = Buffer.from(expected, 'utf8')
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b))
@@ -36,6 +34,21 @@ export function verifyPreviewUnlockToken(token: string, expectedEnvId: string): 
   catch {
     return { ok: false, error: 'Corrupt preview unlock payload' }
   }
+}
+
+/** The addresses and ranges an environment lets in. An empty list lets nobody in. */
+export function getPreviewAllowedIps(environmentId: string, teamId: string): string[] {
+  const raw = getOverrideValue('preview_allowed_ips', environmentId, teamId)
+  return raw ? JSON.parse(raw) as string[] : []
+}
+
+export function setPreviewAllowedIps(environmentId: string, teamId: string, entries: string[]): { ok: true, allowedIps: string[] } | { ok: false, error: string } {
+  const allowedIps = [...new Set(entries.map(entry => entry.trim()).filter(Boolean))]
+  const invalid = allowedIps.find(entry => !isValidCidr(entry))
+  if (invalid)
+    return { ok: false, error: `"${invalid}" is not an IP address or CIDR range.` }
+  setOverride('preview_allowed_ips', environmentId, JSON.stringify(allowedIps), teamId)
+  return { ok: true, allowedIps }
 }
 
 export function evaluatePreviewForwardAuth(input: {
@@ -75,8 +88,7 @@ export function evaluatePreviewForwardAuth(input: {
 
   // ip-allowlist
   const ip = (input.clientIp || '').trim()
-  const allow = input.allowedIps ?? ['127.0.0.1']
-  if (ip && allow.includes(ip))
+  if (ipInRanges(ip, input.allowedIps ?? getPreviewAllowedIps(env.id, env.teamId)))
     return { allowed: true, status: 200, reason: 'ip-allowlist-matched' }
   return { allowed: false, status: 403, reason: `Client IP ${ip || 'unknown'} is not in preview allowlist` }
 }

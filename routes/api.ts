@@ -10,8 +10,10 @@ import { applyVaporManifestYaml } from '../app/Services/Compat/VaporCompatServic
 import { listEnvoyerProjects, triggerEnvoyerZeroDowntimeDeploy } from '../app/Services/EnvoyerDeploymentService'
 import { scanPayloadForSecretLeaks } from '../app/Services/EnterpriseSecurityService'
 import { analyzeCrossCloudArbitrage } from '../app/Services/ReliabilityFinOpsMoatService'
-import { clusterLogPatterns, diffEnvironmentsSideBySide, evaluatePolicyAdmission, executeGuardedStudioQuery } from '../app/Services/DevDatabaseAndAiService'
+import { clusterLogPatterns, diffEnvironmentsSideBySide, evaluatePolicyAdmission } from '../app/Services/DevDatabaseAndAiService'
+import { executeGuardedStudioQuery } from '../app/Services/DatabaseStudioService'
 import { estimateRegionCarbonFootprint, planCompetitorMigration, SELF_HOSTED_MARKETPLACE_BLUEPRINTS } from '../app/Services/EnterpriseAndEcosystemService'
+import { issueApiToken, revokeToken } from '../app/Services/ApiTokenService'
 import { provisionSingleHqService } from '../app/Services/HqProvisioningService'
 import { trackOwnUsageEvent } from '../app/Services/SelfTelemetryService'
 import {
@@ -127,7 +129,6 @@ import {
   listStoredAccounts,
   listTeamInvites,
   listTeamMembers,
-  listTeams,
   listWebhookDeliveries,
   listWebhooks,
   normalizeTeamSlug,
@@ -135,7 +136,6 @@ import {
   recordCronHeartbeat,
   registerPushToken,
   removeTeamMember,
-  revokeApiToken,
   revokeTeamInvite,
   saveBudgetSettings,
   saveCloudCredits,
@@ -147,10 +147,13 @@ import {
   verifyAuditLogChain,
 } from '../app/Support/state-store'
 import {
+  type AuthContext,
   authorizeRequest,
   canIssueTokenWith,
   type InfraPermission,
+  listTeamsVisibleTo,
   readRequestHeader,
+  ROLE_RANK,
   verifyOidcWorkloadJwt,
 } from '../app/Support/team-permissions'
 
@@ -193,6 +196,11 @@ function guard(request: any, permission: InfraPermission) {
     return { denied: jsonStatus({ ok: false, error: auth.error }, auth.status) }
   }
   return { ctx: auth.ctx }
+}
+
+/** Tells the browser to ask for the authenticator code and try again. */
+function stepUpNeeded(): Response {
+  return jsonStatus({ ok: false, stepUpRequired: true, error: 'Confirm it is you with your authenticator code first.' }, 403)
 }
 
 function computeAdjustedPosture(
@@ -855,28 +863,19 @@ route.post('/tokens', (request: any) => {
   const g = guard(request, 'keys.manage')
   if (g.denied)
     return g.denied
+  if (g.ctx.stepUpRequired)
+    return stepUpNeeded()
   const body = readBody(request)
-  const requestedRole = String(body.role || 'operator')
-  const requestedScopes = Array.isArray(body.scopes) && body.scopes.length ? body.scopes.map(String) : ['*']
-  const escalationCheck = canIssueTokenWith(g.ctx, requestedRole, requestedScopes)
-  if (!escalationCheck.ok)
-    return response.json({ ok: false, error: escalationCheck.error }, 403)
-
-  const plainToken = generateOpaqueToken('ihq_pat')
-  const id = generateId('tok')
-  const expiresAt = new Date(Date.now() + Math.min(90, Math.max(1, Number(body.expiryDays ?? 90))) * 86_400_000).toISOString()
-  insertApiToken({
-    id,
-    teamId: g.ctx.teamId,
-    label: String(body.label || 'CLI / MCP Token').trim(),
-    tokenHash: hashApiToken(plainToken),
-    role: escalationCheck.role,
-    scopes: escalationCheck.scopes,
-    expiresAt,
-    createdAt: new Date().toISOString(),
+  const list = (value: unknown) => Array.isArray(value) ? value.map(String) : undefined
+  const issued = issueApiToken(g.ctx, {
+    label: body.label ? String(body.label) : undefined,
+    role: body.role ? String(body.role) : undefined,
+    scopes: list(body.scopes),
+    allowedProjects: list(body.allowedProjects),
+    allowedCidrs: list(body.allowedCidrs),
+    expiryDays: body.expiryDays === undefined ? undefined : Number(body.expiryDays),
   })
-  recordAuditLog({ teamId: g.ctx.teamId, actor: g.ctx.actorEmail, role: g.ctx.role, action: 'token.created', targetType: 'api_token', targetId: id, metadata: { role: escalationCheck.role, scopes: escalationCheck.scopes, expiresAt } })
-  return response.json({ ok: true, id, token: plainToken, role: escalationCheck.role, scopes: escalationCheck.scopes, expiresAt }, 201)
+  return issued.ok ? response.json(issued, 201) : jsonStatus(issued, issued.status)
 }).rateLimit(20, 'minute')
 
 route.delete('/tokens/{id}', (request: any) => {
@@ -884,7 +883,7 @@ route.delete('/tokens/{id}', (request: any) => {
   if (g.denied)
     return g.denied
   const id = readParam(request, 'id')
-  if (!revokeApiToken(id, g.ctx.teamId))
+  if (!revokeToken(g.ctx, id))
     return response.json({ ok: false, error: 'Token not found' }, 404)
   return response.json({ ok: true, id })
 })
@@ -1328,7 +1327,7 @@ route.post('/hooks/deploy/{token}', (request: any) => {
   if (!res.ok)
     return jsonStatus({ ok: false, error: res.error }, res.status)
   return response.json(res, 201)
-})
+}).skipCsrf().rateLimit(30, 'minute')
 
 route.patch('/environments/{id}', (request: any) => {
   const g = guard(request, 'deployments.promote')
@@ -1678,13 +1677,16 @@ route.get('/teams', (request: any) => {
   const g = guard(request, 'inventory.view')
   if (g.denied)
     return g.denied
-  return response.json({ ok: true, activeTeamId: g.ctx.teamId, data: listTeams() })
+  return response.json({ ok: true, activeTeamId: g.ctx.teamId, data: listTeamsVisibleTo(g.ctx) })
 })
 
 route.post('/teams', (request: any) => {
   const g = guard(request, 'teams.manage')
   if (g.denied)
     return g.denied
+  // The workspace belongs to whoever creates it, and a token is nobody.
+  if (g.ctx.authMethod === 'api-token' || g.ctx.authMethod === 'oidc')
+    return response.json({ ok: false, error: 'Sign in to create a workspace.' }, 403)
   const body = readBody(request)
   if (!body.name)
     return response.json({ ok: false, error: 'Team name is required' }, 400)
@@ -1743,20 +1745,36 @@ route.post('/team/invites', (request: any) => {
     targetId: invite.id,
     metadata: { email, role: roleCheck.role },
   })
-  return response.json({ ok: true, data: invite, acceptUrl: `/register?invite=${encodeURIComponent(rawToken)}` }, 201)
+  return response.json({ ok: true, data: invite, acceptUrl: `/auth/register?invite=${encodeURIComponent(rawToken)}` }, 201)
 })
+
+/** Nobody changes or removes a member who ranks above them. */
+function outranks(ctx: AuthContext, memberId: string): Response | null {
+  const member = listTeamMembers(ctx.teamId).find(m => m.id === memberId)
+  if (!member)
+    return jsonStatus({ ok: false, error: 'Team member not found' }, 404)
+  if (ROLE_RANK[member.role] > ROLE_RANK[ctx.role])
+    return jsonStatus({ ok: false, error: `Only an ${member.role} can change another ${member.role}.` }, 403)
+  return null
+}
 
 route.patch('/team/members/{id}', (request: any) => {
   const g = guard(request, 'members.manage')
   if (g.denied)
     return g.denied
-  const body = readBody(request)
-  const roleCheck = canIssueTokenWith(g.ctx, String(body.role || 'viewer'), ['*'])
+  if (g.ctx.stepUpRequired)
+    return stepUpNeeded()
+  const memberId = readParam(request, 'id')
+  const refused = outranks(g.ctx, memberId)
+  if (refused)
+    return refused
+  const roleCheck = canIssueTokenWith(g.ctx, String(readBody(request).role || 'viewer'), ['*'])
   if (!roleCheck.ok)
     return response.json({ ok: false, error: roleCheck.error }, 403)
-  const res = updateTeamMemberRole(readParam(request, 'id'), g.ctx.teamId, roleCheck.role)
+  const res = updateTeamMemberRole(memberId, g.ctx.teamId, roleCheck.role)
   if (!res.ok)
     return response.json(res, 400)
+  recordAuditLog({ teamId: g.ctx.teamId, actor: g.ctx.actorEmail, role: g.ctx.role, action: 'team.member.role_changed', targetType: 'team_member', targetId: memberId, metadata: { role: roleCheck.role } })
   return response.json({ ok: true })
 })
 
@@ -1764,9 +1782,16 @@ route.delete('/team/members/{id}', (request: any) => {
   const g = guard(request, 'members.manage')
   if (g.denied)
     return g.denied
-  const res = removeTeamMember(readParam(request, 'id'), g.ctx.teamId)
+  if (g.ctx.stepUpRequired)
+    return stepUpNeeded()
+  const memberId = readParam(request, 'id')
+  const refused = outranks(g.ctx, memberId)
+  if (refused)
+    return refused
+  const res = removeTeamMember(memberId, g.ctx.teamId)
   if (!res.ok)
     return response.json(res, 400)
+  recordAuditLog({ teamId: g.ctx.teamId, actor: g.ctx.actorEmail, role: g.ctx.role, action: 'team.member.removed', targetType: 'team_member', targetId: memberId, metadata: {} })
   return response.json({ ok: true })
 })
 
@@ -2216,6 +2241,9 @@ route.post('/mcp', async (request: any) => {
     }
 
     if (toolName === 'query_db_studio') {
+      const studio = guard(request, 'databases.manage')
+      if (studio.denied)
+        return response.json({ jsonrpc: '2.0', id, error: { code: -32003, message: 'Database Studio needs the databases.manage permission.' } })
       const q = executeGuardedStudioQuery({ sql: String(args.sql || 'SELECT id, name FROM projects LIMIT 10'), maxRows: Number(args.maxRows || 25) }, g.ctx)
       return response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(q, null, 2) }] } })
     }

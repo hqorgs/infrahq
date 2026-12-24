@@ -7,7 +7,9 @@ import * as crypto from 'node:crypto'
 import infrahqConfig from '../../config/infrahq'
 import { resolveSessionCookieAuth } from '../Services/AuthSessionService'
 import { hashApiToken } from './crypto'
-import { findApiTokenByHash, findTeamMember, touchApiTokenLastUsed } from './state-store'
+import { ipInRanges, requestIp } from './client-ip'
+import { isLocalEnvironment } from './environment'
+import { findApiTokenByHash, findTeamMember, getDeployment, getEnvironment, getProject, getTeam, listTeams, listTeamsForUser, type TeamRecord, touchApiTokenLastUsed } from './state-store'
 
 export type InfraPermission = keyof typeof infrahqConfig.teamPermissions
 export type InfraRole = 'owner' | 'admin' | 'operator' | 'viewer'
@@ -22,6 +24,12 @@ export interface AuthContext {
   scopes: string[]
   allowedProjects?: string[]
   allowedCidrs?: string[]
+  /** When the token used for this request stops working. */
+  expiresAt?: string
+  /** The role held permanently, when `role` is a temporary elevation of it. */
+  baseRole?: InfraRole
+  /** The account uses two-factor authentication and has not confirmed a code lately. */
+  stepUpRequired?: boolean
 }
 
 export const FINE_GRAINED_TOKEN_SCOPES = [
@@ -54,35 +62,6 @@ export function hasTokenScope(ctx: AuthContext, requiredScope?: string): boolean
   return Boolean(prefix && ctx.scopes.includes(`${prefix}:*`))
 }
 
-function ipMatchesAllowedCidrs(clientIp: string, allowedCidrs: string[]): boolean {
-  if (!allowedCidrs.length)
-    return true
-  const ip = clientIp.trim()
-  if (!ip)
-    return false
-  for (const cidr of allowedCidrs) {
-    const clean = cidr.trim()
-    if (!clean)
-      continue
-    if (clean === '0.0.0.0/0' || clean === '::/0' || clean === ip)
-      return true
-    if (clean.includes('/')) {
-      const [base, maskStr] = clean.split('/')
-      const mask = Number(maskStr)
-      const ipParts = ip.split('.').map(Number)
-      const baseParts = (base || '').split('.').map(Number)
-      if (ipParts.length === 4 && baseParts.length === 4 && mask >= 0 && mask <= 32) {
-        const ipInt = ((ipParts[0]! << 24) | (ipParts[1]! << 16) | (ipParts[2]! << 8) | ipParts[3]!) >>> 0
-        const baseInt = ((baseParts[0]! << 24) | (baseParts[1]! << 16) | (baseParts[2]! << 8) | baseParts[3]!) >>> 0
-        const maskInt = mask === 0 ? 0 : (~0 << (32 - mask)) >>> 0
-        if ((ipInt & maskInt) === (baseInt & maskInt))
-          return true
-      }
-    }
-  }
-  return false
-}
-
 export const ROLE_RANK: Record<InfraRole, number> = {
   viewer: 1,
   operator: 2,
@@ -91,7 +70,6 @@ export const ROLE_RANK: Record<InfraRole, number> = {
 }
 
 const VALID_ROLES = new Set<InfraRole>(['owner', 'admin', 'operator', 'viewer'])
-const LOCAL_DEV_ENVS = new Set(['local', 'development', 'dev', 'test'])
 
 export function rolesFor(permission: InfraPermission): readonly string[] {
   return infrahqConfig.teamPermissions[permission]
@@ -119,10 +97,12 @@ export function canIssueTokenWith(
     return { ok: false, error: `Invalid role "${requestedRole}". Allowed: owner, admin, operator, viewer.` }
   }
 
-  if (ROLE_RANK[normalizedRole] > ROLE_RANK[caller.role]) {
+  // A token or an invitation outlives a temporary elevation, so it goes by the permanent role.
+  const ceiling = caller.baseRole ?? caller.role
+  if (ROLE_RANK[normalizedRole] > ROLE_RANK[ceiling]) {
     return {
       ok: false,
-      error: `Privilege escalation blocked: role "${caller.role}" cannot mint a "${normalizedRole}" token.`,
+      error: `Privilege escalation blocked: role "${ceiling}" cannot mint a "${normalizedRole}" token.`,
     }
   }
 
@@ -138,6 +118,15 @@ export function canIssueTokenWith(
   }
 
   return { ok: true, role: normalizedRole, scopes: cleanScopes }
+}
+
+/** The workspaces to list for whoever is asking: their own, or the one a token belongs to. */
+export function listTeamsVisibleTo(ctx: AuthContext): TeamRecord[] {
+  if (ctx.authMethod === 'local-dev')
+    return listTeams()
+  const own = ctx.authMethod === 'session' ? listTeamsForUser(ctx.userId) : []
+  const active = getTeam(ctx.teamId)
+  return own.length || !active ? own : [active]
 }
 
 /** Native Stacks route middleware enforcing team membership + role permission. */
@@ -160,25 +149,11 @@ export function readRequestHeader(request: any, name: string): string {
 }
 
 /**
- * Fail-closed auth policy:
- * - Explicit `INFRAHQ_REQUIRE_AUTH=1` always requires auth.
- * - Explicit `INFRAHQ_REQUIRE_AUTH=0` disables strict mode in local dev/test.
- * - Otherwise, auth is STRICT (fail-closed) UNLESS `APP_ENV` or `NODE_ENV` is
- *   explicitly one of `local`, `development`, `dev`, or `test`.
+ * Whether every request has to say who it is from. Only a development machine
+ * may skip that, so no setting can open up a real install.
  */
 export function isStrictAuthMode(): boolean {
-  if (process.env.INFRAHQ_REQUIRE_AUTH === '1')
-    return true
-  if (process.env.INFRAHQ_REQUIRE_AUTH === '0')
-    return false
-  const appEnv = (process.env.APP_ENV || '').trim().toLowerCase()
-  const nodeEnv = (process.env.NODE_ENV || '').trim().toLowerCase()
-  if (appEnv === 'production' || appEnv === 'prod' || nodeEnv === 'production' || nodeEnv === 'prod')
-    return true
-  if (LOCAL_DEV_ENVS.has(appEnv) || LOCAL_DEV_ENVS.has(nodeEnv))
-    return false
-  // Neither APP_ENV nor NODE_ENV explicitly set to local/dev/test -> fail CLOSED!
-  return true
+  return process.env.INFRAHQ_REQUIRE_AUTH === '1' || !isLocalEnvironment()
 }
 
 /**
@@ -286,6 +261,7 @@ export function resolveAuthContext(request: any): AuthContext | null {
       scopes: record.scopes,
       allowedProjects: record.allowedProjects || [],
       allowedCidrs: record.allowedCidrs || [],
+      expiresAt: record.expiresAt,
     }
   }
 
@@ -300,6 +276,8 @@ export function resolveAuthContext(request: any): AuthContext | null {
         actorEmail: sess.email,
         teamId: sess.teamId,
         role: sess.role,
+        baseRole: sess.baseRole,
+        stepUpRequired: sess.mfaEnabled && !sess.stepUpRecent,
         authMethod: 'session',
         scopes: ['*'],
       }
@@ -315,7 +293,7 @@ export function resolveAuthContext(request: any): AuthContext | null {
 
     // Verify membership against team_members table when a team is specified
     if (requestedTeamId) {
-      const membership = findTeamMember(requestedTeamId, userId, email)
+      const membership = findTeamMember(requestedTeamId, userId)
       if (membership) {
         return {
           authenticated: true,
@@ -333,17 +311,8 @@ export function resolveAuthContext(request: any): AuthContext | null {
       }
     }
 
-    const rawRole = String(sessionUser.teamRole || sessionUser.role || 'viewer').toLowerCase()
-    const role: InfraRole = isValidRole(rawRole) ? rawRole : 'viewer'
-    return {
-      authenticated: true,
-      userId,
-      actorEmail: email,
-      teamId: requestedTeamId || `team-${userId}`,
-      role,
-      authMethod: 'session',
-      scopes: ['*'],
-    }
+    // Signed in somewhere else in Stacks, but a member of no workspace here.
+    return null
   }
 
   // 3. Production / unset env fails CLOSED when neither session nor API token is present
@@ -366,6 +335,31 @@ export function resolveAuthContext(request: any): AuthContext | null {
   }
 }
 
+function canonicalProjectId(idOrSlug: string, teamId: string): string {
+  return getProject(idOrSlug, teamId)?.id ?? idOrSlug
+}
+
+/**
+ * The projects a request is about, or none when that cannot be told.
+ *
+ * What the address names counts over what the body says: a body can claim an
+ * allowed project while the address points at something in another one.
+ */
+function projectsNamedBy(request: any, teamId: string): string[] {
+  const path = typeof request?.url === 'string' ? new URL(request.url, 'http://localhost').pathname : ''
+  const [, kind, rawId] = /\/(projects|environments|previews|deployments)\/([^/]+)/.exec(path) ?? []
+  const body = (typeof request?.all === 'function' ? request.all() : request?.jsonBody) ?? {}
+  const fromBody = [body.projectId, body.project_id].filter((id): id is string => typeof id === 'string' && id !== '')
+  if (!kind || !rawId)
+    return Object.keys(request?.params ?? {}).length ? [] : fromBody
+
+  const id = decodeURIComponent(rawId)
+  const owner = kind === 'projects'
+    ? id
+    : kind === 'deployments' ? getDeployment(id, teamId)?.projectId : getEnvironment(id, teamId)?.projectId
+  return owner ? [owner, ...fromBody] : []
+}
+
 export function authorizeRequest(
   request: any,
   permission: InfraPermission,
@@ -380,23 +374,17 @@ export function authorizeRequest(
     }
   }
 
-  if (ctx.allowedCidrs && ctx.allowedCidrs.length > 0) {
-    const clientIp = (readRequestHeader(request, 'x-forwarded-for').split(',')[0] || readRequestHeader(request, 'x-real-ip') || '').trim()
-    if (!ipMatchesAllowedCidrs(clientIp, ctx.allowedCidrs)) {
-      return {
-        ok: false,
-        status: 403,
-        error: `Forbidden: request IP "${clientIp || 'unknown'}" is not in API token allowlist.`,
-      }
-    }
+  if (ctx.allowedCidrs?.length) {
+    const ip = requestIp(request)
+    if (!ipInRanges(ip, ctx.allowedCidrs))
+      return { ok: false, status: 403, error: `Forbidden: request IP "${ip || 'unknown'}" is not in API token allowlist.` }
   }
 
-  if (options?.projectId && ctx.allowedProjects && ctx.allowedProjects.length > 0 && !ctx.allowedProjects.includes(options.projectId)) {
-    return {
-      ok: false,
-      status: 403,
-      error: `Forbidden: API token is not permitted to access project "${options.projectId}".`,
-    }
+  if (ctx.allowedProjects?.length) {
+    const named = options?.projectId ? [options.projectId] : projectsNamedBy(request, ctx.teamId)
+    const allowed = new Set(ctx.allowedProjects.map(id => canonicalProjectId(id, ctx.teamId)))
+    if (!named.length || !named.every(id => allowed.has(canonicalProjectId(id, ctx.teamId))))
+      return { ok: false, status: 403, error: `Forbidden: this API token only works for ${ctx.allowedProjects.join(', ')}.` }
   }
 
   if (!roleCan(ctx.role, permission)) {

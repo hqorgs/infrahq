@@ -20,17 +20,22 @@ import {
   provisionGpuInferenceNode,
 } from '../app/Services/AdvancedOpsService'
 import { diagnoseDeploymentWithAi, queryOpsCopilot } from '../app/Services/AiCopilotService'
+import { beginTotpEnrollment, confirmTotpEnrollment, disableTotp } from '../app/Services/AccountSecurityService'
 import {
+  acceptInvite,
   authenticateUser,
   decideJitElevation,
-  issuePasskeyChallenge,
   listTeamJitGrants,
   logoutSessionCookie,
   registerUserAccount,
   requestJitElevation,
   resolveSessionCookieAuth,
-  verifyTotpCode,
+  type SessionAuth,
+  signInVerifiedUser,
+  stepUpSession,
+  switchSessionTeam,
 } from '../app/Services/AuthSessionService'
+import { beginPasskeyLogin, beginPasskeyRegistration, finishPasskeyRegistration, listPasskeys, removePasskey, verifyPasskeyLogin } from '../app/Services/PasskeyService'
 import { handleGitLabOrBitbucketWebhook } from '../app/Services/DeploymentEngineService'
 import {
   captureTunnelWebhookRequest,
@@ -67,15 +72,18 @@ import {
   resolveSkewPinnedDeployment,
   signPreviewUnlockToken,
 } from '../app/Services/PreviewAuthService'
+import { requestIp } from '../app/Support/client-ip'
 import { activeRealtimeChannelStats } from '../app/Support/realtime-bus'
 import {
   getDeployment,
+  getEnvironment,
   listBackgroundJobs,
   listDemoSandboxes,
   listDevTunnels,
   listFeatureFlags,
   listPolicyRunbooks,
   listPostmortems,
+  listTeamsForUser,
   listTunnelRequests,
 } from '../app/Support/state-store'
 import { authorizeRequest, type InfraPermission, readRequestHeader } from '../app/Support/team-permissions'
@@ -106,40 +114,51 @@ function guard(request: any, permission: InfraPermission) {
   return { denied: null, ctx: res.ctx }
 }
 
-// --- Real Authentication, Sessions, Passkey Challenge, TOTP & JIT Elevation ---
+// --- Accounts, Sessions, Second Factors & Temporary Elevation ---
+
+/** The signed-in person behind a request. Account settings are theirs alone, so no API token will do. */
+function readSession(request: any): SessionAuth | null {
+  return resolveSessionCookieAuth(readRequestHeader(request, 'cookie'))
+}
+
+function signInRequired(): Response {
+  return jsonWithStatus({ ok: false, error: 'Sign in first.' }, 401)
+}
+
+function text(value: unknown): string | undefined {
+  return value === undefined || value === null || value === '' ? undefined : String(value)
+}
+
+function answerSignIn(res: ReturnType<typeof authenticateUser>, status = 200): Response {
+  if (!res.ok)
+    return jsonWithStatus({ ok: false, error: res.error, mfaRequired: res.mfaRequired }, res.status)
+  return jsonWithStatus(
+    { ok: true, user: res.user, teamId: res.teamId, role: res.role },
+    status,
+    { 'set-cookie': res.setCookie, 'cache-control': 'no-store' },
+  )
+}
 
 route.post('/auth/register', (request: any) => {
   const body = readBody(request)
-  const res = registerUserAccount({
+  return answerSignIn(registerUserAccount({
     name: String(body.name || ''),
     email: String(body.email || ''),
     password: String(body.password || ''),
-    workspaceName: body.workspaceName ? String(body.workspaceName) : undefined,
-    inviteToken: body.inviteToken ? String(body.inviteToken) : undefined,
-  })
-  if (!res.ok)
-    return jsonWithStatus({ ok: false, error: res.error }, res.status)
-  return jsonWithStatus(
-    { ok: true, user: res.user, teamId: res.teamId, role: res.role },
-    201,
-    { 'set-cookie': res.setCookie, 'cache-control': 'no-store' },
-  )
+    workspaceName: text(body.workspaceName),
+    inviteToken: text(body.inviteToken),
+  }), 201)
 }).skipCsrf().rateLimit(15, 'minute')
 
 route.post('/auth/login', (request: any) => {
   const body = readBody(request)
-  const res = authenticateUser({
+  return answerSignIn(authenticateUser({
     email: String(body.email || ''),
     password: String(body.password || ''),
-    teamId: body.teamId ? String(body.teamId) : undefined,
-  })
-  if (!res.ok)
-    return jsonWithStatus({ ok: false, error: res.error }, res.status)
-  return jsonWithStatus(
-    { ok: true, user: res.user, teamId: res.teamId, role: res.role },
-    200,
-    { 'set-cookie': res.setCookie, 'cache-control': 'no-store' },
-  )
+    teamId: text(body.teamId),
+    code: text(body.code),
+    inviteToken: text(body.inviteToken),
+  }))
 }).skipCsrf().rateLimit(20, 'minute')
 
 route.post('/auth/logout', (request: any) => {
@@ -148,22 +167,115 @@ route.post('/auth/logout', (request: any) => {
 }).skipCsrf()
 
 route.get('/auth/me', (request: any) => {
-  const sess = resolveSessionCookieAuth(readRequestHeader(request, 'cookie'))
+  const sess = readSession(request)
   if (!sess)
     return response.json({ authenticated: false }, 200)
-  return response.json({ authenticated: true, user: { id: sess.userId, email: sess.email, name: sess.name }, teamId: sess.teamId, role: sess.role, stepUpRecent: sess.stepUpRecent })
+  return response.json({
+    authenticated: true,
+    user: { id: sess.userId, email: sess.email, name: sess.name },
+    teamId: sess.teamId,
+    role: sess.role,
+    stepUpRecent: sess.stepUpRecent,
+    mfaEnabled: sess.mfaEnabled,
+    passkeys: listPasskeys(sess.userId),
+    teams: listTeamsForUser(sess.userId),
+  })
 })
 
-route.post('/auth/passkey/challenge', (request: any) => {
-  const body = readBody(request)
-  return response.json({ ok: true, data: issuePasskeyChallenge(body.email ? String(body.email) : undefined) })
-}).skipCsrf().rateLimit(20, 'minute')
+route.post('/auth/switch-team', (request: any) => {
+  const res = switchSessionTeam(readRequestHeader(request, 'cookie'), String(readBody(request).teamId || ''))
+  return jsonWithStatus(res, res.ok ? 200 : res.status)
+})
 
-route.post('/auth/totp/verify', (request: any) => {
+route.post('/auth/invites/accept', (request: any) => {
+  const sess = readSession(request)
+  if (!sess)
+    return signInRequired()
+  const res = acceptInvite(String(readBody(request).inviteToken || ''), { id: sess.userId, email: sess.email })
+  if (res.ok)
+    switchSessionTeam(readRequestHeader(request, 'cookie'), res.teamId)
+  return jsonWithStatus(res, res.ok ? 200 : res.status)
+}).rateLimit(20, 'minute')
+
+route.post('/auth/step-up', (request: any) => {
+  const sess = readSession(request)
+  if (!sess)
+    return signInRequired()
   const body = readBody(request)
-  const valid = verifyTotpCode(String(body.secretHex || ''), String(body.code || ''))
-  return response.json({ ok: valid }, valid ? 200 : 401)
-}).skipCsrf().rateLimit(10, 'minute')
+  const res = stepUpSession(sess, { code: text(body.code), password: text(body.password) })
+  return jsonWithStatus(res, res.ok ? 200 : res.status)
+}).rateLimit(10, 'minute')
+
+route.post('/auth/totp/setup', (request: any) => {
+  const sess = readSession(request)
+  if (!sess)
+    return signInRequired()
+  // Someone who walked up to an open browser must not be able to lock its owner out.
+  const confirmed = stepUpSession(sess, { password: text(readBody(request).password) })
+  if (!sess.mfaEnabled && !confirmed.ok)
+    return jsonWithStatus(confirmed, confirmed.status)
+  const res = beginTotpEnrollment(sess)
+  return jsonWithStatus(res, res.ok ? 200 : res.status, { 'cache-control': 'no-store' })
+}).rateLimit(10, 'minute')
+
+route.post('/auth/totp/confirm', (request: any) => {
+  const sess = readSession(request)
+  if (!sess)
+    return signInRequired()
+  const res = confirmTotpEnrollment(sess, String(readBody(request).code || ''))
+  return jsonWithStatus(res, res.ok ? 200 : res.status, { 'cache-control': 'no-store' })
+}).rateLimit(10, 'minute')
+
+route.post('/auth/totp/disable', (request: any) => {
+  const sess = readSession(request)
+  if (!sess)
+    return signInRequired()
+  const res = disableTotp(sess, String(readBody(request).code || ''))
+  return jsonWithStatus(res, res.ok ? 200 : res.status)
+}).rateLimit(10, 'minute')
+
+route.post('/auth/passkeys/setup', (request: any) => {
+  const sess = readSession(request)
+  if (!sess)
+    return signInRequired()
+  const body = readBody(request)
+  if (!sess.stepUpRecent) {
+    const confirmed = stepUpSession(sess, { code: text(body.code), password: text(body.password) })
+    if (!confirmed.ok)
+      return jsonWithStatus(confirmed, confirmed.status)
+  }
+  return response.json({ ok: true, data: beginPasskeyRegistration(sess) })
+}).rateLimit(10, 'minute')
+
+route.post('/auth/passkeys', async (request: any) => {
+  const sess = readSession(request)
+  if (!sess)
+    return signInRequired()
+  const body = readBody(request)
+  const res = await finishPasskeyRegistration(sess, { challengeId: String(body.challengeId || ''), credential: body.credential, label: text(body.label) })
+  return jsonWithStatus(res, res.ok ? 201 : res.status)
+}).rateLimit(10, 'minute')
+
+route.delete('/auth/passkeys/{id}', (request: any) => {
+  const sess = readSession(request)
+  if (!sess)
+    return signInRequired()
+  return removePasskey(sess, readParam(request, 'id'))
+    ? response.json({ ok: true })
+    : jsonWithStatus({ ok: false, error: 'Passkey not found' }, 404)
+})
+
+route.post('/auth/passkey/challenge', () => response.json({ ok: true, data: beginPasskeyLogin() }))
+  .skipCsrf()
+  .rateLimit(20, 'minute')
+
+route.post('/auth/passkey/login', async (request: any) => {
+  const body = readBody(request)
+  const verified = await verifyPasskeyLogin({ challengeId: String(body.challengeId || ''), credential: body.credential })
+  if (!verified.ok)
+    return jsonWithStatus(verified, verified.status)
+  return answerSignIn(signInVerifiedUser(verified.userId, { teamId: text(body.teamId), inviteToken: text(body.inviteToken) }))
+}).skipCsrf().rateLimit(20, 'minute')
 
 route.get('/access/jit', (request: any) => {
   const g = guard(request, 'inventory.view')
@@ -240,14 +352,13 @@ route.get('/internal/preview-auth', (request: any) => {
   const envId = String(request?.get?.('envId') || readRequestHeader(request, 'x-infrahq-env-id'))
   const teamId = String(request?.get?.('teamId') || 'team-default')
   const token = readRequestHeader(request, 'x-infrahq-preview-token')
-  const ip = readRequestHeader(request, 'x-forwarded-for').split(',')[0]?.trim() || ''
   const authSess = resolveSessionCookieAuth(readRequestHeader(request, 'cookie'))
   const res = evaluatePreviewForwardAuth({
     environmentId: envId,
     teamId,
     unlockToken: token,
     authenticatedTeamId: authSess?.teamId,
-    clientIp: ip,
+    clientIp: requestIp(request),
   })
   return jsonWithStatus(res, res.status)
 })
@@ -256,7 +367,10 @@ route.post('/previews/{envId}/unlock-token', (request: any) => {
   const g = guard(request, 'deployments.view')
   if (g.denied)
     return g.denied
-  const token = signPreviewUnlockToken(readParam(request, 'envId'), g.ctx.actorEmail)
+  const envId = readParam(request, 'envId')
+  if (!getEnvironment(envId, g.ctx.teamId))
+    return jsonWithStatus({ ok: false, error: 'Preview environment not found' }, 404)
+  const token = signPreviewUnlockToken(envId, g.ctx.actorEmail)
   return response.json({ ok: true, token })
 })
 
