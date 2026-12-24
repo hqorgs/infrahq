@@ -476,7 +476,7 @@ describe('Forge contract: servers', () => {
       expect(latest.json.meta.next_cursor).toBeString()
       await api('GET', S('/deployments'))
       await api('GET', T(`/deployments/${id(deployment)}`))
-      expect((await api('GET', T(`/deployments/${id(deployment)}/log`))).data.attributes.output).toContain('Cloned hqorgs/app @ main')
+      expect((await api('GET', T(`/deployments/${id(deployment)}/log`))).data.attributes.output).toContain('Would check out hqorgs/app at main')
       expect((await api('GET', T('/deployments/status'))).data.attributes.status).toBe('finished')
       await api('DELETE', T('/deployments/status'))
 

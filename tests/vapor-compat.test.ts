@@ -149,7 +149,7 @@ describe('Laravel Vapor CLI & SDK Compatibility Layer (/api/vapor)', () => {
     if (dep1.ok) {
       expect(dep1.deployment.status).toBe('finished')
       expect(dep1.deployment.has_ended).toBe(true)
-      expect(dep1.deployment.output).toContain('Laravel cutover')
+      expect(dep1.deployment.output).toContain('Would cut over with "php artisan migrate --force')
     }
 
     const dep2 = triggerVaporDeployment(project.id, 'production', { commit: 'f9e8d7c', commit_message: 'Followup fix' }, CTX)

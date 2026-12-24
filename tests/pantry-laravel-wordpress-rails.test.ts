@@ -150,7 +150,7 @@ describe('Pantry-Powered Laravel, WordPress & Rails Stack Optimizations', () => 
       const dep = triggerDeployment({ projectId: project.id }, CTX)
       expect(dep.ok).toBe(true)
       if (dep.ok)
-        expect(dep.deployment.buildLogs.join('\n')).toContain('Pantry')
+        expect(dep.deployment.buildLogs.join('\n')).toMatch(/pantry/i)
     }
 
     // Verify recipes, marketplace blueprints, and dashboard UI wiring

@@ -530,7 +530,7 @@ export function createCloudEnvironment(
     return null
   const name = input.name.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-') || 'staging'
   const env = {
-    id: `env-${Date.now().toString(36)}-${generateShortSha().slice(0, 4)}`,
+    id: generateId('env'),
     teamId: ctx.teamId,
     projectId: app.id,
     name,

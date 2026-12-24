@@ -226,7 +226,9 @@ describe('Round 2 Real PaaS Execution Engines', () => {
     expect(testEdgeRuleMatch(project.id, ctx.teamId, '/health').matched).toBe(false)
 
     const apr = requestDeployApproval({ projectId: project.id, environmentId: productionEnv.id, branch: 'main' }, ctx)
-    const decided = resolveDeployApproval(apr.id, 'approved', ctx)
+    if (!apr.ok)
+      throw new Error(apr.error)
+    const decided = resolveDeployApproval(apr.approval.id, 'approved', { ...ctx, actorEmail: 'second@infrahq.org' })
     expect(decided.ok).toBe(true)
 
     const redacted = redactSecretsFromLogs(['Connecting with sk_live_1234567890abcdef and AKIAIOSFODNN7EXAMPLE'])

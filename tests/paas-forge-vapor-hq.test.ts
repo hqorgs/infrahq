@@ -14,7 +14,6 @@ import {
   diffProjectSecretsParity,
   endDeployFreeze,
   exportProjectDotEnv,
-  handleGitWebhookPayload,
   rollbackDeployment,
   setProjectSecret,
   teardownPrPreview,
@@ -186,19 +185,9 @@ describe('Forge BYOC, Vercel/Netlify Previews, Vapor Serverless, FinOps, AI Doct
     if (prev.ok) {
       expect(prev.environment.vanityUrl).toContain('pr-99')
       expect(prev.environment.dbBranchName).toBe('pg_branch_pr_99')
-      expect(prev.prCommentMarkdown).toContain('InfraHQ Preview Ready for PR #99')
+      expect(prev.prCommentMarkdown).toContain('InfraHQ Preview Recorded for PR #99')
     }
     expect(teardownPrPreview(project.id, 99, operatorCtx).ok).toBe(true)
-
-    // GitHub pull_request webhook handling
-    const ghPayload = JSON.stringify({
-      action: 'opened',
-      number: 105,
-      repository: { full_name: 'acme/web' },
-      pull_request: { number: 105, title: 'Add dark mode', head: { ref: 'feat/dark', sha: 'abc123456789' }, user: { login: 'chris' } },
-    })
-    const ghRes = handleGitWebhookPayload(ghPayload, '', 'pull_request', '', operatorCtx)
-    expect(ghRes.ok).toBe(true)
 
     // Encrypted env secrets + parity diff + dotenv export
     expect(setProjectSecret(project.id, 'production', 'STRIPE_KEY', 'sk_live_secret_12345', ownerCtx).ok).toBe(true)

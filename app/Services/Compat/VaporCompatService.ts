@@ -358,7 +358,7 @@ export function createVaporProject(input: {
   }, ctx)
 
   const stagingEnv = {
-    id: `env-${Date.now().toString(36)}-stg`,
+    id: generateId('env'),
     teamId: ctx.teamId,
     projectId: project.id,
     name: 'staging',
@@ -409,7 +409,7 @@ export function createVaporEnvironment(projectId: string, name: string, ctx: Aut
   if (existing)
     return formatVaporEnvironment(existing, project.slug)
   const env = {
-    id: `env-${Date.now().toString(36)}-${generateShortSha().slice(0, 4)}`,
+    id: generateId('env'),
     teamId: ctx.teamId,
     projectId: project.id,
     name: cleanName,

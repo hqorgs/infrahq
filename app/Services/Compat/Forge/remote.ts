@@ -331,7 +331,7 @@ export function setRemoteRunner(runner: RemoteRunner | null): void {
 }
 
 /** Whether any machine is contacted at all. Never under test, unless the test supplies the runner. */
-function remoteEnabled(): boolean {
+export function remoteEnabled(): boolean {
   if (injected)
     return true
   return infrahqConfig.forge.remote && process.env.NODE_ENV !== 'test'
@@ -460,6 +460,9 @@ export function link(call: ForgeCall, server: ServerCtx, prepare: string): void 
 // Doing something on a server
 // ---------------------------------------------------------------------------
 
+/** Who is doing something to a server, and for which team. A Forge API call is one. */
+export interface Actor { org: { teamId: string }, ctx: { actorEmail: string } }
+
 /** What to put right if the process ends before the work does. */
 export interface Unfinished {
   /** Records to change: a resource left `installing` becomes `failed`. */
@@ -481,7 +484,7 @@ export interface RemoteAction {
   unfinished?: Unfinished
 }
 
-function eventRow(call: ForgeCall, serverId: number, description: string, output: string, siteId = 0, open?: Unfinished): ForgeRow {
+function eventRow(call: Actor, serverId: number, description: string, output: string, siteId = 0, open?: Unfinished): ForgeRow {
   return insertRecord({
     teamId: call.org.teamId,
     kind: 'event',
@@ -517,7 +520,7 @@ function taskFile(eventId: number): string {
  * it was only recorded: a caller that keeps a status sets `installing` only
  * for the first.
  */
-export function act(call: ForgeCall, server: ServerCtx, description: string, action?: RemoteAction): number {
+export function act(call: Actor, server: ServerCtx, description: string, action?: RemoteAction): number {
   if (!action || !isLinked(server) || !remoteEnabled()) {
     eventRow(call, server.id, description, `${description}\nFinished at ${timestamp()}.`, action?.siteId)
     return 0

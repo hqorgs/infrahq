@@ -731,6 +731,24 @@ export interface Deploy {
   branch: string
   /** Extra variables the script may read, FORGE_ ones included. */
   env: Record<string, string>
+  /** Go back to this commit first, and keep the script from moving off it. */
+  commit?: string
+}
+
+/** Checks out one commit, then turns the script's own steps for fetching the newest code into nothing. */
+function pinned(commit: string, branch: string): string {
+  must(/^[0-9a-f]{40}$/, commit, 'commit')
+  must(/^[\w./-]{1,200}$/, branch, 'branch')
+  return `[ -d .git ] || { echo "The site has no repository to go back in."; exit 1; }
+git cat-file -e ${q(`${commit}^{commit}`)} 2>/dev/null || git fetch --depth 1 origin ${q(commit)}
+git checkout -B ${q(branch)} ${q(commit)}
+git() {
+  case " $* " in
+    *" pull "*|*" fetch "*|*" reset "*|*" checkout "*|*" switch "*) echo "Rolling back: skipped git $*" ;;
+    *) command git "$@" ;;
+  esac
+}
+`
 }
 
 /** The lines a deployment's output ends with when the site is a repository: what it is now on. */
@@ -750,7 +768,7 @@ export function deploy(input: Deploy): string {
     ...input.env,
   }
   const exports = Object.entries(env).map(([name, value]) => `export ${must(/^[A-Z_][A-Z0-9_]*$/, name, 'variable')}=${q(value)}`).join('\n')
-  const body = `${exports}\nset -e\n${input.script}\n`
+  const body = `${exports}\nset -e\n${input.commit ? pinned(input.commit, input.branch) : ''}${input.script}\n`
   return `${HEAD}[ -d ${q(root)} ] || { echo "The site directory is missing."; exit 1; }
 ${asUser(input.site.user, q(root), body)}
 if [ -d ${q(`${root}/.git`)} ]; then

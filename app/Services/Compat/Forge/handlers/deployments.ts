@@ -9,6 +9,7 @@
 import type { DeploymentRecord } from '../../../../Support/state-store'
 import type { SiteCtx } from '../context'
 import type { ForgeCall, ForgeItem, ForgeList } from '../engine'
+import type { DeployTrigger } from '../linked-deploys'
 import type { ForgeRow } from '../store'
 import { createHash, generateKeyPairSync } from 'node:crypto'
 import { generateOpaqueToken } from '../../../../Support/crypto'
@@ -20,15 +21,14 @@ import {
   updateSite,
 } from '../../../../Support/state-store'
 import { triggerDeployment } from '../../../DeploymentEngineService'
-import { generateAtomicDeployScript } from '../../../ForgeServerService'
-import { allSites, recordEvent, remoteSite, serverOf, siteOf, sitePath, stamp } from '../context'
+import { allSites, recordEvent, serverOf, siteOf, sitePath, stamp } from '../context'
 import { idParam } from '../engine'
 import { conflict, failedAction, ForgeError, invalidField, notFound } from '../http'
 import { on } from '../registry'
-import { act, cancelRemote, isLinked } from '../remote'
-import * as scripts from '../remote-scripts'
+import { branchOf, deployScript } from '../linked-deploys'
+import { cancelRemote } from '../remote'
 import { resource } from '../resource'
-import { findRecord, handlesFor, insertRecord, patchRecord, seal, unseal, updateRecord } from '../store'
+import { findRecord, handleFor, handlesFor, seal, unseal, updateRecord } from '../store'
 import { projectOf } from './sites'
 
 interface DeploymentCtx {
@@ -129,9 +129,9 @@ on('POST @$%/deployments', (call) => {
 })
 
 /** Run a deployment of a site through InfraHQ's deployment engine. */
-export function deploy(call: ForgeCall, site: SiteCtx, type: 'manual' | 'push' | 'hook'): DeploymentCtx {
+export function deploy(call: ForgeCall, site: SiteCtx, trigger: DeployTrigger): DeploymentCtx {
   const project = projectOf(call, site)
-  const result = triggerDeployment({ projectId: project.id, branch: site.row.data.branch ?? undefined }, call.ctx)
+  const result = triggerDeployment({ projectId: project.id, siteId: site.native.id, branch: branchOf(site) ?? undefined, trigger }, call.ctx)
   if (!result.ok) {
     // A frozen project is the one refusal a caller can do something about.
     if (result.status === 423)
@@ -139,82 +139,14 @@ export function deploy(call: ForgeCall, site: SiteCtx, type: 'manual' | 'push' |
     throw result.status === 404 ? notFound() : failedAction(result.error)
   }
   const native = result.deployment
-  const row = insertRecord({
-    teamId: call.org.teamId,
-    kind: 'deployment',
-    nativeId: native.id,
-    serverId: site.server.id,
-    siteId: site.id,
-    data: { type },
-  })
-  if (isLinked(site.server))
-    return deployOnServer(call, { id: row.id, row, native, site })
-  updateRecord(site.row, { data: { deployment_status: STATUS[native.status] } })
-  updateSite(site.native.id, { currentReleaseSha: native.commitSha }, call.org.teamId)
-  recordEvent(call, site.server.id, `Deploying ${site.native.domain}.`, native.buildLogs.join('\n'), site.id)
+  const row = handleFor(call.org.teamId, 'deployment', native.id, { serverId: site.server.id, siteId: site.id })
+  if (native.simulated) {
+    updateRecord(row, { data: { type: trigger } })
+    updateRecord(site.row, { data: { deployment_status: STATUS[native.status] } })
+    updateSite(site.native.id, { currentReleaseSha: native.commitSha }, call.org.teamId)
+    recordEvent(call, site.server.id, `Deploying ${site.native.domain}.`, native.buildLogs.join('\n'), site.id)
+  }
   return { id: row.id, row, native, site }
-}
-
-/** The deploy script a site has, or the one it starts with. */
-function deployScript(site: SiteCtx): string {
-  if (site.row.data.deployment_script != null)
-    return site.row.data.deployment_script
-  return isLinked(site.server) ? scripts.defaultDeployScript() : generateAtomicDeployScript(site.native, site.row.data.branch ?? 'main')
-}
-
-/**
- * Run the site's deploy script on its server. The deployment is `deploying`
- * until the script exits; what it printed is the deployment's log, and its
- * exit code decides between `finished` and `failed`.
- */
-function deployOnServer(call: ForgeCall, deployment: DeploymentCtx): DeploymentCtx {
-  const { native, site, row } = deployment
-  const teamId = call.org.teamId
-  const started = Date.now()
-  updateDeploymentStatus(native.id, { status: 'building', buildLogs: [`Queued on ${site.server.native.name}.`] }, teamId)
-  native.status = 'building'
-  native.buildLogs = [`Queued on ${site.server.native.name}.`]
-  updateRecord(site.row, { data: { deployment_status: 'deploying' } })
-  updateRecord(row, { data: { on_server: true } })
-  const script = deployScript(site)
-  const target = remoteSite(site)
-  const event = act(call, site.server, `Deploying ${site.native.domain}.`, {
-    siteId: site.id,
-    timeoutMs: 30 * 60_000,
-    script: () => scripts.deploy({ site: target, script, branch: site.row.data.branch ?? 'main', env: { FORGE_DEPLOYMENT_ID: String(row.id) } }),
-    // The log fills in while the script runs, so `forge deploy` and a
-    // dashboard watching it show what the server is doing now.
-    progress: output => void updateDeploymentStatus(native.id, { buildLogs: output.split('\n').filter(line => !scripts.DEPLOYED.test(line)) }, teamId),
-    unfinished: { records: [{ id: site.row.id, data: { deployment_status: null } }], deployment: { id: native.id, teamId } },
-    done: (result) => {
-      const ended: Record<string, string> = {}
-      const lines = result.output.split('\n').filter((line) => {
-        const match = scripts.DEPLOYED.exec(line)
-        if (match)
-          ended[match[1]!] = match[2]!
-        return !match
-      })
-      const commit = /^[0-9a-f]{7,40}$/.test(ended.COMMIT ?? '') ? ended.COMMIT : undefined
-      updateDeploymentStatus(native.id, {
-        // 130 is a deployment that was told to stop.
-        status: result.ok ? 'live' : result.exitCode === 130 ? 'cancelled' : 'failed',
-        buildLogs: lines,
-        durationMs: Date.now() - started,
-        finishedAt: new Date().toISOString(),
-      }, teamId)
-      if (commit) {
-        patchRecord(row.id, { data: { commit_hash: commit, commit_author: ended.AUTHOR ?? null, commit_message: ended.MESSAGE ?? null } })
-        if (result.ok)
-          updateSite(site.native.id, { currentReleaseSha: commit.slice(0, 12) }, teamId)
-      }
-      // Idle again either way: the deployment itself says how it went, and a
-      // site left showing a status would be refused its next deploy.
-      patchRecord(site.row.id, { data: { deployment_status: null } })
-    },
-  })
-  if (event)
-    updateRecord(row, { data: { event_id: event } })
-  return deployment
 }
 
 on('GET @$%/deployments/{deployment}', call => deploymentItem(call, deploymentOf(call)))
@@ -250,8 +182,8 @@ on('DELETE @$%/deployments/status', async (call) => {
   const latest = deploymentsOf(call, site)[0]
   if (latest && STATUS[latest.native.status] !== 'finished' && STATUS[latest.native.status] !== 'failed' && STATUS[latest.native.status] !== 'cancelled') {
     updateDeploymentStatus(latest.native.id, { status: 'cancelled', finishedAt: new Date().toISOString() }, call.org.teamId)
-    if (latest.row.data.event_id)
-      await cancelRemote(site.server, Number(latest.row.data.event_id))
+    for (const event of latest.row.data.event_ids ?? [])
+      await cancelRemote(site.server, Number(event))
   }
   updateRecord(site.row, { data: { deployment_status: null } })
   recordEvent(call, site.server.id, `Resetting deployment status of ${site.native.domain}.`, '', site.id)

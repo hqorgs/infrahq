@@ -1,5 +1,8 @@
 import type { AuthContext } from '../Support/team-permissions'
+import type { DeployTrigger } from './Compat/Forge/linked-deploys'
+import type { SiteCtx } from './Compat/Forge/context'
 import type {
+  DeployApprovalRecord,
   DeployFreezeRecord,
   DeploymentRecord,
   EdgeRuleRecord,
@@ -14,9 +17,7 @@ import {
   encryptString,
   generateId,
   generateOpaqueToken,
-  generateShortSha,
   maskSecretValue,
-  verifyGitHubSignature,
 } from '../Support/crypto'
 import { publishRealtimeEvent } from '../Support/realtime-bus'
 import {
@@ -25,6 +26,7 @@ import {
   deleteEnvSecret,
   deleteEnvironment,
   getActiveDeployFreeze,
+  getDeployApproval,
   getDeployment,
   getEnvironment,
   getProject,
@@ -52,6 +54,7 @@ import {
   upsertEnvSecret,
 } from '../Support/state-store'
 import { emitInfraEvent } from '../Listeners/InfraEventListener'
+import { branchOf, busyServer, deployedCommit, deployToSites, linkedSites } from './Compat/Forge/linked-deploys'
 import { dispatchHqSuiteEvent } from './HqFederationClient'
 import { provisionManagedDatabase } from './ForgeServerService'
 
@@ -124,7 +127,7 @@ export function createProject(
   insertProject(project)
 
   const productionEnv: EnvironmentRecord = {
-    id: `env-${Date.now().toString(36)}-prod`,
+    id: generateId('env'),
     teamId: ctx.teamId,
     projectId: project.id,
     name: 'production',
@@ -164,85 +167,217 @@ export interface TriggerDeployInput {
   author?: string
   canaryPct?: number
   breakGlassReason?: string
+  /** Deploy only this site of the project. */
+  siteId?: string
+  trigger?: DeployTrigger
+  /** The approval this deployment was let through by. */
+  approvalId?: string
 }
 
-export function triggerDeployment(
-  input: TriggerDeployInput,
+export interface DeployRefusal {
+  ok: false
+  status: number
+  error: string
+  freeze?: DeployFreezeRecord
+  /** The request now waiting for someone else's approval. */
+  approval?: DeployApprovalRecord
+}
+
+export type DeployResult = { ok: true, deployment: DeploymentRecord, environment: EnvironmentRecord, freezeOverridden?: boolean } | DeployRefusal
+
+const COMMIT = /^[0-9a-f]{7,40}$/i
+
+/** What a deployment runs, step by step. Said as a plan where nothing runs it. */
+function plannedSteps(project: ProjectRecord, branch: string, commitSha: string): string[] {
+  const cutover: Partial<Record<ProjectRecord['framework'], string>> = {
+    laravel: 'php artisan migrate --force && php artisan optimize && pantry restart php-fpm && php artisan horizon:terminate',
+    wordpress: 'wp core update-db && wp redis enable && wp cache flush && pantry restart php-fpm',
+    rails: 'RUBY_YJIT_ENABLE=1 bin/rails db:prepare && pantry restart rails-solid-queue',
+  }
+  return [
+    `Would check out ${project.repoUrl || 'the repository'} at ${branch}${commitSha ? ` (${commitSha})` : ''}`,
+    `Would install with "${project.installCommand}"`,
+    `Would build with "${project.buildCommand}"`,
+    ...(cutover[project.framework] ? [`Would cut over with "${cutover[project.framework]}"`] : ['Would start the app on its Pantry runtime']),
+  ]
+}
+
+function publishLines(deployment: DeploymentRecord, lines: string[]): void {
+  for (const line of lines)
+    publishRealtimeEvent(`deploy:${deployment.id}:logs`, 'log', { line, status: deployment.status })
+}
+
+/** Point the environment at a deployment that is now serving, and tell everyone who follows releases. */
+function announceLive(deployment: DeploymentRecord, project: ProjectRecord): EnvironmentRecord | null {
+  const environment = getEnvironment(deployment.environmentId, deployment.teamId)
+  if (!environment)
+    return null
+  const current: EnvironmentRecord = { ...environment, status: 'active', activeDeploymentId: deployment.id, updatedAt: new Date().toISOString() }
+  upsertEnvironment(current)
+  // Nothing was released, so nobody outside is told that something was.
+  if (deployment.simulated)
+    return current
+
+  const release = {
+    deploymentId: deployment.id,
+    projectId: project.id,
+    branch: deployment.branch,
+    commitSha: deployment.commitSha,
+    previewUrl: deployment.previewUrl,
+  }
+  void emitInfraEvent('deployment:live', deployment.teamId, { ...release, environmentId: environment.id })
+  void dispatchHqSuiteEvent(deployment.teamId, 'deploy.live', {
+    ...release,
+    projectSlug: project.slug,
+    commitMessage: deployment.commitMessage,
+    sourcemapUploadReady: true,
+  })
+  void import('./SelfTelemetryService').then(({ shipOwnStructuredLog, trackOwnUsageEvent }) => {
+    void trackOwnUsageEvent('deploy.succeeded', { projectSlug: project.slug, branch: deployment.branch, durationMs: deployment.durationMs }, { teamId: deployment.teamId })
+    void shipOwnStructuredLog('info', 'deployment.live', { deploymentId: deployment.id, projectSlug: project.slug, commitSha: deployment.commitSha })
+  })
+  return current
+}
+
+/** Run a recorded deployment on its servers, and settle it when they have all answered. */
+function runOnServers(
+  deployment: DeploymentRecord,
+  project: ProjectRecord,
+  sites: SiteCtx[],
   ctx: AuthContext,
-): { ok: true, deployment: DeploymentRecord, environment: EnvironmentRecord, freezeOverridden?: boolean } | { ok: false, status: number, error: string, freeze?: DeployFreezeRecord } {
+  options: { trigger: DeployTrigger, commit?: string, settled?: (deployment: DeploymentRecord) => void },
+): void {
+  const { id, teamId } = deployment
+  const started = Date.now()
+  let shown = 0
+  const show = (lines: string[], complete: boolean) => {
+    // The last line may still be half printed.
+    const ready = complete ? lines.length : Math.max(shown, lines.length - 1)
+    publishLines(deployment, lines.slice(shown, ready))
+    shown = ready
+  }
+  deployToSites(deployment, sites, { org: { teamId }, ctx }, {
+    trigger: options.trigger,
+    commit: options.commit,
+    progress: (lines) => {
+      updateDeploymentStatus(id, { buildLogs: lines }, teamId)
+      show(lines, false)
+    },
+    done: (outcome) => {
+      const durationMs = Date.now() - started
+      updateDeploymentStatus(id, {
+        status: outcome.status,
+        buildLogs: outcome.lines,
+        durationMs,
+        finishedAt: new Date().toISOString(),
+        phases: [{ name: 'Deploy script', status: outcome.status === 'live' ? 'done' : 'failed', durationMs }],
+        ...(outcome.commit ? { commitSha: outcome.commit.sha.slice(0, 12), ...(outcome.commit.message ? { commitMessage: outcome.commit.message } : {}) } : {}),
+      }, teamId)
+      incrementTeamBuildMinutes(teamId, durationMs / 60_000)
+      const settled = getDeployment(id, teamId)
+      if (!settled)
+        return
+      show(outcome.lines, true)
+      publishRealtimeEvent(`deploy:${id}:logs`, 'done', { id, status: settled.status, durationMs })
+      if (settled.status === 'live') {
+        options.settled?.(settled)
+        announceLive(settled, project)
+      }
+      else if (settled.status === 'failed') {
+        void emitInfraEvent('deployment:failed', teamId, { deploymentId: id, projectId: project.id, environmentId: settled.environmentId, branch: settled.branch, commitSha: settled.commitSha })
+      }
+    },
+  })
+}
+
+/** Why a deployment may not start now, if it may not. */
+function deployRefusal(project: ProjectRecord, environment: EnvironmentRecord, input: TriggerDeployInput, ctx: AuthContext): DeployRefusal | { ok: true, freezeOverridden: boolean } {
+  let freezeOverridden = false
+  const freeze = environment.kind === 'production' ? getActiveDeployFreeze(ctx.teamId, project.id) : null
+  if (freeze) {
+    if (!freeze.allowOwnerOverride || ctx.role !== 'owner' || !input.breakGlassReason?.trim()) {
+      return {
+        ok: false,
+        status: 423,
+        error: `Production deploys are frozen until ${freeze.endsAt}: ${freeze.reason}. Owners may break-glass with a reason.`,
+        freeze,
+      }
+    }
+    freezeOverridden = true
+    recordAuditLog({
+      teamId: ctx.teamId,
+      actor: ctx.actorEmail,
+      role: ctx.role,
+      action: 'deploy.freeze_break_glass',
+      targetType: 'deploy_freeze',
+      targetId: freeze.id,
+      metadata: { projectId: project.id, reason: input.breakGlassReason },
+    })
+  }
+
+  if (environment.requireApproval) {
+    const approval = input.approvalId ? getDeployApproval(input.approvalId, ctx.teamId) : null
+    if (approval?.status !== 'approved' || approval.environmentId !== environment.id) {
+      const asked = requestDeployApproval({
+        projectId: project.id,
+        environmentId: environment.id,
+        branch: input.branch?.trim() || environment.branch,
+        commitSha: input.commitSha,
+        commitMessage: input.commitMessage,
+      }, ctx)
+      if (!asked.ok)
+        return asked
+      return { ok: false, status: 409, error: `Deploys to ${environment.name} need someone else's approval. The request is waiting for it.`, approval: asked.approval }
+    }
+  }
+  return { ok: true, freezeOverridden }
+}
+
+/**
+ * Deploy a project's environment.
+ *
+ * Production runs on the connected servers the project has sites on, and is
+ * `building` until they have answered. Where no connected server runs the
+ * project the deployment is recorded as `simulated`: what would have run is in
+ * its log, and nothing claims to have been built or published.
+ */
+export function triggerDeployment(input: TriggerDeployInput, ctx: AuthContext): DeployResult {
   const project = getProject(input.projectId, ctx.teamId)
   if (!project)
     return { ok: false, status: 404, error: `Project not found: ${input.projectId}` }
 
   const envs = listEnvironments(ctx.teamId, project.id)
-  const environment = (input.environmentId ? envs.find(e => e.id === input.environmentId) : envs.find(e => e.kind === 'production')) || envs[0]
+  const environment = input.environmentId
+    ? envs.find(e => e.id === input.environmentId)
+    : envs.find(e => e.kind === 'production') ?? envs[0]
   if (!environment)
-    return { ok: false, status: 404, error: 'Target environment not found for project' }
+    return { ok: false, status: 404, error: input.environmentId ? `${project.name} has no environment ${input.environmentId}` : 'Target environment not found for project' }
 
-  // Enforce stacks-guard deploy freeze window on production environments
-  let freezeOverridden = false
-  if (environment.kind === 'production') {
-    const activeFreeze = getActiveDeployFreeze(ctx.teamId, project.id)
-    if (activeFreeze) {
-      const canBreakGlass = activeFreeze.allowOwnerOverride && ctx.role === 'owner' && Boolean(input.breakGlassReason?.trim())
-      if (!canBreakGlass) {
-        return {
-          ok: false,
-          status: 423,
-          error: `Production deploys are frozen until ${activeFreeze.endsAt}: ${activeFreeze.reason}. Owners may break-glass with a reason.`,
-          freeze: activeFreeze,
-        }
-      }
-      freezeOverridden = true
-      recordAuditLog({
-        teamId: ctx.teamId,
-        actor: ctx.actorEmail,
-        role: ctx.role,
-        action: 'deploy.freeze_break_glass',
-        targetType: 'deploy_freeze',
-        targetId: activeFreeze.id,
-        metadata: { projectId: project.id, reason: input.breakGlassReason },
-      })
-    }
-  }
-
-  const depId = generateId('dep')
-  const commitSha = (input.commitSha || generateShortSha()).slice(0, 12)
   const branch = input.branch?.trim() || environment.branch || project.defaultBranch
   const canaryPct = Math.max(1, Math.min(100, Math.round(input.canaryPct ?? 100)))
-  const immutableUrl = `https://${depId}.${project.slug}.infrahq.app`
+
+  // Only production has machines of its own. A preview or a staging branch
+  // must never be put on the servers that serve the live site.
+  const linked = environment.kind === 'production' ? linkedSites(ctx.teamId, project.id) : []
+  const reachable = input.siteId ? linked.filter(site => site.native.id === input.siteId) : linked
+  const sites = reachable.filter(site => (branchOf(site) ?? branch) === branch)
+  if (reachable.length > 0 && sites.length === 0)
+    return { ok: false, status: 409, error: `The servers of ${project.name} have ${branchOf(reachable[0]!)} checked out, not ${branch}. Change the site's branch first.` }
+  if (sites.length > 0 && canaryPct < 100)
+    return { ok: false, status: 422, error: 'Connected servers cannot split traffic yet. Deploy without a canary percentage.' }
+  const busy = busyServer(sites)
+  if (busy)
+    return { ok: false, status: 429, error: `${busy.native.name} has too much work waiting. Try again once it has caught up.` }
+
+  const allowed = deployRefusal(project, environment, input, ctx)
+  if (!allowed.ok)
+    return allowed
+
+  const depId = generateId('dep')
+  const simulated = sites.length === 0
+  const commitSha = (input.commitSha ?? '').trim().slice(0, 12)
   const previewUrl = environment.customDomain ? `https://${environment.customDomain}` : environment.vanityUrl
   const now = new Date().toISOString()
-
-  const frameworkStep = project.framework === 'laravel'
-    ? '[00:13.4] Laravel cutover: php artisan migrate --force && php artisan optimize && pantry restart php-fpm && php artisan horizon:terminate'
-    : project.framework === 'wordpress'
-      ? '[00:13.4] WordPress cutover: wp core update-db && wp redis enable && wp cache flush && pantry restart php-fpm'
-      : project.framework === 'rails'
-        ? '[00:13.4] Rails 8 cutover: RUBY_YJIT_ENABLE=1 bin/rails db:prepare && phased Puma restart && pantry restart rails-solid-queue'
-        : `[00:13.4] Pantry runtime verified (${project.framework})`
-
-  const buildLogs = [
-    `[00:00.1] Queued ${project.slug} (${environment.name}) on ${project.provider.toUpperCase()} ${project.region} [${project.deployTarget}]`,
-    `[00:01.8] Cloned ${project.repoUrl} @ ${branch} (${commitSha})`,
-    `[00:05.4] Installed dependencies via "${project.installCommand}" (Pantry CDN cache hit 96%)`,
-    `[00:12.2] Built ${project.framework} artifact via "${project.buildCommand}"`,
-    frameworkStep,
-    `[00:14.0] Security posture & malware gate: 0 critical findings, 0 quarantined files`,
-    `[00:17.5] Healthcheck passed on ${immutableUrl}/api/health (200 OK · 16ms)`,
-    canaryPct < 100
-      ? `[00:19.1] Canary traffic split active: ${canaryPct}% -> ${depId} (BugHQ auto-rollback watching)`
-      : `[00:19.1] Promoted immutable deployment ${depId} -> ${previewUrl} (0 dropped requests)`,
-  ]
-
-  const phases: DeploymentRecord['phases'] = [
-    { name: 'Clone', status: 'done', durationMs: 1700 },
-    { name: 'Install & Cache', status: 'done', durationMs: 3600 },
-    { name: 'Build', status: 'done', durationMs: 6800 },
-    { name: 'Security & Malware Gate', status: 'done', durationMs: 1800 },
-    { name: 'Healthcheck & Promote', status: 'done', durationMs: 5200 },
-  ]
-
   const deployment: DeploymentRecord = {
     id: depId,
     teamId: ctx.teamId,
@@ -250,35 +385,28 @@ export function triggerDeployment(
     environmentId: environment.id,
     branch,
     commitSha,
-    commitMessage: input.commitMessage?.trim() || `Deploy ${branch}@${commitSha}`,
+    commitMessage: input.commitMessage?.trim() || `Deploy ${branch}${commitSha ? `@${commitSha}` : ''}`,
     author: input.author?.trim() || ctx.actorEmail,
-    status: 'live',
-    immutableUrl,
+    status: simulated ? 'live' : 'building',
+    simulated,
+    immutableUrl: `https://${depId}.${project.slug}.infrahq.app`,
     previewUrl,
     canaryPct,
-    durationMs: 19_100,
-    buildLogs,
-    phases,
+    durationMs: 0,
+    buildLogs: simulated
+      ? [
+          `Simulated: no connected server runs ${project.name} (${environment.name}). Nothing was built or published.`,
+          ...plannedSteps(project, branch, commitSha),
+          'Connect a server and add a site for this project to deploy for real.',
+        ]
+      : sites.map(site => `Queued on ${site.server.native.name}.`),
+    phases: simulated
+      ? ['Clone', 'Install', 'Build', 'Publish'].map(name => ({ name, status: 'skipped' as const, durationMs: 0 }))
+      : [{ name: 'Deploy script', status: 'running', durationMs: 0 }],
     createdAt: now,
-    finishedAt: now,
+    finishedAt: simulated ? now : undefined,
   }
-
   insertDeployment(deployment)
-  incrementTeamBuildMinutes(ctx.teamId, 1)
-
-  for (const line of buildLogs) {
-    publishRealtimeEvent(`deploy:${deployment.id}:logs`, 'log', { line, status: deployment.status })
-  }
-  publishRealtimeEvent(`deploy:${deployment.id}:logs`, 'done', { id: deployment.id, status: deployment.status, durationMs: deployment.durationMs })
-
-  const updatedEnv: EnvironmentRecord = {
-    ...environment,
-    status: 'active',
-    activeDeploymentId: deployment.id,
-    updatedAt: now,
-  }
-  upsertEnvironment(updatedEnv)
-
   recordAuditLog({
     teamId: ctx.teamId,
     actor: ctx.actorEmail,
@@ -286,92 +414,81 @@ export function triggerDeployment(
     action: 'deployment.triggered',
     targetType: 'deployment',
     targetId: deployment.id,
-    metadata: { projectId: project.id, environmentId: environment.id, commitSha, canaryPct, freezeOverridden },
+    metadata: { projectId: project.id, environmentId: environment.id, commitSha, canaryPct, simulated, approvalId: input.approvalId, freezeOverridden: allowed.freezeOverridden },
   })
 
-  void emitInfraEvent('deployment:live', ctx.teamId, {
-    deploymentId: deployment.id,
-    projectId: project.id,
-    environmentId: environment.id,
-    commitSha,
-    branch,
-    previewUrl,
-  })
-  void dispatchHqSuiteEvent(ctx.teamId, 'deploy.live', {
-    deploymentId: deployment.id,
-    projectId: project.id,
-    projectSlug: project.slug,
-    branch,
-    commitSha,
-    commitMessage: deployment.commitMessage,
-    previewUrl,
-    sourcemapUploadReady: true,
-  })
-  void import('./SelfTelemetryService').then(({ shipOwnStructuredLog, trackOwnUsageEvent }) => {
-    void trackOwnUsageEvent('deploy.succeeded', { projectSlug: project.slug, branch, durationMs: deployment.durationMs }, { teamId: ctx.teamId })
-    void shipOwnStructuredLog('info', 'deployment.live', { deploymentId: deployment.id, projectSlug: project.slug, commitSha })
-  })
-
-  return { ok: true, deployment, environment: updatedEnv, freezeOverridden }
+  if (!simulated) {
+    runOnServers(deployment, project, sites, ctx, { trigger: input.trigger ?? 'manual' })
+    return { ok: true, deployment, environment, freezeOverridden: allowed.freezeOverridden }
+  }
+  publishLines(deployment, deployment.buildLogs)
+  publishRealtimeEvent(`deploy:${deployment.id}:logs`, 'done', { id: deployment.id, status: deployment.status, durationMs: 0 })
+  return { ok: true, deployment, environment: announceLive(deployment, project) ?? environment, freezeOverridden: allowed.freezeOverridden }
 }
 
+/**
+ * Put an environment back on an earlier deployment.
+ *
+ * On connected servers that checks out the earlier commit and runs the site's
+ * deploy script on it; database changes the newer release made stay. A
+ * deployment that never ran anywhere can only be rolled back to in the record.
+ */
 export function rollbackDeployment(
   targetDeploymentId: string,
   ctx: AuthContext,
-  reason = 'Operator instant rollback',
+  reason = 'Operator rollback',
 ): { ok: true, rollback: DeploymentRecord, environment: EnvironmentRecord } | { ok: false, status: number, error: string } {
   const target = getDeployment(targetDeploymentId, ctx.teamId)
   if (!target)
     return { ok: false, status: 404, error: `Deployment not found: ${targetDeploymentId}` }
+  if (target.status !== 'live' && target.status !== 'rolled_back')
+    return { ok: false, status: 409, error: `That deployment is ${target.status.replace('_', ' ')}. Only one that went live can be rolled back to.` }
 
   const env = getEnvironment(target.environmentId, ctx.teamId)
-  if (!env)
+  const project = getProject(target.projectId, ctx.teamId)
+  if (!env || !project)
     return { ok: false, status: 404, error: 'Target environment not found' }
 
-  const previousActiveId = env.activeDeploymentId
-  if (previousActiveId && previousActiveId !== target.id) {
-    updateDeploymentStatus(previousActiveId, { status: 'rolled_back' }, ctx.teamId)
-  }
+  const linked = env.kind === 'production' ? linkedSites(ctx.teamId, project.id).filter(site => branchOf(site) === target.branch) : []
+  const commit = linked.length > 0 ? deployedCommit(ctx.teamId, target.id) : null
+  if (linked.length > 0 && (target.simulated || !commit || !COMMIT.test(commit)))
+    return { ok: false, status: 409, error: 'That deployment never reported a commit from the server, so there is nothing to go back to.' }
+  const busy = busyServer(linked)
+  if (busy)
+    return { ok: false, status: 429, error: `${busy.native.name} has too much work waiting. Try again once it has caught up.` }
+  if (linked.length === 0 && !target.simulated)
+    return { ok: false, status: 409, error: 'No connected server runs this project any more, so it cannot be rolled back.' }
 
+  const previousActiveId = env.activeDeploymentId
   const now = new Date().toISOString()
-  const rollbackId = generateId('dep-rb')
+  const simulated = linked.length === 0
   const rollback: DeploymentRecord = {
-    id: rollbackId,
+    id: generateId('dep-rb'),
     teamId: ctx.teamId,
     projectId: target.projectId,
     environmentId: target.environmentId,
     branch: target.branch,
     commitSha: target.commitSha,
-    commitMessage: `Rollback to ${target.commitSha} (${reason})`,
+    commitMessage: `Rollback to ${target.commitSha || target.id} (${reason})`,
     author: ctx.actorEmail,
-    status: 'live',
+    status: simulated ? 'live' : 'building',
+    simulated,
     immutableUrl: target.immutableUrl,
     previewUrl: target.previewUrl,
     canaryPct: 100,
-    durationMs: 420,
-    buildLogs: [
-      `[00:00.1] Instant zero-rebuild rollback initiated by ${ctx.actorEmail}`,
-      `[00:00.2] Reason: ${reason}`,
-      `[00:00.4] Switched routing pointer from ${previousActiveId || 'current'} -> immutable artifact ${target.id} (${target.commitSha})`,
-    ],
-    phases: [
-      { name: 'Pointer Switch', status: 'done', durationMs: 280 },
-      { name: 'CDN & Proxy Reload', status: 'done', durationMs: 140 },
-    ],
+    durationMs: 0,
+    buildLogs: simulated
+      ? [
+          `Simulated: no connected server runs ${project.name}. Only the record now points at ${target.id}.`,
+          `Requested by ${ctx.actorEmail}: ${reason}`,
+        ]
+      : linked.map(site => `Queued on ${site.server.native.name}.`),
+    phases: [{ name: 'Rollback', status: simulated ? 'skipped' : 'running', durationMs: 0 }],
     rollbackOf: previousActiveId || target.id,
     createdAt: now,
-    finishedAt: now,
+    finishedAt: simulated ? now : undefined,
   }
-
   insertDeployment(rollback)
-  const updatedEnv: EnvironmentRecord = {
-    ...env,
-    activeDeploymentId: rollback.id,
-    status: 'active',
-    updatedAt: now,
-  }
-  upsertEnvironment(updatedEnv)
-
   recordAuditLog({
     teamId: ctx.teamId,
     actor: ctx.actorEmail,
@@ -379,13 +496,22 @@ export function rollbackDeployment(
     action: 'deployment.rolled_back',
     targetType: 'deployment',
     targetId: rollback.id,
-    metadata: { restoredDeploymentId: target.id, previousActiveId, reason },
+    metadata: { restoredDeploymentId: target.id, previousActiveId, reason, simulated },
   })
-  void import('./SelfTelemetryService').then(({ trackOwnUsageEvent }) => {
-    void trackOwnUsageEvent('deploy.rolled_back', { targetId: target.id, reason }, { teamId: ctx.teamId })
-  })
-
-  return { ok: true, rollback, environment: updatedEnv }
+  // Only once the older release serves again is the newer one no longer live.
+  const retire = () => {
+    if (previousActiveId && previousActiveId !== target.id)
+      updateDeploymentStatus(previousActiveId, { status: 'rolled_back' }, ctx.teamId)
+    void import('./SelfTelemetryService').then(({ trackOwnUsageEvent }) => {
+      void trackOwnUsageEvent('deploy.rolled_back', { targetId: target.id, reason }, { teamId: ctx.teamId })
+    })
+  }
+  if (!simulated) {
+    runOnServers(rollback, project, linked, ctx, { trigger: 'manual', commit: commit!, settled: retire })
+    return { ok: true, rollback, environment: env }
+  }
+  retire()
+  return { ok: true, rollback, environment: announceLive(rollback, project) ?? env }
 }
 
 export function createOrUpdatePrPreview(
@@ -424,7 +550,7 @@ export function createOrUpdatePrPreview(
   const previewEnv: EnvironmentRecord = existing
     ? { ...existing, branch: input.branch, dbBranchName, status: 'active', updatedAt: new Date().toISOString() }
     : {
-        id: `env-${project.slug}-pr-${input.prNumber}`,
+        id: generateId('env'),
         teamId: ctx.teamId,
         projectId: project.id,
         name: envName,
@@ -456,13 +582,14 @@ export function createOrUpdatePrPreview(
     return { ok: false, status: depRes.status, error: depRes.error }
 
   const prCommentMarkdown = [
-    `### InfraHQ Preview Ready for PR #${input.prNumber}`,
+    `### InfraHQ Preview ${depRes.deployment.simulated ? 'Recorded' : 'Ready'} for PR #${input.prNumber}`,
     ``,
+    ...(depRes.deployment.simulated ? ['No connected server runs previews of this project, so nothing was built and the addresses below do not answer yet.', ''] : []),
     `| Field | Value |`,
     `|---|---|`,
     `| **Preview URL** | ${previewEnv.vanityUrl} |`,
     `| **Immutable Build** | ${depRes.deployment.immutableUrl} |`,
-    `| **Commit** | \`${depRes.deployment.commitSha}\` |`,
+    `| **Commit** | \`${depRes.deployment.commitSha || 'unknown'}\` |`,
     `| **Protection** | \`${previewEnv.protectionMode}\` |`,
     `| **Auto-Hibernate** | After ${previewEnv.hibernationIdleMinutes}m idle ($0 compute when sleeping) |`,
     `| **DB Branch** | \`${dbBranchName || 'none'}\` |`,
@@ -500,56 +627,6 @@ export function teardownPrPreview(
   return { ok: true, destroyedEnvId: target.id }
 }
 
-export function handleGitWebhookPayload(
-  rawBody: string,
-  signature256: string,
-  eventName: string,
-  webhookSecret: string,
-  ctx: AuthContext,
-) {
-  if (webhookSecret && !verifyGitHubSignature(rawBody, signature256, webhookSecret)) {
-    return { ok: false as const, status: 401, error: 'Invalid GitHub webhook signature' }
-  }
-  const payload = JSON.parse(rawBody) as Record<string, any>
-  const repoFullName = String(payload.repository?.full_name || '').toLowerCase()
-  const projects = listProjects(ctx.teamId)
-  const project = projects.find(p => p.repoUrl.toLowerCase().includes(repoFullName)) || projects[0]
-  if (!project)
-    return { ok: false as const, status: 404, error: 'No matching project connected for repository' }
-
-  if (eventName === 'pull_request') {
-    const action = String(payload.action || '')
-    const prNumber = Number(payload.number || payload.pull_request?.number || 0)
-    const branch = String(payload.pull_request?.head?.ref || 'feature')
-    const sha = String(payload.pull_request?.head?.sha || 'deadbeef').slice(0, 12)
-    if (action === 'closed') {
-      const torn = teardownPrPreview(project.id, prNumber, ctx)
-      return { ok: true as const, kind: 'preview.teardown', result: torn }
-    }
-    const created = createOrUpdatePrPreview({
-      projectId: project.id,
-      prNumber,
-      branch,
-      commitSha: sha,
-      commitMessage: String(payload.pull_request?.title || `PR #${prNumber}`),
-      author: String(payload.pull_request?.user?.login || 'github-bot'),
-    }, ctx)
-    return { ok: true as const, kind: 'preview.deploy', result: created }
-  }
-
-  const ref = String(payload.ref || `refs/heads/${project.defaultBranch}`)
-  const branch = ref.replace(/^refs\/heads\//, '')
-  const sha = String(payload.after || payload.head_commit?.id || 'mainhead').slice(0, 12)
-  const deployed = triggerDeployment({
-    projectId: project.id,
-    branch,
-    commitSha: sha,
-    commitMessage: String(payload.head_commit?.message || `Push to ${branch}`),
-    author: String(payload.pusher?.email || payload.pusher?.name || 'github-push'),
-  }, ctx)
-  return { ok: true as const, kind: 'push.deploy', result: deployed }
-}
-
 // --- Environment Scaling, Hibernation & Maintenance ---
 
 export function updateEnvironmentRuntime(
@@ -560,6 +637,7 @@ export function updateEnvironmentRuntime(
     scaleMax?: number
     hibernationIdleMinutes?: number
     protectionMode?: EnvironmentRecord['protectionMode']
+    requireApproval?: boolean
     customDomain?: string
     maintenanceBypassSecret?: string
   },
@@ -576,6 +654,7 @@ export function updateEnvironmentRuntime(
     scaleMax: patch.scaleMax !== undefined ? Math.max(1, Math.min(200, Math.round(patch.scaleMax))) : env.scaleMax,
     hibernationIdleMinutes: patch.hibernationIdleMinutes !== undefined ? Math.max(0, Math.min(1440, Math.round(patch.hibernationIdleMinutes))) : env.hibernationIdleMinutes,
     protectionMode: patch.protectionMode ?? env.protectionMode,
+    requireApproval: patch.requireApproval ?? env.requireApproval,
     customDomain: patch.customDomain !== undefined ? (patch.customDomain.trim() || undefined) : env.customDomain,
     maintenanceBypassSecret: patch.status === 'maintenance'
       ? (patch.maintenanceBypassSecret || env.maintenanceBypassSecret || generateOpaqueToken('bypass'))
@@ -982,26 +1061,34 @@ export function testEdgeRuleMatch(projectId: string, teamId: string, pathname: s
   return { matched: false, resultPath: clean, statusCode: 200 }
 }
 
-/**
- * Per-environment deployment approval workflow (`#243`).
- */
+/** Ask for a deployment to be let through. The same request is not queued twice. */
 export function requestDeployApproval(input: {
   projectId: string
   environmentId: string
   branch: string
   commitSha?: string
   commitMessage?: string
-}, ctx: AuthContext) {
-  const approval = {
+}, ctx: AuthContext): { ok: true, approval: DeployApprovalRecord } | { ok: false, status: number, error: string } {
+  const project = getProject(input.projectId, ctx.teamId)
+  const environment = getEnvironment(input.environmentId, ctx.teamId)
+  if (!project || environment?.projectId !== project.id)
+    return { ok: false, status: 404, error: 'Project or environment not found' }
+
+  const commitSha = input.commitSha ?? ''
+  const waiting = listDeployApprovals(ctx.teamId).find(a => a.status === 'pending' && a.environmentId === environment.id && a.branch === input.branch && a.commitSha === commitSha && a.requestedBy === ctx.actorEmail)
+  if (waiting)
+    return { ok: true, approval: waiting }
+
+  const approval: DeployApprovalRecord = {
     id: generateId('apr'),
     teamId: ctx.teamId,
-    projectId: input.projectId,
-    environmentId: input.environmentId,
+    projectId: project.id,
+    environmentId: environment.id,
     requestedBy: ctx.actorEmail,
     branch: input.branch,
-    commitSha: input.commitSha || generateShortSha(),
+    commitSha,
     commitMessage: input.commitMessage || `Approval request for ${input.branch}`,
-    status: 'pending' as const,
+    status: 'pending',
     createdAt: new Date().toISOString(),
   }
   insertDeployApproval(approval)
@@ -1014,17 +1101,28 @@ export function requestDeployApproval(input: {
     targetId: approval.id,
     metadata: { projectId: approval.projectId, environmentId: approval.environmentId, branch: approval.branch },
   })
-  return approval
+  return { ok: true, approval }
 }
 
+/** Decide a waiting request. That takes a second person: nobody approves their own, and a token is nobody. */
 export function resolveDeployApproval(
   approvalId: string,
   decision: 'approved' | 'rejected',
   ctx: AuthContext,
-) {
+): { ok: true, approval: DeployApprovalRecord, deploymentResult?: DeployResult } | { ok: false, status: number, error: string } {
+  const waiting = getDeployApproval(approvalId, ctx.teamId)
+  if (waiting?.status !== 'pending')
+    return { ok: false, status: 404, error: 'Pending approval not found' }
+  if (decision === 'approved') {
+    if (ctx.authMethod === 'api-token')
+      return { ok: false, status: 403, error: 'Only a signed-in person can approve a deployment.' }
+    if (waiting.requestedBy.toLowerCase() === ctx.actorEmail.toLowerCase())
+      return { ok: false, status: 403, error: 'Someone other than the person who asked has to approve this deployment.' }
+  }
+
   const decided = decideDeployApproval(approvalId, ctx.teamId, decision, ctx.actorEmail)
   if (!decided)
-    return { ok: false as const, status: 404, error: 'Pending approval not found' }
+    return { ok: false, status: 404, error: 'Pending approval not found' }
 
   recordAuditLog({
     teamId: ctx.teamId,
@@ -1035,18 +1133,22 @@ export function resolveDeployApproval(
     targetId: approvalId,
     metadata: { projectId: decided.projectId, environmentId: decided.environmentId },
   })
+  if (decision === 'rejected')
+    return { ok: true, approval: decided }
 
-  if (decision === 'approved') {
-    const dep = triggerDeployment({
+  return {
+    ok: true,
+    approval: decided,
+    deploymentResult: triggerDeployment({
       projectId: decided.projectId,
       environmentId: decided.environmentId,
       branch: decided.branch,
       commitSha: decided.commitSha,
       commitMessage: `[Approved by ${ctx.actorEmail}] ${decided.commitMessage}`,
-    }, ctx)
-    return { ok: true as const, approval: decided, deploymentResult: dep }
+      author: decided.requestedBy,
+      approvalId: decided.id,
+    }, ctx),
   }
-  return { ok: true as const, approval: decided }
 }
 
 export function listPendingDeployApprovals(teamId = 'team-default') {
@@ -1057,72 +1159,23 @@ export function listPendingDeployApprovals(teamId = 'team-default') {
  * Redacts common secret patterns from logs before sending context to an external LLM.
  */
 export function redactSecretsFromLogs(lines: string[]): string[] {
-  return lines.map(line => line
-    .replace(/\b(?:sk_live|sk_test|ghp|ghs|ihq_pat|whsec)_[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_SECRET]')
-    .replace(/(AKIA[0-9A-Z]{16})/g, '[REDACTED_AWS_KEY]')
-    .replace(/((?:PASSWORD|SECRET|TOKEN|API_KEY)\s*[=:]\s*)(\S+)/gi, '$1[REDACTED]'))
-}
-
-
-/**
- * Unified GitLab & Bitbucket webhook handler (`#315`) complementing GitHub HMAC webhooks.
- */
-export function handleGitLabOrBitbucketWebhook(input: {
-  provider: 'gitlab' | 'bitbucket'
-  rawBody: string
-  tokenOrSig: string
-  expectedSecret: string
-  eventHeader: string
-  ctx: AuthContext
-}): { ok: boolean, status: number, kind?: string, result?: unknown, error?: string } {
-  if (!input.expectedSecret)
-    return { ok: false, status: 500, error: 'Git webhook secret not configured' }
-
-  if (input.provider === 'gitlab') {
-    if (input.tokenOrSig !== input.expectedSecret)
-      return { ok: false, status: 401, error: 'Invalid X-Gitlab-Token header' }
-  }
-  else if (!verifyGitHubSignature(input.rawBody, input.tokenOrSig, input.expectedSecret)) {
-    return { ok: false, status: 401, error: 'Invalid Bitbucket webhook signature' }
-  }
-
-  let payload: Record<string, any>
-  try {
-    payload = JSON.parse(input.rawBody)
-  }
-  catch {
-    return { ok: false, status: 400, error: 'Invalid JSON webhook body' }
-  }
-
-  const projects = listProjects(input.ctx.teamId)
-  const repoPath = String(payload.project?.path_with_namespace || payload.repository?.full_name || '').toLowerCase()
-  const project = projects.find(p => repoPath && p.repoUrl.toLowerCase().includes(repoPath)) || projects[0]
-  if (!project)
-    return { ok: false, status: 404, error: 'No matching project found for repository' }
-
-  const isMrOrPr = input.eventHeader.toLowerCase().includes('merge request') || input.eventHeader.toLowerCase().includes('pullrequest')
-  if (isMrOrPr) {
-    const prNum = Number(payload.object_attributes?.iid || payload.pullrequest?.id || 1)
-    const state = String(payload.object_attributes?.state || payload.pullrequest?.state || 'opened').toLowerCase()
-    const branch = String(payload.object_attributes?.source_branch || payload.pullrequest?.source?.branch?.name || `pr-${prNum}`)
-    const sha = String(payload.object_attributes?.last_commit?.id || payload.pullrequest?.source?.commit?.hash || generateShortSha()).slice(0, 12)
-    if (state === 'closed' || state === 'merged' || state === 'declined') {
-      return { ok: true, status: 200, kind: `${input.provider}.preview.teardown`, result: teardownPrPreview(project.id, prNum, input.ctx) }
+  let inKey = false
+  return lines.map((line) => {
+    // A private key spans lines, so its middle is only recognizable by where it is.
+    if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(line))
+      inKey = !line.includes('-----END')
+    else if (inKey) {
+      inKey = !line.includes('-----END')
+      return '[REDACTED_PRIVATE_KEY]'
     }
-    return {
-      ok: true,
-      status: 200,
-      kind: `${input.provider}.preview.deploy`,
-      result: createOrUpdatePrPreview({ projectId: project.id, prNumber: prNum, branch, commitSha: sha }, input.ctx),
-    }
-  }
-
-  const branch = String(payload.ref || payload.push?.changes?.[0]?.new?.name || project.defaultBranch).replace(/^refs\/heads\//, '')
-  const sha = String(payload.checkout_sha || payload.push?.changes?.[0]?.new?.target?.hash || generateShortSha()).slice(0, 12)
-  return {
-    ok: true,
-    status: 200,
-    kind: `${input.provider}.push.deploy`,
-    result: triggerDeployment({ projectId: project.id, branch, commitSha: sha, commitMessage: `${input.provider} push to ${branch}` }, input.ctx),
-  }
+    return line
+      .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----.*/, '[REDACTED_PRIVATE_KEY]')
+      .replace(/\b(?:sk_live|sk_test|rk_live|rk_test|ghp|gho|ghu|ghs|ghr|github_pat|glpat|ihq_\w+?|whsec|hook|npm|hf)[_-][\w-]{8,}/g, '[REDACTED_SECRET]')
+      .replace(/\b(?:sk-[\w-]{16,}|xox[abeprs]-[\w-]{8,}|AIza[\w-]{30,})/g, '[REDACTED_SECRET]')
+      .replace(/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*/g, '[REDACTED_JWT]')
+      .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, '[REDACTED_AWS_KEY]')
+      .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s:/@]*:)[^\s@/]+@/gi, '$1[REDACTED]@')
+      .replace(/(\bBearer\s+)[\w.~+/=-]{8,}/gi, '$1[REDACTED]')
+      .replace(/([\w-]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY)[\w-]*["']?\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi, '$1[REDACTED]')
+  })
 }
