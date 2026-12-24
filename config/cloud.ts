@@ -164,6 +164,15 @@ export const tsCloud: TsCloudConfig = {
   },
 }
 
-const config: CloudConfig = {}
+const config: CloudConfig = {
+  // These sit in .env.production for the release workflow. No server signs an app, so none of them gets these.
+  deployOnlyEnv: [
+    'APPLE_APPLICATION_CERTIFICATE',
+    'APPLE_CERTIFICATE_PASSWORD',
+    'APP_STORE_CONNECT_API_KEY_ID',
+    'APP_STORE_CONNECT_API_ISSUER_ID',
+    'APP_STORE_CONNECT_API_KEY',
+  ],
+}
 
 export default config
