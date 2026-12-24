@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite'
-import { applyGeneratedModelMigrations } from './model-schema-runner'
+import { applyGeneratedModelMigrations, refreshModelIndexes } from './model-schema-runner'
 import { mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { computeAuditEntryHash, decryptSecretJson, decryptString, encryptString, generateId, hashApiToken, rotateSecretEnvelope } from './crypto'
@@ -394,6 +394,22 @@ export function getStateDb(): Database {
   return getDb()
 }
 
+/** Turning the log on is the one step SQLite does not wait for a lock on. */
+function enableWriteAheadLog(db: Database): void {
+  const deadline = Date.now() + 5000
+  while (true) {
+    try {
+      db.exec('PRAGMA journal_mode = WAL;')
+      return
+    }
+    catch (error) {
+      if ((error as { code?: string }).code !== 'SQLITE_BUSY' || Date.now() > deadline)
+        throw error
+      Bun.sleepSync(20)
+    }
+  }
+}
+
 function getDb(): Database {
   const dbPath = process.env.INFRAHQ_STATE_DB || process.env.INFRAHQ_DB_PATH || resolve(process.cwd(), 'database', 'infrahq-state.sqlite')
   if (dbInstance && activeDbPath === dbPath)
@@ -410,19 +426,19 @@ function getDb(): Database {
     mkdirSync(dirname(dbPath), { recursive: true })
 
   const db = new Database(dbPath)
-  db.exec('PRAGMA journal_mode = WAL;')
+  // First, so that the web server, the API and the scheduler can start at once.
+  db.exec('PRAGMA busy_timeout = 5000;')
+  enableWriteAheadLog(db)
   // With a write-ahead log, NORMAL syncs at checkpoints rather than on every
   // commit. The file cannot be corrupted by a crash; only a power cut can
   // lose the last commits. INFRAHQ_SQLITE_SYNCHRONOUS=FULL restores a sync per write.
   db.exec(`PRAGMA synchronous = ${/^(?:OFF|NORMAL|FULL|EXTRA)$/i.test(process.env.INFRAHQ_SQLITE_SYNCHRONOUS ?? '') ? process.env.INFRAHQ_SQLITE_SYNCHRONOUS : 'NORMAL'};`)
-  db.exec('PRAGMA busy_timeout = 5000;')
   applyGeneratedModelMigrations(db)
 
   ensureColumnMigrations(db)
-  if (isDemoDataEnabled())
-    seedDemoWorkspace(db)
-  else
-    retireDemoOwner(db)
+  refreshModelIndexes(db)
+  // One process at a time: each looks for what is there before it writes.
+  db.transaction(() => isDemoDataEnabled() ? seedDemoWorkspace(db) : retireDemoOwner(db)).immediate()
 
   dbInstance = db
   activeDbPath = dbPath
@@ -489,9 +505,6 @@ function ensureColumnMigrations(db: Database): void {
   safeAlter(`ALTER TABLE environments ADD COLUMN require_approval INTEGER NOT NULL DEFAULT 0`)
   safeAlter(`ALTER TABLE deployments ADD COLUMN simulated INTEGER NOT NULL DEFAULT 0`)
   safeAlter(`ALTER TABLE projects ADD COLUMN status_page INTEGER NOT NULL DEFAULT 0`)
-  // Databases that created forge_records before these two indexes existed.
-  safeAlter(`CREATE INDEX IF NOT EXISTS "forge_records_kind_idx" ON "forge_records" ("team_id", "kind")`)
-  safeAlter(`CREATE INDEX IF NOT EXISTS "forge_records_server_idx" ON "forge_records" ("team_id", "kind", "server_id")`)
 }
 
 let txDepth = 0
@@ -1811,9 +1824,10 @@ export function insertAlertRule(rule: AlertRuleRecord): void {
 
 export function appendMetricSamples(samples: MetricSampleRecord[]): void {
   const stmt = getDb().prepare('INSERT INTO metric_samples (id, team_id, resource_id, metric, value, sampled_at) VALUES (?, ?, ?, ?, ?, ?)')
-  for (const s of samples) {
-    stmt.run(s.id, s.teamId, s.resourceId, s.metric, s.value, s.sampledAt)
-  }
+  withStateTransaction(() => {
+    for (const s of samples)
+      stmt.run(s.id, s.teamId, s.resourceId, s.metric, s.value, s.sampledAt)
+  })
 }
 
 export function listMetricSamples(resourceId: string, teamId = 'team-default', limit = 60): MetricSampleRecord[] {
