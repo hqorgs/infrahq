@@ -25,7 +25,7 @@ import { on } from '../registry'
 import { act, readRemote } from '../remote'
 import * as scripts from '../remote-scripts'
 import { deleteRecord, findRecord, handlesFor, insertRecord, timestamp, updateRecord } from '../store'
-import { isCron, nextRun } from './schedule'
+import { isCron, nextRun } from '../../../../Support/cron'
 
 // ---------------------------------------------------------------------------
 // Background processes

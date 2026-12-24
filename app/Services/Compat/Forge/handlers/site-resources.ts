@@ -19,7 +19,7 @@ import { resource } from '../resource'
 import { reconfigure, siteTask } from '../site-config'
 import { deleteRecord, findRecord, getRecordById, insertRecord, listRecords, patchRecord, seal, timestamp, unseal, updateRecord } from '../store'
 import { createIntegrationProcess, createSchedulerJob, removeJob, removeProcess } from './processes'
-import { isCron } from './schedule'
+import { isCron } from '../../../../Support/cron'
 import { isDomain, nginxConfig } from './sites'
 
 // ---------------------------------------------------------------------------

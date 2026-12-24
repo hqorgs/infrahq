@@ -5,6 +5,7 @@
  * Agency MSP Billing, Chaos Grader, Carbon Advisor & Signed DR Badge (`#456`-`#485`).
  */
 import { createHmac, randomBytes } from 'node:crypto'
+import { isCron, nextRun } from '../Support/cron'
 
 // ---------------------------------------------------------------------------
 // #456 Custom Fine-Grained RBAC Role Builder
@@ -200,57 +201,17 @@ export function signStandardWebhookV2(rawBody: string, secret: string, nowSec = 
 // ---------------------------------------------------------------------------
 // #465 Interactive Cron Expression Next-Runs Preview
 // ---------------------------------------------------------------------------
-function isValidCronField(field: string, min: number, max: number): boolean {
-  if (!/^[0-9*,/-]+$/.test(field))
-    return false
-  for (const segment of field.split(',')) {
-    if (!segment)
-      return false
-    const [rangePart, stepPart, extra] = segment.split('/')
-    if (extra !== undefined)
-      return false
-    if (stepPart !== undefined) {
-      if (!/^\d+$/.test(stepPart))
-        return false
-      const step = Number(stepPart)
-      if (!Number.isInteger(step) || step <= 0 || step > max)
-        return false
-    }
-    if (rangePart === '*')
-      continue
-    const bounds = rangePart!.split('-')
-    if (bounds.length > 2)
-      return false
-    for (const b of bounds) {
-      if (!/^\d+$/.test(b))
-        return false
-      const n = Number(b)
-      if (!Number.isInteger(n) || n < min || n > max)
-        return false
-    }
-    if (bounds.length === 2 && Number(bounds[0]) > Number(bounds[1]))
-      return false
-  }
-  return true
-}
-
 export function computeCronNextRuns(expr: string, count = 5, fromMs = Date.now()): { valid: boolean, summary: string, nextRunsIso: string[] } {
-  const parts = expr.trim().split(/\s+/)
-  if (parts.length !== 5)
-    return { valid: false, summary: 'Invalid 5-field cron expression', nextRunsIso: [] }
-  const ranges: Array<[number, number]> = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 7]]
-  for (let i = 0; i < 5; i++) {
-    if (!isValidCronField(parts[i]!, ranges[i]![0], ranges[i]![1]))
-      return { valid: false, summary: `Invalid cron field at position ${i + 1}`, nextRunsIso: [] }
-  }
-  const stepMin = parts[0]!.startsWith('*/') ? Math.max(1, Number(parts[0]!.slice(2)) || 1) : (parts[0] === '*' ? 1 : 60)
+  const expression = expr.trim()
+  if (!isCron(expression))
+    return { valid: false, summary: 'This is not a five-field cron expression.', nextRunsIso: [] }
   const runs: string[] = []
-  let cursor = fromMs
-  for (let i = 0; i < Math.min(20, Math.max(0, count)); i++) {
-    cursor += stepMin * 60_000
-    runs.push(new Date(cursor).toISOString())
+  let next = nextRun(expression, new Date(fromMs))
+  for (let i = Math.min(20, Math.max(0, Math.floor(count) || 0)); next && i > 0; i--) {
+    runs.push(next)
+    next = nextRun(expression, new Date(next))
   }
-  return { valid: true, summary: `Every ${stepMin} minute(s) (${expr.trim()})`, nextRunsIso: runs }
+  return { valid: true, summary: runs.length ? `Runs next at ${runs[0]!.replace('T', ' ').replace('Z', ' UTC')}` : 'Never runs: no date matches.', nextRunsIso: runs }
 }
 
 // ---------------------------------------------------------------------------

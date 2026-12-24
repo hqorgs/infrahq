@@ -11,7 +11,7 @@ import { on } from '../registry'
 import * as scripts from '../remote-scripts'
 import { resource } from '../resource'
 import { deleteRecord, findRecord, insertRecord, listRecords, updateRecord } from '../store'
-import { nextRun } from './schedule'
+import { nextRun } from '../../../../Support/cron'
 
 const NAME = /^\w[\w-]*$/
 

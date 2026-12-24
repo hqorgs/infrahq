@@ -14,7 +14,7 @@
  * those run as the site's unprivileged user unless the caller chose root.
  */
 
-import { isCron } from './handlers/schedule'
+import { isCron } from '../../../Support/cron'
 
 const USER = /^[a-z_][a-z0-9_-]{0,31}$/
 const DOMAIN = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/i

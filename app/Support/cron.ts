@@ -1,8 +1,7 @@
 /**
  * Cron arithmetic: when a schedule next fires.
  *
- * Supports the five-field form with lists, ranges and steps, which is what
- * Forge accepts. The search walks days first and only then hours and
+ * Supports the five-field form with lists, ranges and steps. The search walks days first and only then hours and
  * minutes, so even a once-a-year schedule costs a few hundred checks.
  */
 
