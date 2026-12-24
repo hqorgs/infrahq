@@ -1,55 +1,19 @@
-# One-command self-hosted InfraHQ stack: InfraHQ + Postgres 17 + Valkey 8 (#627)
+# InfraHQ on one machine. Everything it keeps is one SQLite file in the
+# infrahq_data volume, so run one copy and back that volume up.
+#
+#   APP_KEY=$(openssl rand -hex 32) APP_URL=https://infra.example.com docker compose up -d
 services:
   infrahq:
+    image: ghcr.io/hqorgs/infrahq:${INFRAHQ_VERSION:-latest}
     build: .
     restart: unless-stopped
     ports:
-      - "3000:3000"
+      - "${INFRAHQ_BIND:-127.0.0.1:3000}:3000"
     environment:
-      APP_ENV: production
       APP_URL: ${APP_URL:-http://localhost:3000}
-      APP_KEY: ${APP_KEY:?Set a 32+ char APP_KEY in .env}
-      DB_CONNECTION: postgres
-      DATABASE_URL: postgres://infrahq:${POSTGRES_PASSWORD:-infrahq_local_pw}@postgres:5432/infrahq
-      REDIS_URL: redis://valkey:6379
-      INFRAHQ_SELF_MONITORING: "true"
-    depends_on:
-      postgres:
-        condition: service_healthy
-      valkey:
-        condition: service_healthy
+      APP_KEY: ${APP_KEY:?Set APP_KEY to a secret of 32 characters or more}
     volumes:
-      - infrahq_data:/app/database
-      - infrahq_storage:/app/storage
-
-  postgres:
-    image: postgres:17-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: infrahq
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-infrahq_local_pw}
-      POSTGRES_DB: infrahq
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U infrahq -d infrahq"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-
-  valkey:
-    image: valkey/valkey:8-alpine
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "valkey-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    volumes:
-      - valkey_data:/data
+      - infrahq_data:/data
 
 volumes:
   infrahq_data:
-  infrahq_storage:
-  postgres_data:
-  valkey_data:
