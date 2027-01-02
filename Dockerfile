@@ -4,12 +4,12 @@
 #   docker run -p 3000:3000 -v infrahq:/data -e APP_KEY=$(openssl rand -hex 32) -e APP_URL=https://infra.example.com infrahq
 #
 # Keep APP_KEY: the stored cloud credentials cannot be read without it.
-FROM oven/bun:1.4.4-alpine AS deps
+FROM oven/bun:1.4.5-alpine AS deps
 WORKDIR /app
 COPY package.json bun.lock bunfig.toml ./
 RUN bun install --frozen-lockfile --ignore-scripts
 
-FROM oven/bun:1.4.4-alpine
+FROM oven/bun:1.4.5-alpine
 WORKDIR /app
 # git and ssh reach repositories and servers.
 RUN apk add --no-cache git openssh-client && mkdir /data && chown bun:bun /app /data
